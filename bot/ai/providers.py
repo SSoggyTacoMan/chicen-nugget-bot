@@ -1,7 +1,10 @@
-"""Secondary OpenAI-compatible provider used when Hack Club AI is unavailable.
+"""Provider configuration for the main and fallback chat endpoints.
 
-9router is one example, but any endpoint that speaks the OpenAI chat
-completions API works: LiteLLM, OpenRouter, a local llama.cpp server, etc.
+Both endpoints can speak either the OpenAI chat-completions API or the
+Anthropic Messages API. ``AI_PROVIDER`` / ``AI_ROUTER_PROVIDER`` can force a
+protocol; ``auto`` (the default) detects it from the base URL. 9router,
+LiteLLM, OpenRouter, a local llama.cpp server, the Claude API, z.ai and other
+Anthropic-compatible gateways all work.
 """
 
 from __future__ import annotations
@@ -9,6 +12,12 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from bot.ai.llm import (
+    PROVIDER_ANTHROPIC,
+    PROVIDER_AUTO,
+    PROVIDER_OPENAI,
+    detect_provider,
+)
 from bot.config import Settings
 from bot.db import Database
 
@@ -20,6 +29,7 @@ class FallbackProvider:
     base_url: str
     api_key: str
     models: tuple[str, ...]
+    provider: str = PROVIDER_OPENAI
 
     @property
     def model(self) -> str:
@@ -56,20 +66,27 @@ def _models(settings: Settings, name: str) -> tuple[str, ...]:
     return ()
 
 
+def _raw(db: Database | None, key: str) -> str:
+    value = db.kv_get(f"config:{key}") if db else None
+    return value.strip() if isinstance(value, str) else ""
+
+
+def main_provider(settings: Settings, db: Database | None = None) -> str:
+    """Effective protocol for ``AI_BASE_URL``, with runtime overrides."""
+    configured = _raw(db, "ai_provider") or _text(settings, "ai_provider", PROVIDER_AUTO)
+    return detect_provider(configured, settings.ai_base_url)
+
+
 def fallback_provider(
     settings: Settings, db: Database | None = None
 ) -> FallbackProvider | None:
     """Effective fallback, with SQLite overrides taking priority."""
 
-    def raw(key: str) -> str:
-        value = db.kv_get(f"config:{key}") if db else None
-        return value.strip() if isinstance(value, str) else ""
-
-    base_url = raw("ai_router_base_url") or _text(settings, "ai_router_base_url")
-    api_key = raw("ai_router_api_key") or _text(settings, "ai_router_api_key")
-    configured = parse_models(raw("ai_router_models"))
+    base_url = _raw(db, "ai_router_base_url") or _text(settings, "ai_router_base_url")
+    api_key = _raw(db, "ai_router_api_key") or _text(settings, "ai_router_api_key")
+    configured = parse_models(_raw(db, "ai_router_models"))
     if not configured:
-        configured = parse_models(raw("ai_router_model"))
+        configured = parse_models(_raw(db, "ai_router_model"))
     if not configured:
         configured = _models(settings, "ai_router_models")
     if not configured:
@@ -78,16 +95,32 @@ def fallback_provider(
         configured = DEFAULT_MODELS
     if not base_url or not api_key or not configured:
         return None
+    provider = detect_provider(
+        _raw(db, "ai_router_provider")
+        or _text(settings, "ai_router_provider", PROVIDER_AUTO),
+        base_url,
+    )
     return FallbackProvider(
         base_url=base_url.rstrip("/"),
         api_key=api_key,
         models=configured,
+        provider=provider,
     )
+
+
+def describe_provider(provider: str) -> str:
+    """Short human label for status/doctor output."""
+    return {
+        PROVIDER_ANTHROPIC: "anthropic-compatible",
+        PROVIDER_OPENAI: "openai-compatible",
+    }.get(provider, "auto")
 
 
 __all__ = [
     "DEFAULT_MODELS",
     "FallbackProvider",
+    "describe_provider",
     "fallback_provider",
+    "main_provider",
     "parse_models",
 ]

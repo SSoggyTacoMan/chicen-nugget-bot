@@ -23,7 +23,7 @@ def _settings(tmp_path):
         owner_user_id="U_OWNER",
         ai_enabled=True,
         ai_api_key="primary-key",
-        ai_base_url="https://ai.example.com/v1",
+        ai_base_url="https://ai.hackclub.com/proxy/v1",
         ai_model="primary-model",
         ai_fallback_model="primary-backup",
         ai_assistant_model="assistant-model",

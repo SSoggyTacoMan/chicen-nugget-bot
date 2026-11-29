@@ -64,8 +64,11 @@ async def cmd_doctor(ack, command, client) -> None:
 
     settings = runtime.settings
     if settings.ai_enabled:
+        from bot.ai.providers import describe_provider, main_provider
+
+        style = describe_provider(main_provider(settings, runtime.db))
         lines.append(
-            f"{ok} ai: `{settings.ai_model}` -> `{settings.ai_base_url}`"
+            f"{ok} ai: `{settings.ai_model}` -> `{settings.ai_base_url}` ({style})"
         )
     else:
         lines.append(f"{warn} ai: disabled or missing AI_API_KEY")
@@ -84,13 +87,16 @@ async def cmd_doctor(ack, command, client) -> None:
         lines.append(f"{warn} voice: {exc}")
 
     try:
-        from bot.ai.providers import fallback_provider
+        from bot.ai.providers import describe_provider, fallback_provider
         from bot.ai.quota import describe as quota_description
 
         router = fallback_provider(settings, runtime.db)
         if router:
             models = ", ".join(f"`{model}`" for model in router.models)
-            lines.append(f"{ok} fallback ai: {models} at `{router.base_url}`")
+            style = describe_provider(router.provider)
+            lines.append(
+                f"{ok} fallback ai: {models} at `{router.base_url}` ({style})"
+            )
         else:
             lines.append(f"{warn} fallback ai: not configured")
         hacai_state = quota_description(runtime.db)

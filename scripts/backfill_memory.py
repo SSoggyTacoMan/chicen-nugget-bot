@@ -19,7 +19,10 @@ from bot.db import Database
 async def main() -> None:
     index = MemoryIndex(settings)
     if not index.enabled:
-        print("semantic memory is disabled: set AI_EMBEDDING_MODEL first")
+        print(
+            "semantic memory is disabled: set AI_EMBEDDING_MODEL and, if the main "
+            "provider is not OpenAI-compatible, AI_EMBEDDING_BASE_URL"
+        )
         return
     db = Database(settings.db_path)
     db.init()

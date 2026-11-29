@@ -16,8 +16,16 @@ from bot.ai import images as image_settings
 from bot.ai import tts
 from bot.ai.budget import Budget, BudgetExceeded, estimate_tokens
 from bot.ai.gate import Gate
+from bot.ai.llm import (
+    PROVIDER_OPENAI,
+    ChatClient,
+    detect_provider,
+    is_hackclub_ai,
+    is_transient_error,
+    make_chat_client,
+)
 from bot.ai.memory import MemoryIndex
-from bot.ai.providers import FallbackProvider, fallback_provider
+from bot.ai.providers import FallbackProvider, fallback_provider, main_provider
 from bot.ai.quota import (
     KIND_DAILY,
     KIND_UNKNOWN,
@@ -246,22 +254,80 @@ class Agent:
         self.bot_user_id = bot_user_id
         self.user_id = user_id
         self.budget = budget or Budget(settings, db)
-        self.llm = AsyncOpenAI(
-            api_key=settings.ai_api_key,
+        configured_provider = getattr(settings, "ai_provider", "auto")
+        self.llm = make_chat_client(
+            provider=configured_provider,
             base_url=settings.ai_base_url,
+            api_key=settings.ai_api_key,
             timeout=60.0,
             max_retries=1,
         )
-        self._fallback_client: AsyncOpenAI | None = None
-        self._fallback_sig: tuple[str, str] | None = None
+        self._primary_sig: tuple[str, str, str | None] = (
+            detect_provider(configured_provider, settings.ai_base_url),
+            settings.ai_base_url,
+            settings.ai_api_key,
+        )
+        self._fallback_client: ChatClient | None = None
+        self._fallback_sig: tuple[str, str, str] | None = None
         self.toolbox = Toolbox(settings, db)
-        self.memory = MemoryIndex(settings, self.llm)
+        self.memory = MemoryIndex(
+            settings, self._embedding_client(), auto_client=False
+        )
         self._embedding_tasks: set[asyncio.Task] = set()
         self.system_template = PROMPT_PATH.read_text(encoding="utf-8")
         self.ops_template = OPS_PATH.read_text(encoding="utf-8")
         sync_prompt_digest(
             self.db, f"{self.system_template}\n\n{self.ops_template}"
         )
+
+    def _primary_kind(self) -> str:
+        """Protocol for AI_BASE_URL, honoring a runtime override."""
+        return main_provider(self.settings, self.db)
+
+    def _primary(self) -> ChatClient:
+        """Return the main client, rebuilding it if the protocol changed."""
+        signature = (
+            self._primary_kind(),
+            self.settings.ai_base_url,
+            self.settings.ai_api_key,
+        )
+        if signature != self._primary_sig:
+            self.llm = make_chat_client(
+                provider=signature[0],
+                base_url=signature[1],
+                api_key=signature[2],
+                timeout=60.0,
+                max_retries=1,
+            )
+            self._primary_sig = signature
+        return self.llm
+
+    def _primary_label(self) -> str:
+        return (
+            "hack club ai"
+            if is_hackclub_ai(self.settings.ai_base_url)
+            else "the main ai"
+        )
+
+    def _tracks_hackclub_quota(self) -> bool:
+        return is_hackclub_ai(self.settings.ai_base_url)
+
+    def _embedding_client(self) -> Any | None:
+        """Semantic memory needs an OpenAI-compatible embedding endpoint."""
+        raw_base = getattr(self.settings, "ai_embedding_base_url", "")
+        base_url = raw_base.strip() if isinstance(raw_base, str) else ""
+        if base_url:
+            raw_key = getattr(self.settings, "ai_embedding_api_key", None)
+            api_key = raw_key.strip() if isinstance(raw_key, str) else ""
+            return AsyncOpenAI(
+                api_key=api_key or self.settings.ai_api_key or "missing",
+                base_url=base_url.rstrip("/"),
+                timeout=30.0,
+                max_retries=1,
+            )
+        if self._primary_kind() == PROVIDER_OPENAI:
+            return self.llm
+        return None
 
     def _remember(
         self,
@@ -841,15 +907,16 @@ class Agent:
                 models.append(model)
         return models or [bot_model]
 
-    def _fallback(self) -> tuple[AsyncOpenAI, FallbackProvider] | None:
+    def _fallback(self) -> tuple[ChatClient, FallbackProvider] | None:
         provider = fallback_provider(self.settings, self.db)
         if provider is None:
             return None
-        signature = (provider.base_url, provider.api_key)
+        signature = (provider.base_url, provider.api_key, provider.provider)
         if self._fallback_client is None or self._fallback_sig != signature:
-            self._fallback_client = AsyncOpenAI(
-                api_key=provider.api_key,
+            self._fallback_client = make_chat_client(
+                provider=provider.provider,
                 base_url=provider.base_url,
+                api_key=provider.api_key,
                 timeout=60.0,
                 max_retries=1,
             )
@@ -857,10 +924,14 @@ class Agent:
         return self._fallback_client, provider
 
     def _current_fallback_kind(self) -> str:
+        if not self._tracks_hackclub_quota():
+            return KIND_UNKNOWN
         _, kind = primary_status(self.db)
         return kind or KIND_UNKNOWN
 
     def _fallback_footer(self, kind: str) -> str:
+        if not self._tracks_hackclub_quota():
+            return "_(main ai unavailable · fallback ai · retrying automatically)_"
         if kind == KIND_DAILY:
             return "_(hack club ai quota empty · fallback ai · resets 00:00 UTC)_"
         if kind == KIND_UPSTREAM:
@@ -942,28 +1013,31 @@ class Agent:
                 raise BudgetExceeded(self.budget.user_status(user_id), scope="user")
 
         fallback = self._fallback()
-        blocked, block_kind = primary_status(self.db)
+        tracks_hcai = self._tracks_hackclub_quota()
+        blocked, block_kind = primary_status(self.db) if tracks_hcai else (False, "")
         quota_error: Exception | None = None
         quota_kind = block_kind
-        providers: list[tuple[str, AsyncOpenAI, list[str]]] = []
+        fallback_reason: Exception | None = None
+        providers: list[tuple[str, ChatClient, list[str]]] = []
         if not blocked:
-            providers.append(("primary", self.llm, models))
+            providers.append(("primary", self._primary(), models))
         else:
             quota_error = RuntimeError(
-                f"hack club ai unavailable ({block_kind or KIND_UNKNOWN})"
+                f"{self._primary_label()} unavailable ({block_kind or KIND_UNKNOWN})"
             )
+            fallback_reason = quota_error
         if fallback is not None:
             providers.append(("fallback", fallback[0], list(fallback[1].models)))
         if not providers:
             raise QuotaExhausted(
-                "hack club ai is unavailable",
+                f"{self._primary_label()} is unavailable",
                 kind=quota_kind or KIND_UNKNOWN,
             )
 
         last_error: Exception | None = None
         fallback_error: Exception | None = None
         for provider_name, client, provider_models in providers:
-            if provider_name == "fallback" and quota_error is None:
+            if provider_name == "fallback" and fallback_reason is None:
                 continue
             provider_kwargs = dict(kwargs)
             provider_messages = messages
@@ -983,7 +1057,10 @@ class Agent:
                     KIND_DAILY: (
                         "the daily Hack Club AI quota is used up until 00:00 UTC"
                     ),
-                }.get(quota_kind, "Hack Club AI is unavailable; there is no ETA")
+                }.get(
+                    quota_kind,
+                    f"{self._primary_label()} is unavailable; there is no ETA",
+                )
                 provider_messages.append(
                     {
                         "role": "system",
@@ -1022,16 +1099,22 @@ class Agent:
                     ):
                         raise RuntimeError("empty response")
                     if provider_name == "primary":
-                        was_outage = outage(self.db)
-                        clear_cooldown(self.db)
-                        if was_outage:
-                            await notify_back(
-                                settings=self.settings,
-                                db=self.db,
-                                client=self.client,
-                            )
+                        if tracks_hcai:
+                            was_outage = outage(self.db)
+                            clear_cooldown(self.db)
+                            if was_outage:
+                                await notify_back(
+                                    settings=self.settings,
+                                    db=self.db,
+                                    client=self.client,
+                                )
                         return response, provider_name
-                    if provider_name == "fallback" and fallback is not None:
+                    if (
+                        provider_name == "fallback"
+                        and fallback is not None
+                        and quota_error is not None
+                        and tracks_hcai
+                    ):
                         await self._notify_quota_once(fallback[1], quota_kind)
                     return response, provider_name
                 except BudgetExceeded:
@@ -1040,10 +1123,13 @@ class Agent:
                     last_error = exc
                     if provider_name == "fallback":
                         fallback_error = exc
-                    kind = classify_quota_error(exc)
+                    kind = (
+                        classify_quota_error(exc) if tracks_hcai else ""
+                    )
                     if provider_name == "primary" and kind:
                         quota_error = exc
                         quota_kind = kind
+                        fallback_reason = exc
                         mark_unavailable(self.db, kind, str(exc))
                         logger.warning(
                             "primary ai unavailable (%s): %s",
@@ -1051,6 +1137,14 @@ class Agent:
                             str(exc)[:160],
                         )
                         break
+                    if (
+                        provider_name == "primary"
+                        and fallback is not None
+                        and is_transient_error(exc)
+                    ):
+                        # An alternate main provider (Anthropic, a router, ...)
+                        # gets the same fallback courtesy as HCAI outages.
+                        fallback_reason = fallback_reason or exc
                     if index + 1 < len(provider_models):
                         logger.warning(
                             "model %s failed (%s); trying fallback %s",
@@ -1067,6 +1161,8 @@ class Agent:
                 str(fallback_error)[:160] if fallback_error else None,
                 kind=quota_kind or KIND_UNKNOWN,
             )
+        if fallback_reason is not None and fallback_error is not None:
+            raise fallback_reason
         raise last_error or RuntimeError("no ai model configured")
 
     def _record_usage(self, model, messages, message, response, user_id: str | None = None) -> None:
@@ -1151,6 +1247,29 @@ class Agent:
                 "`/nugget setup fallback`; i'll retry hacai automatically. voice, "
                 "images and memory search need hacai quota."
             )
+        if not self._tracks_hackclub_quota():
+            if "api key" in lower or "401" in text or "unauthorized" in lower:
+                return (
+                    "my ai key got rejected. check AI_API_KEY, AI_BASE_URL and "
+                    "AI_PROVIDER in my .env."
+                )
+            if "model" in lower and ("not found" in lower or "does not exist" in lower):
+                return (
+                    f"i couldn't find the model `{model or self.settings.ai_model}`. "
+                    "check the model name for this provider."
+                )
+            if "rate limit" in lower or "429" in text:
+                return "i'm being rate limited by the ai provider. give it a minute."
+            if "overloaded" in lower or "529" in text:
+                return "the ai provider is overloaded right now. try again in a bit."
+            if "timeout" in lower or "timed out" in lower:
+                return "the ai took too long to answer. try a shorter question or give it another go."
+            if "tool" in lower:
+                return (
+                    "that model doesn't seem to support tool calling. try a "
+                    "tool-capable model for this provider."
+                )
+            return f"my ai brain hiccuped: {text[:300]}"
         if (
             "daily spending limit" in lower
             or "daily budget" in lower

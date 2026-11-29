@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Any
 
 from openai import AsyncOpenAI
 
+from bot.ai.llm import PROVIDER_ANTHROPIC, detect_provider
 from bot.config import Settings
 from bot.db import Database
 
@@ -21,21 +23,46 @@ MIN_EMBED_CHARS = 8
 
 
 class MemoryIndex:
-    def __init__(self, settings: Settings, llm: AsyncOpenAI | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        llm: Any | None = None,
+        *,
+        auto_client: bool = True,
+    ) -> None:
         self.settings = settings
         raw_model = getattr(settings, "ai_embedding_model", None)
         self.model = raw_model.strip() if isinstance(raw_model, str) else ""
-        self.llm = llm or AsyncOpenAI(
-            api_key=settings.ai_api_key or "missing",
-            base_url=settings.ai_base_url,
-            timeout=30.0,
-            max_retries=1,
-        )
+        if llm is not None:
+            self.llm = llm
+        elif not auto_client:
+            # The caller deliberately has no OpenAI-compatible embedding
+            # endpoint (for example an Anthropic-only main provider).
+            self.llm = None
+        else:
+            raw_base = getattr(settings, "ai_embedding_base_url", "")
+            embed_base = raw_base.strip() if isinstance(raw_base, str) else ""
+            kind = detect_provider(
+                getattr(settings, "ai_provider", ""), settings.ai_base_url
+            )
+            if not embed_base and kind == PROVIDER_ANTHROPIC:
+                self.llm = None
+            else:
+                raw_key = getattr(settings, "ai_embedding_api_key", None)
+                embed_key = raw_key.strip() if isinstance(raw_key, str) else ""
+                self.llm = AsyncOpenAI(
+                    api_key=embed_key or settings.ai_api_key or "missing",
+                    base_url=embed_base or settings.ai_base_url,
+                    timeout=30.0,
+                    max_retries=1,
+                )
 
     @property
     def enabled(self) -> bool:
-        key = getattr(self.settings, "ai_api_key", None)
-        return bool(self.model and isinstance(key, str) and key)
+        key = getattr(self.settings, "ai_embedding_api_key", None)
+        if not isinstance(key, str) or not key:
+            key = getattr(self.settings, "ai_api_key", None)
+        return bool(self.model and self.llm is not None and isinstance(key, str) and key)
 
     async def embed(self, text: str) -> list[float] | None:
         if not self.enabled:

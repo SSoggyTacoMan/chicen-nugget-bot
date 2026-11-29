@@ -5680,7 +5680,12 @@ class Toolbox:
             "gh_user": "github_username",
             "model": "ai_model",
             "bot_model": "ai_model",
+            "provider": "ai_provider",
+            "api_style": "ai_provider",
+            "main_provider": "ai_provider",
             "fallback_model": "ai_fallback_model",
+            "fallback_provider": "ai_router_provider",
+            "router_provider": "ai_router_provider",
             "assistant_model": "ai_assistant_model",
             "boi_model": "ai_assistant_model",
             "boi_fast_model": "ai_assistant_fast_model",
@@ -5744,6 +5749,7 @@ class Toolbox:
             "weather_location",
             "github_username",
             "ai_model",
+            "ai_provider",
             "ai_fallback_model",
             "ai_assistant_model",
             "ai_assistant_fast_model",
@@ -5753,6 +5759,7 @@ class Toolbox:
             "ai_code_fallback_model",
             "ai_router_base_url",
             "ai_router_models",
+            "ai_router_provider",
             "tts_model",
             "tts_voice",
             "tts_language",
@@ -5963,6 +5970,15 @@ class Toolbox:
                         if token and token not in ids:
                             ids.append(token)
                     normalized_val = ",".join(ids)
+            elif key in {"ai_provider", "ai_router_provider"}:
+                from bot.ai.llm import PROVIDER_AUTO, normalize_provider
+
+                provider = normalize_provider(value)
+                if provider == PROVIDER_AUTO and val_lower not in {"auto", "detect"}:
+                    return _error(
+                        "API style must be 'auto', 'openai', or 'anthropic'."
+                    )
+                normalized_val = provider
             elif key in {
                 "usergroup_id",
                 "welcome_ping",
@@ -6041,6 +6057,7 @@ class Toolbox:
 
             if key in {
                 "ai_model",
+                "ai_provider",
                 "ai_fallback_model",
                 "ai_assistant_model",
                 "ai_assistant_fast_model",
@@ -6048,6 +6065,7 @@ class Toolbox:
                 "ai_assistant_fallback_model",
                 "ai_code_model",
                 "ai_code_fallback_model",
+                "ai_router_provider",
             }:
                 return f"*{key}* set to `{normalized_val}`. it applies to new turns."
 

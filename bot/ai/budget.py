@@ -45,6 +45,17 @@ PRICES: dict[str, Price] = {
     "anthropic/claude-haiku-5.5": Price(0.10, 0.50),
     "anthropic/claude-sonnet-5.5": Price(2.00, 10.00),
     "anthropic/claude-sonnet-5": Price(2.00, 10.00),
+    # Native Anthropic model ids (base_url=api.anthropic.com), so an alternate
+    # main provider is priced realistically instead of at DEFAULT_PRICE.
+    "claude-opus-4": Price(15.00, 75.00),
+    "claude-sonnet-4": Price(3.00, 15.00),
+    "claude-haiku-4": Price(1.00, 5.00),
+    "claude-3-7-sonnet": Price(3.00, 15.00),
+    "claude-3-5-sonnet": Price(3.00, 15.00),
+    "claude-3-5-haiku": Price(0.80, 4.00),
+    "claude-3-opus": Price(15.00, 75.00),
+    "claude-3-sonnet": Price(3.00, 15.00),
+    "claude-3-haiku": Price(0.25, 1.25),
     "openai/gpt-6.1-sol": Price(2.00, 10.00),
     "openai/gpt-6.1-terra": Price(1.00, 5.00),
     "openai/gpt-6-astra": Price(10.00, 50.00),

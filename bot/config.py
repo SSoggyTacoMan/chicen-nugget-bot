@@ -103,6 +103,7 @@ class Settings:
     # ai
     ai_api_key: str | None
     ai_base_url: str
+    ai_provider: str
     ai_model: str
     ai_fallback_model: str | None
     ai_assistant_model: str
@@ -112,11 +113,14 @@ class Settings:
     ai_code_model: str | None
     ai_code_fallback_model: str | None
     ai_embedding_model: str | None
+    ai_embedding_base_url: str
+    ai_embedding_api_key: str | None
     transcribe_model: str
     transcribe_fallback_model: str | None
     ai_router_base_url: str
     ai_router_api_key: str | None
     ai_router_models: tuple[str, ...]
+    ai_router_provider: str
     ai_max_tokens: int
     ai_history_limit: int
     ai_channels: frozenset[str]
@@ -415,6 +419,7 @@ def load_settings() -> Settings:
         log_dir=_path("LOG_DIR", "logs"),
         ai_api_key=_str("AI_API_KEY") or None,
         ai_base_url=_str("AI_BASE_URL", "https://api.openai.com/v1").rstrip("/"),
+        ai_provider=_str("AI_PROVIDER", "auto") or "auto",
         ai_model=_str("AI_MODEL", "deepseek/deepseek-v4.1-flash"),
         ai_fallback_model=_str("AI_FALLBACK_MODEL", "anthropic/claude-haiku-5.5") or None,
         ai_assistant_model=_str("AI_ASSISTANT_MODEL", "anthropic/claude-sonnet-5.5")
@@ -438,6 +443,8 @@ def load_settings() -> Settings:
         )
         or "openai/gpt-6.1-sol",
         ai_embedding_model=_str("AI_EMBEDDING_MODEL", "qwen/qwen3-embedding-8b") or None,
+        ai_embedding_base_url=_str("AI_EMBEDDING_BASE_URL").rstrip("/"),
+        ai_embedding_api_key=_str("AI_EMBEDDING_API_KEY") or None,
         transcribe_model=_str("TRANSCRIBE_MODEL", "openai/gpt-audio")
         or "openai/gpt-audio",
         transcribe_fallback_model=_str(
@@ -447,6 +454,7 @@ def load_settings() -> Settings:
         ai_router_base_url=_str("AI_ROUTER_BASE_URL"),
         ai_router_api_key=_str("AI_ROUTER_API_KEY") or None,
         ai_router_models=router_models,
+        ai_router_provider=_str("AI_ROUTER_PROVIDER", "auto") or "auto",
         ai_max_tokens=_int("AI_MAX_TOKENS", 1200),
         ai_history_limit=_int("AI_HISTORY_LIMIT", 24),
         ai_channels=frozenset(_list("AI_CHANNELS", ("*",))),

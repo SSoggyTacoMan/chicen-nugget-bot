@@ -558,6 +558,10 @@ async def cmd_budget(ack, command, client) -> None:
         if router
         else "not configured"
     )
+    if router:
+        from bot.ai.providers import describe_provider
+
+        router_models = f"{router_models} ({describe_provider(router.provider)})"
     hacai_state = quota_description(runtime.db)
     if hacai_state:
         lines.append(f"• *{hacai_state}* · fallback {router_models}")
@@ -641,7 +645,12 @@ async def cmd_config(ack, command, client) -> None:
         "gh_user": "github_username",
         "model": "ai_model",
         "bot_model": "ai_model",
+        "provider": "ai_provider",
+        "api_style": "ai_provider",
+        "main_provider": "ai_provider",
         "fallback_model": "ai_fallback_model",
+        "fallback_provider": "ai_router_provider",
+        "router_provider": "ai_router_provider",
         "assistant_model": "ai_assistant_model",
         "boi_model": "ai_assistant_model",
         "boi_fast_model": "ai_assistant_fast_model",
@@ -705,6 +714,7 @@ async def cmd_config(ack, command, client) -> None:
         "weather_location",
         "github_username",
         "ai_model",
+        "ai_provider",
         "ai_fallback_model",
         "ai_assistant_model",
         "ai_assistant_fast_model",
@@ -714,6 +724,7 @@ async def cmd_config(ack, command, client) -> None:
         "ai_code_fallback_model",
         "ai_router_base_url",
         "ai_router_models",
+        "ai_router_provider",
         "tts_model",
         "tts_voice",
         "tts_language",
@@ -970,6 +981,19 @@ async def cmd_config(ack, command, client) -> None:
                 if channel_id and channel_id not in resolved_auto:
                     resolved_auto.append(channel_id)
             norm = ",".join(resolved_auto)
+    elif key in {"ai_provider", "ai_router_provider"}:
+        from bot.ai.llm import PROVIDER_AUTO, normalize_provider
+
+        provider = normalize_provider(raw_val)
+        if provider == PROVIDER_AUTO and val_lower not in {"auto", "detect"}:
+            await _say(
+                client,
+                command,
+                "API style must be `auto`, `openai`, or `anthropic`.",
+                ephemeral=True,
+            )
+            return
+        norm = provider
     elif key in {
         "usergroup_id",
         "welcome_ping",
@@ -1059,6 +1083,7 @@ async def cmd_config(ack, command, client) -> None:
 
     if key in {
         "ai_model",
+        "ai_provider",
         "ai_fallback_model",
         "ai_assistant_model",
         "ai_assistant_fast_model",
@@ -1066,6 +1091,7 @@ async def cmd_config(ack, command, client) -> None:
         "ai_assistant_fallback_model",
         "ai_code_model",
         "ai_code_fallback_model",
+        "ai_router_provider",
     }:
         await _say(
             client,

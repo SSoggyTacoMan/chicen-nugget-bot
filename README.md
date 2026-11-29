@@ -32,7 +32,7 @@ if something feels off, `/nugget doctor` is the first stop. it checks scopes, to
 - custom welcome messages with per-channel overrides, thread replies and ping-group join/leave buttons
 - timers, alarms, reminders, tasks and durable notes for boi and the bot
 - post-huddle summaries from slack ai notes
-- ordered fallback models on any OpenAI-compatible endpoint when hack club ai is unavailable
+- ordered fallback models on any OpenAI- or Anthropic-compatible endpoint when the main provider is unavailable
 - `/nugget mute` stops every reply to you until you unmute. a message starting with `# ` is ignored, always, as a one-message opt-out
 
 ## how it fits
@@ -330,11 +330,22 @@ mcp servers aren't wired yet. for now it's these presets plus the built-in googl
 
 short/simple Boi messages use the quick model (`AI_ASSISTANT_FAST_MODEL`, default `anthropic/claude-haiku-5.5`), then luna (`AI_ASSISTANT_FAST_FALLBACK_MODEL`), then the main Boi model; anything that needs tools, code or a longer answer goes to the main Boi model. set it empty to disable the fast path. `AI_CODE_MODEL` is set by default. a `sandbox`, `github_write`, `browser`, `api_request`, `run_code`, `inspect_code` or `clone_repo` call switches the rest of that turn to the code model. normal chat stays on the identity model.
 
+### chat providers
+
+the main chat endpoint (`AI_BASE_URL`) and the fallback can each speak either protocol:
+
+- **OpenAI-compatible** — `POST /chat/completions`: Hack Club AI, OpenRouter, LiteLLM, 9router, Ollama/llama.cpp, OpenAI.
+- **Anthropic-compatible** — `POST /v1/messages`: Claude, z.ai, DeepSeek's Anthropic API, Anthropic-compatible proxies.
+
+`AI_PROVIDER=auto` (default) detects the protocol from the URL: anything containing `anthropic` or ending in `/messages` uses Messages, everything else uses chat completions. set `AI_PROVIDER=openai` or `AI_PROVIDER=anthropic` to force it, and use the same choice in `/nugget setup ai`. Anthropic base URLs may include or omit `/v1`; the bot normalizes them. tool calling, images and multi-round agent turns work on both protocols.
+
+voice, images, the Jev gate and web-search helpers are Hack Club AI features. if the main provider is not HCAI, those tools degrade or stay off; semantic memory also needs an OpenAI-compatible embeddings host (`AI_EMBEDDING_BASE_URL` / `AI_EMBEDDING_API_KEY`).
+
 ### fallback ai
 
-when hack club ai is unavailable, the bot can switch to any OpenAI-compatible chat endpoint: 9router, LiteLLM, OpenRouter, a local llama.cpp server, etc. configure it with `/nugget setup fallback` or `AI_ROUTER_BASE_URL`, `AI_ROUTER_API_KEY` and `AI_ROUTER_MODELS` (comma-separated; there is no default). models are tried in order. the fallback is text-only with tools disabled, so voice, images and memory search still need HCAI quota.
+when the main provider is unavailable, the bot can switch to any OpenAI-compatible or Anthropic-compatible chat endpoint: 9router, LiteLLM, OpenRouter, Claude, z.ai, a local llama.cpp server, etc. configure it with `/nugget setup fallback` (including the API style dropdown) or `AI_ROUTER_BASE_URL`, `AI_ROUTER_API_KEY`, `AI_ROUTER_MODELS` (comma-separated; there is no default) and `AI_ROUTER_PROVIDER` (`auto`, `openai`, `anthropic`). models are tried in order. the fallback is text-only with tools disabled, so voice, images and memory search still need HCAI quota.
 
-the bot distinguishes a daily HCAI limit (a 429 `Daily spending limit ...`, blocked until 00:00 UTC) from HCAI's own upstream billing problems (402 OpenRouter/TypeSafe credits, retried silently every 5 minutes with no ETA). it DMs the owner once per reason per UTC day, and `/nugget status` plus `/nugget doctor` show the current reason. while an outage is known, a watcher probes the primary every 5 minutes and DMs the owner once per UTC day when HCAI answers again. free models (`:free`, `-free`) are priced at zero in the budget tracker.
+the bot distinguishes a daily HCAI limit (a 429 `Daily spending limit ...`, blocked until 00:00 UTC) from HCAI's own upstream billing problems (402 OpenRouter/TypeSafe credits, retried silently every 5 minutes with no ETA). it DMs the owner once per reason per UTC day, and `/nugget status` plus `/nugget doctor` show the current reason. for other main providers, transient errors (429, 5xx, timeouts, 402) also try the fallback, without writing HCAI quota state. while an HCAI outage is known, a watcher probes the primary every 5 minutes and DMs the owner once per UTC day when HCAI answers again. free models (`:free`, `-free`) are priced at zero in the budget tracker.
 
 the API key is stored in SQLite, never in chat or git.
 

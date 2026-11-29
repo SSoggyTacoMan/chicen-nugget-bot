@@ -206,6 +206,11 @@ CHAT_SETUP_AREAS: dict[str, SetupGuide] = {
                 "a model id, or `default`",
             ),
             SetupQuestion(
+                "ai_provider",
+                "which API style does the main chat endpoint speak?",
+                "auto, openai, or anthropic",
+            ),
+            SetupQuestion(
                 "ai_assistant_model",
                 "which model should Boi (your personal assistant) use?",
                 "a model id, or `default`",
@@ -259,9 +264,14 @@ CHAT_SETUP_AREAS: dict[str, SetupGuide] = {
         title="fallback AI",
         intro=(
             "only used when the main provider is unavailable. any "
-            "OpenAI-compatible endpoint works."
+            "OpenAI-compatible or Anthropic-compatible endpoint works."
         ),
         questions=(
+            SetupQuestion(
+                "ai_router_provider",
+                "which API style does the fallback endpoint speak?",
+                "auto, openai, or anthropic",
+            ),
             SetupQuestion(
                 "ai_router_base_url",
                 "what is the fallback base URL?",
@@ -361,7 +371,12 @@ CHAT_SETUP_ALIASES: dict[str, str] = {
     "router": "fallback",
     "litellm": "fallback",
     "openrouter": "fallback",
+    "openai": "fallback",
     "openai_compatible": "fallback",
+    "anthropic": "fallback",
+    "anthropic_compatible": "fallback",
+    "claude": "fallback",
+    "zai": "fallback",
     "watchers": "watchers",
     "watcher": "watchers",
     "storage": "storage",
@@ -837,7 +852,7 @@ def _usage() -> str:
         "• `/nugget setup voice` - qwen3 tts voice, language and style\n"
         "• `/nugget setup images` - nano banana model, fallback and budget cost\n"
         "• `/nugget setup welcome` - welcome messages, watched channels and ping group\n"
-        "• `/nugget setup fallback` - any OpenAI-compatible endpoint for when HCAI is unavailable\n"
+        "• `/nugget setup fallback` - any OpenAI- or Anthropic-compatible endpoint for when the main ai is unavailable\n"
         "• `/nugget setup watchers` - CI, notifications, email, URLs\n"
         "• `/nugget setup storage` - retention and cleanup\n"
         "• `/nugget setup channels` - auto-join public channels\n"
@@ -1127,6 +1142,8 @@ async def _complete_google_code(client, user_id: str, raw: str) -> str:
 def _config_modal(integration: str) -> dict[str, Any] | None:
     settings = runtime.settings
     if integration == "ai":
+        from bot.ai.llm import PROVIDER_OPTIONS, normalize_provider
+
         selected = {
             key
             for key, default in (
@@ -1147,7 +1164,18 @@ def _config_modal(integration: str) -> dict[str, Any] | None:
             "AI and behavior",
             [
                 _note(
-                    "models apply to new turns. leave a field blank to keep it, or enter `-` to fall back to the env default."
+                    "models apply to new turns. leave a field blank to keep it, or enter `-` to fall back to the env default. the API style applies to the main AI_BASE_URL: auto-detect, OpenAI-compatible, or Anthropic-compatible."
+                ),
+                _select(
+                    "ai_provider",
+                    "Main API style",
+                    list(PROVIDER_OPTIONS),
+                    normalize_provider(
+                        _current(
+                            "ai_provider",
+                            getattr(settings, "ai_provider", "auto"),
+                        )
+                    ),
                 ),
                 _input("ai_model", "Bot model", initial=_current("ai_model", settings.ai_model)),
                 _input(
@@ -1396,6 +1424,7 @@ def _config_modal(integration: str) -> dict[str, Any] | None:
             submit="Save welcome",
         )
     if integration == "fallback":
+        from bot.ai.llm import PROVIDER_OPTIONS, normalize_provider
         from bot.ai.providers import parse_models
 
         models_raw = _current("ai_router_models") or _current("ai_router_model")
@@ -1404,12 +1433,28 @@ def _config_modal(integration: str) -> dict[str, Any] | None:
             if models_raw
             else "\n".join(settings.ai_router_models)
         )
+        provider_initial = normalize_provider(
+            _current(
+                "ai_router_provider",
+                getattr(settings, "ai_router_provider", "auto"),
+            )
+        )
         return _modal(
             "setup_fallback_ai",
             "Fallback AI",
             [
                 _note(
-                    "used only when hack club ai is unavailable. any OpenAI-compatible endpoint works (9router, LiteLLM, OpenRouter, a local server). models are tried top to bottom. the fallback is text-only; voice, images and memory search still need HCAI quota."
+                    "used only when the main ai is unavailable. any OpenAI-compatible "
+                    "endpoint (9router, LiteLLM, OpenRouter, a local server) or "
+                    "Anthropic-compatible endpoint (Claude, z.ai, a proxy) works. "
+                    "models are tried top to bottom. the fallback is text-only; voice, "
+                    "images and memory search still need HCAI quota."
+                ),
+                _select(
+                    "ai_router_provider",
+                    "API style",
+                    list(PROVIDER_OPTIONS),
+                    provider_initial,
                 ),
                 _input(
                     "ai_router_base_url",
@@ -1771,6 +1816,9 @@ async def on_ai_submit(ack, body, view, client) -> None:
     if not _is_admin(user_id):
         return
     values = _values(view)
+    provider = _selected(view, "ai_provider")
+    if provider:
+        _set("ai_provider", provider)
     for key in (
         "ai_model",
         "ai_assistant_model",
@@ -1942,6 +1990,9 @@ async def on_fallback_ai_submit(ack, body, view, client) -> None:
     if not _is_admin(user_id):
         return
     values = _values(view)
+    provider = _selected(view, "ai_router_provider")
+    if provider:
+        _set("ai_router_provider", provider)
     raw_base = values.get("ai_router_base_url", "")
     if raw_base:
         _set("ai_router_base_url", "" if raw_base.strip() == "-" else raw_base.strip())
