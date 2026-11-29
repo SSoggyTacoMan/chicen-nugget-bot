@@ -1,4 +1,5 @@
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -51,6 +52,7 @@ def _settings(tmp_path):
         ai_router_base_url="https://router.example/v1",
         ai_router_api_key="fallback-key",
         ai_router_models=("fallback-model",),
+        ai_router_supports_tools=False,
         data_dir=tmp_path,
         repo_url="https://github.com/repo",
         is_admin=lambda user_id: user_id == "U_OWNER",
@@ -129,6 +131,36 @@ def test_fallback_strips_the_ops_manual(tmp_path):
     _, kwargs = fallback_client.chat.completions.create.call_args
     assert kwargs["messages"][0]["content"] == "core prompt"
     assert "upstream credits are empty" in kwargs["messages"][-1]["content"]
+
+
+def test_tool_capable_fallback_keeps_tools_and_the_full_prompt(tmp_path):
+    agent, _, fallback_client = _agent(tmp_path)
+    provider = FallbackProvider(
+        base_url="https://router.example/v1",
+        api_key="fallback-key",
+        models=("fallback-model",),
+        supports_tools=True,
+    )
+    agent._fallback = lambda: (fallback_client, provider)
+    messages = [
+        {"role": "system", "content": "core prompt\n\nops manual"},
+        {"role": "user", "content": "hello"},
+    ]
+
+    async def run():
+        _, used = await agent._chat(
+            messages,
+            tools=True,
+            fallback_system="core prompt",
+        )
+        assert used == "fallback"
+
+    asyncio.run(run())
+    _, kwargs = fallback_client.chat.completions.create.call_args
+    assert "tools" in kwargs
+    assert kwargs["tool_choice"] == "auto"
+    assert kwargs["messages"][0]["content"] == "core prompt\n\nops manual"
+    assert "have no tools" not in json.dumps(kwargs["messages"])
 
 
 def test_chat_switches_to_fallback_on_daily_limit(tmp_path):
@@ -258,6 +290,29 @@ def test_fallback_provider_prefers_db_over_env(tmp_path):
     assert provider.models == ("db-model", "db-backup")
     assert provider.model == "db-model"
     assert provider.base_url == "https://db.example/v1"
+    assert provider.supports_tools is False
+
+
+def test_fallback_provider_reads_tools_flag(tmp_path):
+    from bot.ai.providers import fallback_provider
+
+    db = Database(tmp_path / "router-tools.db")
+    db.init()
+    settings = _settings(tmp_path)
+
+    provider = fallback_provider(settings, db)
+    assert provider is not None
+    assert provider.supports_tools is False
+
+    settings.ai_router_supports_tools = True
+    provider = fallback_provider(settings, db)
+    assert provider is not None
+    assert provider.supports_tools is True
+
+    db.kv_set("config:ai_router_supports_tools", "false")
+    provider = fallback_provider(settings, db)
+    assert provider is not None
+    assert provider.supports_tools is False
 
 
 def test_chat_tries_fallback_models_in_order(tmp_path):

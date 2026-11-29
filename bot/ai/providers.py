@@ -30,6 +30,7 @@ class FallbackProvider:
     api_key: str
     models: tuple[str, ...]
     provider: str = PROVIDER_OPENAI
+    supports_tools: bool = False
 
     @property
     def model(self) -> str:
@@ -71,6 +72,16 @@ def _raw(db: Database | None, key: str) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def _flag(settings: Settings, db: Database | None, name: str) -> bool:
+    raw = db.kv_get(f"config:{name}") if db else None
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip().lower() in {"1", "true", "yes", "y", "on"}
+    value = getattr(settings, name, False)
+    if isinstance(value, bool):
+        return value
+    return str(value or "").strip().lower() in {"1", "true", "yes", "y", "on"}
+
+
 def main_provider(settings: Settings, db: Database | None = None) -> str:
     """Effective protocol for ``AI_BASE_URL``, with runtime overrides."""
     configured = _raw(db, "ai_provider") or _text(settings, "ai_provider", PROVIDER_AUTO)
@@ -105,6 +116,7 @@ def fallback_provider(
         api_key=api_key,
         models=configured,
         provider=provider,
+        supports_tools=_flag(settings, db, "ai_router_supports_tools"),
     )
 
 

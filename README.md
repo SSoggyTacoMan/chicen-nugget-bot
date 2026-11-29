@@ -32,7 +32,7 @@ if something feels off, `/nugget doctor` is the first stop. it checks scopes, to
 - custom welcome messages with per-channel overrides, thread replies and ping-group join/leave buttons
 - timers, alarms, reminders, tasks and durable notes for boi and the bot
 - post-huddle summaries from slack ai notes
-- ordered fallback models on any OpenAI- or Anthropic-compatible endpoint when the main provider is unavailable
+- ordered fallback models on any OpenAI- or Anthropic-compatible endpoint when the main provider is unavailable, with optional tool calling
 - `/nugget mute` stops every reply to you until you unmute. a message starting with `# ` is ignored, always, as a one-message opt-out
 
 ## how it fits
@@ -343,7 +343,7 @@ voice, images, the Jev gate and web-search helpers are Hack Club AI features. if
 
 ### fallback ai
 
-when the main provider is unavailable, the bot can switch to any OpenAI-compatible or Anthropic-compatible chat endpoint: 9router, LiteLLM, OpenRouter, Claude, z.ai, a local llama.cpp server, etc. configure it with `/nugget setup fallback` (including the API style dropdown) or `AI_ROUTER_BASE_URL`, `AI_ROUTER_API_KEY`, `AI_ROUTER_MODELS` (comma-separated; there is no default) and `AI_ROUTER_PROVIDER` (`auto`, `openai`, `anthropic`). models are tried in order. the fallback is text-only with tools disabled, so voice, images and memory search still need HCAI quota.
+when the main provider is unavailable, the bot can switch to any OpenAI-compatible or Anthropic-compatible chat endpoint: 9router, LiteLLM, OpenRouter, Claude, z.ai, a local llama.cpp server, etc. configure it with `/nugget setup fallback` (including the API style dropdown) or `AI_ROUTER_BASE_URL`, `AI_ROUTER_API_KEY`, `AI_ROUTER_MODELS` (comma-separated; there is no default) and `AI_ROUTER_PROVIDER` (`auto`, `openai`, `anthropic`). models are tried in order. the fallback is text-only by default; enable tool calling with `AI_ROUTER_SUPPORTS_TOOLS=true`, the "tool calling" checkbox in `/nugget setup fallback`, or `/nugget config ai_router_supports_tools on` — and only for an endpoint you trust with the bot's Slack, GitHub and repo tools. it is a normal runtime override, so you can also just ask the bot in chat (`nugget config ai_router_supports_tools on`). voice and images still need HCAI quota.
 
 the bot distinguishes a daily HCAI limit (a 429 `Daily spending limit ...`, blocked until 00:00 UTC) from HCAI's own upstream billing problems (402 OpenRouter/TypeSafe credits, retried silently every 5 minutes with no ETA). it DMs the owner once per reason per UTC day, and `/nugget status` plus `/nugget doctor` show the current reason. for other main providers, transient errors (429, 5xx, timeouts, 402) also try the fallback, without writing HCAI quota state. while an HCAI outage is known, a watcher probes the primary every 5 minutes and DMs the owner once per UTC day when HCAI answers again. free models (`:free`, `-free`) are priced at zero in the budget tracker.
 

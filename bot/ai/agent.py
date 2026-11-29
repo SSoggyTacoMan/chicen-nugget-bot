@@ -1036,12 +1036,13 @@ class Agent:
 
         last_error: Exception | None = None
         fallback_error: Exception | None = None
+        fallback_has_tools = bool(fallback is not None and fallback[1].supports_tools)
         for provider_name, client, provider_models in providers:
             if provider_name == "fallback" and fallback_reason is None:
                 continue
             provider_kwargs = dict(kwargs)
             provider_messages = messages
-            if provider_name == "fallback":
+            if provider_name == "fallback" and not fallback_has_tools:
                 provider_kwargs.pop("tools", None)
                 provider_kwargs.pop("tool_choice", None)
                 provider_messages = list(messages)

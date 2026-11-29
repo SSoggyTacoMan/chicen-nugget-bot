@@ -331,6 +331,15 @@ def test_bot_config_tool(tmp_path):
         get_res = await box.execute("bot_config", {"action": "get", "key": "recaps"}, ctx_owner)
         assert "currently `false`" in get_res
 
+        # Enable tools on the fallback provider
+        tools_res = await box.execute(
+            "bot_config",
+            {"action": "set", "key": "ai_router_supports_tools", "value": "on"},
+            ctx_owner,
+        )
+        assert "ai_router_supports_tools" in tools_res
+        assert db.kv_get("config:ai_router_supports_tools") == "true"
+
         # Reset recaps
         reset_res = await box.execute("bot_config", {"action": "reset", "key": "recaps"}, ctx_owner)
         assert "reset to default" in reset_res

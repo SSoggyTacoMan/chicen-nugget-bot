@@ -282,6 +282,11 @@ CHAT_SETUP_AREAS: dict[str, SetupGuide] = {
                 "which fallback models, in order?",
                 "one model id per line",
             ),
+            SetupQuestion(
+                "ai_router_supports_tools",
+                "does this endpoint support tool calling?",
+                "on or off (only enable for an endpoint you trust)",
+            ),
         ),
         note=(
             "the API key is a secret and cannot be typed in chat. finish by sending "
@@ -1447,8 +1452,9 @@ def _config_modal(integration: str) -> dict[str, Any] | None:
                     "used only when the main ai is unavailable. any OpenAI-compatible "
                     "endpoint (9router, LiteLLM, OpenRouter, a local server) or "
                     "Anthropic-compatible endpoint (Claude, z.ai, a proxy) works. "
-                    "models are tried top to bottom. the fallback is text-only; voice, "
-                    "images and memory search still need HCAI quota."
+                    "models are tried top to bottom. tool calling is off by default; "
+                    "enable it only for an endpoint you trust with the bot's tools. "
+                    "voice and images still need HCAI quota."
                 ),
                 _select(
                     "ai_router_provider",
@@ -1475,6 +1481,17 @@ def _config_modal(integration: str) -> dict[str, Any] | None:
                     "Fallback API key",
                     placeholder="paste the key; blank keeps the current one",
                     max_length=300,
+                ),
+                _checkboxes(
+                    "ai_router_supports_tools",
+                    "Tool calling",
+                    [("true", "this endpoint supports tool calling")],
+                    {"true"}
+                    if _current_bool(
+                        "ai_router_supports_tools",
+                        bool(getattr(settings, "ai_router_supports_tools", False)),
+                    )
+                    else set(),
                 ),
             ],
             submit="Save fallback",
@@ -2010,6 +2027,10 @@ async def on_fallback_ai_submit(ack, body, view, client) -> None:
     api_key = values.get("ai_router_api_key", "")
     if api_key:
         _set("ai_router_api_key", "" if api_key.strip() == "-" else api_key.strip())
+    _set(
+        "ai_router_supports_tools",
+        "true" if "true" in _checked(view, "ai_router_supports_tools") else "false",
+    )
     await _dm(client, user_id or "", "saved fallback ai settings.")
 
 

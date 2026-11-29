@@ -5760,6 +5760,7 @@ class Toolbox:
             "ai_router_base_url",
             "ai_router_models",
             "ai_router_provider",
+            "ai_router_supports_tools",
             "tts_model",
             "tts_voice",
             "tts_language",

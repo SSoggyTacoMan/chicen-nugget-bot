@@ -508,6 +508,7 @@ def _setup_settings(**overrides):
         ai_router_base_url="https://router.ssoggy.me/v1",
         ai_router_models=("kgw/kilo-auto/free",),
         ai_router_api_key=None,
+        ai_router_supports_tools=False,
         welcome_public=True,
         welcome_message="welcome {user} to {channel}",
         welcome_dm="hey {user}",
@@ -671,7 +672,8 @@ def test_advanced_config_submissions_write_overrides(tmp_path, monkeypatch):
                     "ai_router_base_url": "https://router.example/v1",
                     "ai_router_models": "kgw/kilo-auto/free\nbackup/model",
                     "ai_router_api_key": "test-router-key",
-                }
+                },
+                {"ai_router_supports_tools": ["true"]},
             ),
             client,
         )
@@ -732,6 +734,7 @@ def test_advanced_config_submissions_write_overrides(tmp_path, monkeypatch):
     assert db.kv_get("config:ai_router_base_url") == "https://router.example/v1"
     assert db.kv_get("config:ai_router_models") == "kgw/kilo-auto/free,backup/model"
     assert db.kv_get("config:ai_router_api_key") == "test-router-key"
+    assert db.kv_get("config:ai_router_supports_tools") == "true"
     assert db.kv_get("config:watched_channel_ids") == "C0123ABCD"
     assert db.kv_get("config:welcome_message") == "welcome {user}"
     assert db.kv_get("config:welcome_public") == "true"

@@ -562,11 +562,12 @@ async def cmd_budget(ack, command, client) -> None:
         from bot.ai.providers import describe_provider
 
         router_models = f"{router_models} ({describe_provider(router.provider)})"
+    router_mode = " · tools on" if router and router.supports_tools else ""
     hacai_state = quota_description(runtime.db)
     if hacai_state:
-        lines.append(f"• *{hacai_state}* · fallback {router_models}")
+        lines.append(f"• *{hacai_state}* · fallback {router_models}{router_mode}")
     elif router:
-        lines.append(f"• fallback ai: {router_models} ready")
+        lines.append(f"• fallback ai: {router_models} ready{router_mode}")
     else:
         lines.append("• fallback ai: not configured (`/nugget setup fallback`)")
 
@@ -725,6 +726,7 @@ async def cmd_config(ack, command, client) -> None:
         "ai_router_base_url",
         "ai_router_models",
         "ai_router_provider",
+        "ai_router_supports_tools",
         "tts_model",
         "tts_voice",
         "tts_language",
