@@ -562,7 +562,14 @@ async def cmd_budget(ack, command, client) -> None:
         from bot.ai.providers import describe_provider
 
         router_models = f"{router_models} ({describe_provider(router.provider)})"
-    router_mode = " · tools on" if router and router.supports_tools else ""
+        tool_models = [model for model in router.models if router.supports_tools_for(model)]
+        router_mode = (
+            " · tools: " + ", ".join(f"`{model}`" for model in tool_models)
+            if tool_models
+            else " · tools off"
+        )
+    else:
+        router_mode = ""
     hacai_state = quota_description(runtime.db)
     if hacai_state:
         lines.append(f"• *{hacai_state}* · fallback {router_models}{router_mode}")
@@ -652,6 +659,10 @@ async def cmd_config(ack, command, client) -> None:
         "fallback_model": "ai_fallback_model",
         "fallback_provider": "ai_router_provider",
         "router_provider": "ai_router_provider",
+        "fallback_tools": "ai_router_model_tools",
+        "fallback_default_tools": "ai_router_supports_tools",
+        "fallback_model_tools": "ai_router_model_tools",
+        "fallback_tool_models": "ai_router_model_tools",
         "assistant_model": "ai_assistant_model",
         "boi_model": "ai_assistant_model",
         "boi_fast_model": "ai_assistant_fast_model",
@@ -727,6 +738,7 @@ async def cmd_config(ack, command, client) -> None:
         "ai_router_models",
         "ai_router_provider",
         "ai_router_supports_tools",
+        "ai_router_model_tools",
         "tts_model",
         "tts_voice",
         "tts_language",
@@ -839,6 +851,9 @@ async def cmd_config(ack, command, client) -> None:
         raw_key, raw_val = parts[0].lower(), parts[1]
 
     key = key_aliases.get(raw_key, raw_key)
+    if key in {"ai_router_model_tools", "ai_router_models"}:
+        # These values can contain spaces; keep the whole tail, not one token.
+        raw_val = " ".join(parts[2:] if action == "set" else parts[1:]).strip()
     if key not in known_keys:
         await _say(client, command, f"unknown setting `{raw_key}`. valid settings: {', '.join(known_keys)}", ephemeral=True)
         return
@@ -872,6 +887,7 @@ async def cmd_config(ack, command, client) -> None:
         return
 
     val_lower = raw_val.lower()
+    tool_matches: tuple[str, ...] = ()
     if key == "watched_channel_ids":
         if val_lower in {"none", "off", "false", "no", "disable", "disabled", "0", "clear"}:
             norm = ""
@@ -996,6 +1012,33 @@ async def cmd_config(ack, command, client) -> None:
             )
             return
         norm = provider
+    elif key == "ai_router_model_tools":
+        from bot.ai.providers import (
+            fallback_provider,
+            normalize_tool_policy,
+            only_tools_policy,
+        )
+
+        if val_lower in {"none", "off", "false", "no", "disable", "disabled", "0", "clear", "-"}:
+            norm = ""
+        elif "=" in raw_val:
+            norm = normalize_tool_policy(raw_val)
+        else:
+            # Natural wording ("deepseek 4.1 flash free") => only those models
+            # get tools, everything else is off.
+            provider = fallback_provider(runtime.settings, runtime.db)
+            models = provider.models if provider else ()
+            norm, tool_matches = only_tools_policy(raw_val, models)
+            if not tool_matches:
+                configured = ", ".join(f"`{model}`" for model in models) or "none"
+                await _say(
+                    client,
+                    command,
+                    f"couldn't match `{raw_val}` to a configured fallback model. "
+                    f"configured: {configured}.",
+                    ephemeral=True,
+                )
+                return
     elif key in {
         "usergroup_id",
         "welcome_ping",
@@ -1083,6 +1126,17 @@ async def cmd_config(ack, command, client) -> None:
         await _say(client, command, msg, ephemeral=True)
         return
 
+    if key == "ai_router_model_tools" and tool_matches:
+        names = ", ".join(f"`{model}`" for model in tool_matches)
+        await _say(
+            client,
+            command,
+            f":white_check_mark: tools now on only for {names}; every other "
+            "fallback model is off.",
+            ephemeral=True,
+        )
+        return
+
     if key in {
         "ai_model",
         "ai_provider",
@@ -1094,6 +1148,8 @@ async def cmd_config(ack, command, client) -> None:
         "ai_code_model",
         "ai_code_fallback_model",
         "ai_router_provider",
+        "ai_router_supports_tools",
+        "ai_router_model_tools",
     }:
         await _say(
             client,

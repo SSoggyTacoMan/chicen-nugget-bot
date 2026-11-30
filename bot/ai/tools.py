@@ -1488,7 +1488,7 @@ class Toolbox:
             ),
             tool(
                 "bot_config",
-                "View or change bot runtime settings (recaps, recap_channel_id, recap_private_channel_id, daily_digest, personal_updates, welcomer, tier2, tier2_channel, admin_channel, ambient_ai, ambient_channels, thread_followups, weather_location). Owner/admin only. Use ambient_ai=off for ping-only mode (mentions, name calls, DMs and threads the bot is already in still work). ambient_channels is the unprompted-reply whitelist: channel ids or #names, '*' for everywhere, or 'none'. Setting a non-empty whitelist turns ambient replies on.",
+                "View or change bot runtime settings. Covers recaps/welcome/ambient settings and AI settings (ai_model, ai_provider, ai_fallback_model, ai_assistant_model, ai_code_model, ai_router_models, ai_router_provider, ai_router_supports_tools, ai_router_model_tools). Owner/admin only. For fallback tools, set key='ai_router_model_tools': value='deepseek 4.1 flash free' (no '=') turns tools on only for the matching configured fallback models and off for every other; value='provider/model=off' disables one explicitly; value='off' clears. ai_router_supports_tools is only the default for models without a per-model rule. Use ambient_ai=off for ping-only mode (mentions, name calls, DMs and threads the bot is already in still work). ambient_channels is the unprompted-reply whitelist: channel ids or #names, '*' for everywhere, or 'none'. Setting a non-empty whitelist turns ambient replies on.",
                 {
                     "action": {
                         "type": "string",
@@ -1497,11 +1497,11 @@ class Toolbox:
                     },
                     "key": {
                         "type": "string",
-                        "description": "Setting name: 'recaps', 'recap_channel_id', 'recap_private_channel_id', 'daily_digest', 'personal_updates', 'welcomer', 'tier2', 'tier2_channel', 'admin_channel', 'ambient_ai', 'ambient_channels', 'thread_followups', 'weather_location'.",
+                        "description": "Setting name, e.g. 'recaps', 'welcome_message', 'ambient_ai', 'ambient_channels', 'ai_model', 'ai_router_models', 'ai_router_supports_tools', or 'ai_router_model_tools'.",
                     },
                     "value": {
                         "type": "string",
-                        "description": "New value to set (e.g. 'off', 'on', 'false', 'true', 'dm', or channel ID).",
+                        "description": "New value to set (e.g. 'off', 'on', 'false', 'true', 'dm', a channel ID, or for ai_router_model_tools: 'deepseek 4.1 flash free' / 'provider/model=off').",
                     },
                     "channel": {
                         "type": "string",
@@ -5686,6 +5686,10 @@ class Toolbox:
             "fallback_model": "ai_fallback_model",
             "fallback_provider": "ai_router_provider",
             "router_provider": "ai_router_provider",
+            "fallback_tools": "ai_router_model_tools",
+            "fallback_default_tools": "ai_router_supports_tools",
+            "fallback_model_tools": "ai_router_model_tools",
+            "fallback_tool_models": "ai_router_model_tools",
             "assistant_model": "ai_assistant_model",
             "boi_model": "ai_assistant_model",
             "boi_fast_model": "ai_assistant_fast_model",
@@ -5761,6 +5765,7 @@ class Toolbox:
             "ai_router_models",
             "ai_router_provider",
             "ai_router_supports_tools",
+            "ai_router_model_tools",
             "tts_model",
             "tts_voice",
             "tts_language",
@@ -5898,6 +5903,7 @@ class Toolbox:
                 return _error("value is required when setting a config")
 
             val_lower = value.lower()
+            tool_matches: tuple[str, ...] = ()
             if key == "watched_channel_ids":
                 if val_lower in {"none", "off", "false", "no", "disable", "disabled", "0", "clear"}:
                     normalized_val = ""
@@ -5980,6 +5986,29 @@ class Toolbox:
                         "API style must be 'auto', 'openai', or 'anthropic'."
                     )
                 normalized_val = provider
+            elif key == "ai_router_model_tools":
+                from bot.ai.providers import (
+                    fallback_provider,
+                    normalize_tool_policy,
+                    only_tools_policy,
+                )
+
+                if val_lower in {"none", "off", "false", "no", "disable", "disabled", "0", "clear", "-"}:
+                    normalized_val = ""
+                elif "=" in value:
+                    normalized_val = normalize_tool_policy(value)
+                else:
+                    # Natural wording ("deepseek 4.1 flash free") => only those
+                    # models get tools, everything else is off.
+                    provider = fallback_provider(ctx.settings, ctx.db)
+                    models = provider.models if provider else ()
+                    normalized_val, tool_matches = only_tools_policy(value, models)
+                    if not tool_matches:
+                        configured = ", ".join(f"`{model}`" for model in models) or "none"
+                        return _error(
+                            f"couldn't match '{value}' to a configured fallback "
+                            f"model. configured: {configured}."
+                        )
             elif key in {
                 "usergroup_id",
                 "welcome_ping",
@@ -6056,6 +6085,13 @@ class Toolbox:
                     f"{ambient.describe(ctx.settings, ctx.db)}."
                 )
 
+            if key == "ai_router_model_tools" and tool_matches:
+                names = ", ".join(f"`{model}`" for model in tool_matches)
+                return (
+                    f"tools now on only for {names}; every other fallback "
+                    "model is off. applies to new turns."
+                )
+
             if key in {
                 "ai_model",
                 "ai_provider",
@@ -6067,6 +6103,8 @@ class Toolbox:
                 "ai_code_model",
                 "ai_code_fallback_model",
                 "ai_router_provider",
+                "ai_router_supports_tools",
+                "ai_router_model_tools",
             }:
                 return f"*{key}* set to `{normalized_val}`. it applies to new turns."
 

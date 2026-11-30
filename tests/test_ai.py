@@ -281,6 +281,13 @@ def test_bot_config_tool(tmp_path):
 
     db = Database(str(tmp_path / "test.db"))
     db.init()
+    db.kv_set("config:ai_router_base_url", "https://router.example/v1")
+    db.kv_set("config:ai_router_api_key", "router-key")
+    db.kv_set(
+        "config:ai_router_models",
+        "deepseek/deepseek-v4.1-flash,deepseek/deepseek-v4.1-flash:free,"
+        "openai/gpt-6.1-sol",
+    )
     settings = MagicMock()
     box = Toolbox(settings)
 
@@ -339,6 +346,57 @@ def test_bot_config_tool(tmp_path):
         )
         assert "ai_router_supports_tools" in tools_res
         assert db.kv_get("config:ai_router_supports_tools") == "true"
+
+        # Turn tools on/off for specific fallback models
+        policy_res = await box.execute(
+            "bot_config",
+            {
+                "action": "set",
+                "key": "fallback_model_tools",
+                "value": "model-a=on\nmodel-b=off",
+            },
+            ctx_owner,
+        )
+        assert "ai_router_model_tools" in policy_res
+        assert (
+            db.kv_get("config:ai_router_model_tools") == "model-a=on,model-b=off"
+        )
+
+        clear_res = await box.execute(
+            "bot_config",
+            {"action": "set", "key": "ai_router_model_tools", "value": "off"},
+            ctx_owner,
+        )
+        assert "ai_router_model_tools" in clear_res
+        assert db.kv_get("config:ai_router_model_tools") == ""
+
+        # Casual wording resolves against the configured fallback models
+        natural = await box.execute(
+            "bot_config",
+            {
+                "action": "set",
+                "key": "ai_router_model_tools",
+                "value": "deepseek 4.1 flash free",
+            },
+            ctx_owner,
+        )
+        assert "tools now on only for" in natural
+        assert "deepseek/deepseek-v4.1-flash:free" in natural
+        assert (
+            db.kv_get("config:ai_router_model_tools")
+            == "*=off,deepseek/deepseek-v4.1-flash:free=on"
+        )
+
+        miss = await box.execute(
+            "bot_config",
+            {
+                "action": "set",
+                "key": "ai_router_model_tools",
+                "value": "totally-made-up",
+            },
+            ctx_owner,
+        )
+        assert "couldn't match" in miss
 
         # Reset recaps
         reset_res = await box.execute("bot_config", {"action": "reset", "key": "recaps"}, ctx_owner)
@@ -620,6 +678,13 @@ def test_cmd_config(tmp_path):
 
     db = Database(str(tmp_path / "cmd_cfg.db"))
     db.init()
+    db.kv_set("config:ai_router_base_url", "https://router.example/v1")
+    db.kv_set("config:ai_router_api_key", "router-key")
+    db.kv_set(
+        "config:ai_router_models",
+        "deepseek/deepseek-v4.1-flash,deepseek/deepseek-v4.1-flash:free,"
+        "openai/gpt-6.1-sol",
+    )
     runtime.db = db
     old_settings = runtime.settings
     runtime.settings = MagicMock()
@@ -659,6 +724,37 @@ def test_cmd_config(tmp_path):
             await cmd_config(AsyncMock(), {"user_id": runtime.settings.owner_user_id or "U_ADMIN", "text": "recaps <#C12345678> off", "channel_id": "C1"}, AsyncMock())
             assert "daily recaps disabled for <#C12345678>" in captured[-1]
             assert db.kv_get("config:recaps:C12345678") == "false"
+
+            # Per-model fallback tools accept space-separated pairs
+            await cmd_config(
+                AsyncMock(),
+                {
+                    "user_id": "U_ADMIN",
+                    "text": "ai_router_model_tools model-a=on model-b=off",
+                    "channel_id": "C1",
+                },
+                AsyncMock(),
+            )
+            assert (
+                db.kv_get("config:ai_router_model_tools")
+                == "model-a=on,model-b=off"
+            )
+
+            # Casual model wording turns tools on only for the match
+            await cmd_config(
+                AsyncMock(),
+                {
+                    "user_id": "U_ADMIN",
+                    "text": "ai_router_model_tools deepseek 4.1 flash free",
+                    "channel_id": "C1",
+                },
+                AsyncMock(),
+            )
+            assert "tools now on only for" in captured[-1]
+            assert (
+                db.kv_get("config:ai_router_model_tools")
+                == "*=off,deepseek/deepseek-v4.1-flash:free=on"
+            )
 
     asyncio.run(run())
     runtime.settings = old_settings
