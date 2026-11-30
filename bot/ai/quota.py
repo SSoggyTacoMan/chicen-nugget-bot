@@ -152,6 +152,53 @@ def retry_after_seconds(db: Database | None) -> int:
         return 0
 
 
+def prompt_status(db: Database | None, *, fallback: bool = True) -> str:
+    """Current provider state, written for the model's system prompt.
+
+    The bot used to answer "is this my quota?" with "i can't check your quota"
+    because the footer was only appended to the reply, never put in context.
+    Keep this factual and distinguish the bot's account-wide HCAI budget from
+    the speaker's own AI plan.
+    """
+
+    blocked, kind = primary_status(db)
+    if not blocked:
+        if outage(db) == KIND_UPSTREAM:
+            return (
+                "hack club ai is recovering from an upstream billing outage. "
+                "replies use fallback ai until it answers again. this is not the "
+                "speaker's personal quota."
+            )
+        if fallback:
+            return "hack club ai is available. no fallback is in use."
+        return "hack club ai is available. no fallback is configured."
+
+    if kind == KIND_DAILY:
+        tail = (
+            "replies are on fallback ai. "
+            if fallback
+            else "no fallback is configured, so replies may fail. "
+        )
+        return (
+            "hack club ai's daily budget is used up for today. "
+            f"{tail}it resets at 00:00 UTC. voice, images and memory search still "
+            "need hacai. this is the bot's shared account cap, not the speaker's "
+            "personal ai plan."
+        )
+    if kind == KIND_UPSTREAM:
+        tail = "replies are on fallback ai. " if fallback else ""
+        return (
+            "hack club ai is having an upstream billing/credit outage. "
+            f"{tail}it is retried every 5 minutes with no eta. this is not the "
+            "speaker's daily quota."
+        )
+    tail = "replies are on fallback ai. " if fallback else ""
+    return (
+        f"hack club ai is unavailable. {tail}it is retried automatically. "
+        "this is not the speaker's personal quota."
+    )
+
+
 def describe(db: Database | None) -> str:
     """A short human status for ``/nugget status`` and ``/nugget doctor``."""
 
@@ -196,6 +243,7 @@ __all__ = [
     "notice_key",
     "outage",
     "primary_status",
+    "prompt_status",
     "retry_after_seconds",
     "retry_seconds",
 ]

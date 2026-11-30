@@ -3,6 +3,9 @@ from __future__ import annotations
 import re
 
 MAX_SLACK_TEXT = 3900
+# A short reply should arrive as one message even when it has paragraphs.
+# Long replies can still be split, but not into a wall of consecutive posts.
+SOFT_SPLIT_CHARS = 700
 
 
 def chunk_text(text: str, limit: int = MAX_SLACK_TEXT) -> list[str]:
@@ -34,17 +37,22 @@ def chunk_text(text: str, limit: int = MAX_SLACK_TEXT) -> list[str]:
 def chat_chunks(
     text: str,
     *,
-    max_fragments: int = 4,
+    max_fragments: int = 2,
     limit: int = MAX_SLACK_TEXT,
+    soft_limit: int = SOFT_SPLIT_CHARS,
 ) -> list[str]:
     """Split a reply into human-sized chat fragments.
 
-    Paragraphs become separate messages, but code fences are kept together.
-    Long paragraphs still go through chunk_text, so nothing is dropped.
+    Paragraphs become separate messages, but only for replies longer than
+    ``soft_limit``. Short multi-paragraph answers stay in one message, because
+    four consecutive posts read like a status report. Code fences stay together
+    and long paragraphs still go through chunk_text, so nothing is dropped.
     """
     text = (text or "").strip()
     if not text:
         return []
+    if soft_limit > 0 and len(text) <= soft_limit:
+        return chunk_text(text, limit)
     max_fragments = max(1, int(max_fragments))
     paragraphs: list[str] = []
     current: list[str] = []
@@ -161,9 +169,9 @@ def is_ignored_message(text: str) -> bool:
 
 def chunk_options(settings: object) -> tuple[int, float]:
     """Read chunk settings safely, including mocked settings in tests."""
-    max_fragments = getattr(settings, "chat_chunk_max", 4)
+    max_fragments = getattr(settings, "chat_chunk_max", 2)
     if not isinstance(max_fragments, int) or max_fragments < 1:
-        max_fragments = 4
+        max_fragments = 2
     delay = getattr(settings, "chat_chunk_delay", 0.0)
     if not isinstance(delay, (int, float)):
         delay = 0.0

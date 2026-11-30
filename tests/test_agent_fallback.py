@@ -113,6 +113,14 @@ def test_chat_switches_to_fallback_on_upstream_quota_error(tmp_path):
     agent.client.chat_postMessage.assert_awaited_once()
 
 
+def test_daily_fallback_footer_says_whose_budget_it_is(tmp_path):
+    agent, _, _ = _agent(tmp_path)
+    footer = agent._fallback_footer("daily")
+    assert "my hack club ai daily budget" in footer
+    assert "fallback ai" in footer
+    assert "00:00 UTC" in footer
+
+
 def test_fallback_strips_the_ops_manual(tmp_path):
     agent, _, fallback_client = _agent(tmp_path)
     messages = [

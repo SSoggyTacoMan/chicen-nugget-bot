@@ -37,6 +37,7 @@ REQUIRED = {
     "active_identity_user_id",
     "memory",
     "integrations",
+    "quota",
 }
 
 
@@ -104,6 +105,17 @@ def test_prompt_keeps_the_conduct_rules():
     assert "no sexual content" in lower
     assert "not a moderator" in lower
     assert "assume good faith" in lower
+
+
+def test_prompt_can_explain_its_quota_and_ground_claims():
+    text = PROMPT_PATH.read_text(encoding="utf-8").lower()
+    assert "{quota}" in text
+    assert "is this my quota" in text
+    assert "not the speaker's claude" in text
+    # the thread showed the bot claiming it read readmes from memory
+    assert "never say you read, opened, cloned, diffed" in text
+    # and it got pulled into a bot-to-bot ping-pong
+    assert "another bot is not a conversation partner" in text
 
 
 def test_every_trigger_has_words():

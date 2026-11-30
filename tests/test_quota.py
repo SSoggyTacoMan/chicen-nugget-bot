@@ -11,6 +11,7 @@ from bot.ai.quota import (
     notice_key,
     outage,
     primary_status,
+    prompt_status,
 )
 from bot.db import Database
 
@@ -96,6 +97,31 @@ def test_expired_cooldown_unblocks_primary(tmp_path):
     assert kind == ""
     assert db.kv_get(COOLDOWN_KEY) is None
     assert db.kv_get("quota:hcai:kind") is None
+
+
+def test_prompt_status_explains_the_daily_cap(tmp_path):
+    db = _db(tmp_path)
+    assert "available" in prompt_status(db, fallback=True)
+
+    mark_unavailable(db, KIND_DAILY)
+    text = prompt_status(db, fallback=True)
+    assert "daily budget" in text
+    assert "fallback ai" in text
+    assert "00:00 UTC" in text
+    assert "not the speaker's personal ai plan" in text
+
+    without_fallback = prompt_status(db, fallback=False)
+    assert "no fallback is configured" in without_fallback
+    assert "00:00 UTC" in without_fallback
+
+
+def test_prompt_status_distinguishes_upstream_outage(tmp_path):
+    db = _db(tmp_path)
+    mark_unavailable(db, KIND_UPSTREAM)
+
+    text = prompt_status(db, fallback=True)
+    assert "upstream billing" in text
+    assert "not the speaker's daily quota" in text
 
 
 def test_notice_key_includes_day_and_reason():

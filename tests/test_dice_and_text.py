@@ -170,7 +170,7 @@ def test_come_back_is_explicit():
 
 def test_chat_chunks_splits_paragraphs_and_keeps_code_together():
     text = "first paragraph\n\nsecond paragraph\n\n```python\na = 1\n\nb = 2\n```\n\nlast"
-    chunks = chat_chunks(text, max_fragments=4)
+    chunks = chat_chunks(text, max_fragments=4, soft_limit=0)
     assert chunks == [
         "first paragraph",
         "second paragraph",
@@ -179,9 +179,20 @@ def test_chat_chunks_splits_paragraphs_and_keeps_code_together():
     ]
 
 
+def test_chat_chunks_keeps_short_multiparagraph_replies_together():
+    text = "first paragraph\n\nsecond paragraph\n\nthird paragraph"
+    assert chat_chunks(text, max_fragments=4) == [text]
+
+
+def test_chat_chunks_defaults_to_two_fragments_for_long_replies():
+    text = "\n\n".join(["word " * 80 for _ in range(4)])
+    chunks = chat_chunks(text)
+    assert len(chunks) == 2
+
+
 def test_chat_chunks_combines_overflow_into_last_fragment():
     text = "\n\n".join(f"paragraph {i}" for i in range(8))
-    chunks = chat_chunks(text, max_fragments=3)
+    chunks = chat_chunks(text, max_fragments=3, soft_limit=0)
     assert len(chunks) == 3
     assert chunks[0] == "paragraph 0"
     assert chunks[1] == "paragraph 1"

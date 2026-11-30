@@ -488,7 +488,7 @@ def load_settings() -> Settings:
             4_000, _int("THREAD_SUMMARY_CHUNK_CHARS", 14_000)
         ),
         chat_chunk_delay=max(0.0, _float("CHAT_CHUNK_DELAY_SECONDS", 0.6)),
-        chat_chunk_max=max(1, min(8, _int("CHAT_CHUNK_MAX", 4))),
+        chat_chunk_max=max(1, min(8, _int("CHAT_CHUNK_MAX", 2))),
         dm_chats=_bool("DM_CHATS", True),
         dm_thread_minutes=max(1, _int("DM_THREAD_MINUTES", 5)),
         dm_thread_classifier=_bool("DM_THREAD_CLASSIFIER", False),

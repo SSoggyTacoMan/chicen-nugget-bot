@@ -36,6 +36,7 @@ from bot.ai.quota import (
     notice_key,
     outage,
     primary_status,
+    prompt_status,
 )
 from bot.ai.quota_watch import notify_back
 from bot.ai.tools import Toolbox, ToolContext, format_now, get_user_memory_prompt
@@ -432,6 +433,14 @@ class Agent:
             bot_model=bot_model,
             assistant_model=assistant_model,
         )
+        quota_text = (
+            prompt_status(
+                self.db,
+                fallback=fallback_provider(self.settings, self.db) is not None,
+            )
+            if self._tracks_hackclub_quota()
+            else "this instance does not use hack club ai, so the hacai quota does not apply."
+        )
         values = {
             "{bot_name}": self.settings.bot_name,
             "{bot_user_id}": self.bot_user_id or "unknown",
@@ -449,6 +458,7 @@ class Agent:
             "{jev}": jev or "no extra classification",
             "{memory}": memory,
             "{integrations}": integrations_text,
+            "{quota}": quota_text,
             "{ai_model}": bot_model,
             "{ai_fallback_model}": bot_fallback or "none",
             "{ai_assistant_model}": assistant_model,
@@ -933,7 +943,7 @@ class Agent:
         if not self._tracks_hackclub_quota():
             return "_(main ai unavailable · fallback ai · retrying automatically)_"
         if kind == KIND_DAILY:
-            return "_(hack club ai quota empty · fallback ai · resets 00:00 UTC)_"
+            return "_(my hack club ai daily budget is empty · fallback ai · resets 00:00 UTC)_"
         if kind == KIND_UPSTREAM:
             return "_(hack club ai upstream outage · fallback ai · retrying every 5m, no eta)_"
         return "_(hack club ai unavailable · fallback ai)_"
