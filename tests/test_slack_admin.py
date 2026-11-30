@@ -200,6 +200,97 @@ def test_manage_channel_join_leave_list_and_create():
     asyncio.run(run())
 
 
+def test_manage_channel_invite_joins_public_channel_first():
+    box = Toolbox(MagicMock())
+
+    async def run():
+        client = AsyncMock()
+        client.conversations_join = AsyncMock(return_value={"ok": True})
+        client.conversations_invite = AsyncMock(return_value={"ok": True})
+        ctx = _ctx(client=client, is_dm=False)
+        box._find_user = AsyncMock(return_value={"id": "U2"})
+        info = {
+            "id": "C1",
+            "name": "dev",
+            "is_member": False,
+            "is_private": False,
+        }
+        with patch("bot.ai.tools.channel_info", AsyncMock(return_value=info)):
+            invited = await box.execute(
+                "manage_channel",
+                {"action": "invite", "channel": "C1", "user": "maaren"},
+                ctx,
+            )
+        assert "invited <@U2>" in invited
+        client.conversations_join.assert_awaited_once_with(channel="C1")
+        client.conversations_invite.assert_awaited_once_with(
+            channel="C1", users="U2"
+        )
+
+    asyncio.run(run())
+
+
+def test_manage_channel_refuses_unjoined_private_channel():
+    box = Toolbox(MagicMock())
+
+    async def run():
+        client = AsyncMock()
+        ctx = _ctx(client=client, is_dm=False)
+        box._find_user = AsyncMock(return_value={"id": "U2"})
+        info = {
+            "id": "G1",
+            "name": "secret",
+            "is_member": False,
+            "is_private": True,
+        }
+        with patch("bot.ai.tools.channel_info", AsyncMock(return_value=info)):
+            result = await box.execute(
+                "manage_channel",
+                {"action": "invite", "channel": "G1", "user": "maaren"},
+                ctx,
+            )
+        assert "private channel" in result
+        client.conversations_join.assert_not_awaited()
+        client.conversations_invite.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_manage_channel_kick_as_boi_uses_user_client():
+    box = Toolbox(MagicMock())
+
+    async def run():
+        bot_client = AsyncMock()
+        user_client = AsyncMock()
+        user_client.conversations_kick = AsyncMock(return_value={"ok": True})
+        ctx = _ctx(
+            client=bot_client,
+            bot_client=bot_client,
+            user_client=user_client,
+            is_dm=False,
+        )
+        box._find_user = AsyncMock(return_value={"id": "U2"})
+        info = {"id": "C1", "name": "dev", "is_member": True}
+        with patch("bot.ai.tools.channel_info", AsyncMock(return_value=info)):
+            result = await box.execute(
+                "manage_channel",
+                {
+                    "action": "kick",
+                    "channel": "C1",
+                    "user": "maaren",
+                    "as": "boi",
+                },
+                ctx,
+            )
+        assert "removed <@U2>" in result
+        user_client.conversations_kick.assert_awaited_once_with(
+            channel="C1", user="U2"
+        )
+        bot_client.conversations_kick.assert_not_awaited()
+
+    asyncio.run(run())
+
+
 def test_api_request_uses_stored_token_and_guards_paths():
     from bot.api_keys import save_api_token
 

@@ -801,7 +801,7 @@ class Toolbox:
             ),
             tool(
                 "manage_channel",
-                "List, inspect, join, leave, create, list members, invite or remove people from Slack channels. Owner/admin only. Joining, leaving and kicking are public actions, so confirm with the owner first.",
+                "List, inspect, join, leave, create, list members, invite or remove people from Slack channels. Owner/admin only. Invite and kick join a public channel first when the acting account is not already in it. Joining, leaving and kicking are public actions, so confirm with the owner first.",
                 {
                     "action": {
                         "type": "string",
@@ -844,7 +844,7 @@ class Toolbox:
                     "as": {
                         "type": "string",
                         "enum": ["bot", "boi"],
-                        "description": "Which identity should join/leave. Default 'bot'.",
+                        "description": "Which identity should join, leave, invite or kick. Default 'bot'.",
                     },
                     "private": {
                         "type": "boolean",
@@ -2449,6 +2449,38 @@ class Toolbox:
             return "no recent messages in that channel."
         return _json({"channel": channel_id, "messages": messages})
 
+    async def _ensure_actor_member(
+        self, client: AsyncWebClient, channel_id: str, identity: str
+    ) -> str | None:
+        """Join a public channel when the acting identity is not a member.
+
+        ``conversations.invite``/``conversations.kick`` fail with
+        ``not_in_channel`` unless the acting account is already in the
+        channel. Joining a public one first makes "add me to #channel" work
+        even when the bot has not been invited there yet. Returns an error
+        message when the action cannot proceed, otherwise ``None``.
+        """
+        info = await channel_info(client, channel_id)
+        if not info or info.get("is_member"):
+            return None
+        if info.get("is_private"):
+            return (
+                f"{identity} isn't in that private channel, so it can't be "
+                "managed; invite it first"
+            )
+        if info.get("is_archived"):
+            return "that channel is archived"
+        try:
+            await client.conversations_join(channel=channel_id)
+        except Exception as exc:  # noqa: BLE001
+            code = error_code(exc)
+            if code == "already_in_channel":
+                return None
+            if code == "missing_scope":
+                return f"{identity} is missing the scope needed to join channels"
+            return f"could not join <#{channel_id}> first: {code}"
+        return None
+
     async def _tool_manage_channel(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_owner(ctx):
             return _error("only the owner/admin can manage channels")
@@ -2558,6 +2590,11 @@ class Toolbox:
             if not user or not user.get("id"):
                 return _error(f"could not find a user matching {query!r}")
             user_id = str(user["id"])
+            member_error = await self._ensure_actor_member(
+                client, channel_id, as_identity
+            )
+            if member_error:
+                return _error(member_error)
             try:
                 await client.conversations_invite(
                     channel=channel_id, users=user_id
@@ -2581,9 +2618,13 @@ class Toolbox:
                 return _error("i won't kick myself or the person asking")
             if user_id == ctx.settings.owner_user_id:
                 return _error("i won't kick the owner")
-            target_client = ctx.bot_client or client
+            member_error = await self._ensure_actor_member(
+                client, channel_id, as_identity
+            )
+            if member_error:
+                return _error(member_error)
             try:
-                await target_client.conversations_kick(
+                await client.conversations_kick(
                     channel=channel_id, user=user_id
                 )
             except Exception as exc:  # noqa: BLE001
