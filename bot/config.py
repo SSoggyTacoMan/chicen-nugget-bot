@@ -122,6 +122,7 @@ class Settings:
     ai_router_models: tuple[str, ...]
     ai_router_provider: str
     ai_router_supports_tools: bool
+    ai_router_model_tools: str
     ai_max_tokens: int
     ai_history_limit: int
     ai_channels: frozenset[str]
@@ -457,6 +458,7 @@ def load_settings() -> Settings:
         ai_router_models=router_models,
         ai_router_provider=_str("AI_ROUTER_PROVIDER", "auto") or "auto",
         ai_router_supports_tools=_bool("AI_ROUTER_SUPPORTS_TOOLS", False),
+        ai_router_model_tools=_str("AI_ROUTER_MODEL_TOOLS"),
         ai_max_tokens=_int("AI_MAX_TOKENS", 1200),
         ai_history_limit=_int("AI_HISTORY_LIMIT", 24),
         ai_channels=frozenset(_list("AI_CHANNELS", ("*",))),

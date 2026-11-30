@@ -283,9 +283,14 @@ CHAT_SETUP_AREAS: dict[str, SetupGuide] = {
                 "one model id per line",
             ),
             SetupQuestion(
+                "ai_router_model_tools",
+                "which models should get tools?",
+                "one `model=on` or `model=off` per line, or `off` to skip",
+            ),
+            SetupQuestion(
                 "ai_router_supports_tools",
-                "does this endpoint support tool calling?",
-                "on or off (only enable for an endpoint you trust)",
+                "should models without an override get tool calling?",
+                "on or off (only enable for models you trust)",
             ),
         ),
         note=(
@@ -1430,7 +1435,7 @@ def _config_modal(integration: str) -> dict[str, Any] | None:
         )
     if integration == "fallback":
         from bot.ai.llm import PROVIDER_OPTIONS, normalize_provider
-        from bot.ai.providers import parse_models
+        from bot.ai.providers import normalize_tool_policy, parse_models
 
         models_raw = _current("ai_router_models") or _current("ai_router_model")
         initial_models = (
@@ -1438,6 +1443,10 @@ def _config_modal(integration: str) -> dict[str, Any] | None:
             if models_raw
             else "\n".join(settings.ai_router_models)
         )
+        policy_raw = _current("ai_router_model_tools")
+        if not policy_raw:
+            fallback_policy = getattr(settings, "ai_router_model_tools", "")
+            policy_raw = fallback_policy if isinstance(fallback_policy, str) else ""
         provider_initial = normalize_provider(
             _current(
                 "ai_router_provider",
@@ -1453,7 +1462,8 @@ def _config_modal(integration: str) -> dict[str, Any] | None:
                     "endpoint (9router, LiteLLM, OpenRouter, a local server) or "
                     "Anthropic-compatible endpoint (Claude, z.ai, a proxy) works. "
                     "models are tried top to bottom. tool calling is off by default; "
-                    "enable it only for an endpoint you trust with the bot's tools. "
+                    "enable it per model with `model=on` or `model=off` lines below. "
+                    "only enable it for models you trust with the bot's tools. "
                     "voice and images still need HCAI quota."
                 ),
                 _select(
@@ -1477,6 +1487,18 @@ def _config_modal(integration: str) -> dict[str, Any] | None:
                     max_length=1000,
                 ),
                 _input(
+                    "ai_router_model_tools",
+                    "Tool calling per model",
+                    placeholder=(
+                        "provider/model-a=on\n"
+                        "provider/model-b=off\n"
+                        "provider/*=off"
+                    ),
+                    initial=normalize_tool_policy(policy_raw),
+                    multiline=True,
+                    max_length=1000,
+                ),
+                _input(
                     "ai_router_api_key",
                     "Fallback API key",
                     placeholder="paste the key; blank keeps the current one",
@@ -1484,7 +1506,7 @@ def _config_modal(integration: str) -> dict[str, Any] | None:
                 ),
                 _checkboxes(
                     "ai_router_supports_tools",
-                    "Tool calling",
+                    "Tool calling default (models without an override)",
                     [("true", "this endpoint supports tool calling")],
                     {"true"}
                     if _current_bool(
@@ -2024,6 +2046,14 @@ async def on_fallback_ai_submit(ack, body, view, client) -> None:
             if models:
                 _set("ai_router_models", ",".join(models))
         _set("ai_router_model", "")
+    raw_tools = values.get("ai_router_model_tools", "")
+    if raw_tools:
+        from bot.ai.providers import normalize_tool_policy
+
+        if raw_tools.strip() == "-":
+            _set("ai_router_model_tools", "")
+        else:
+            _set("ai_router_model_tools", normalize_tool_policy(raw_tools))
     api_key = values.get("ai_router_api_key", "")
     if api_key:
         _set("ai_router_api_key", "" if api_key.strip() == "-" else api_key.strip())

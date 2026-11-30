@@ -339,3 +339,101 @@ def test_chat_tries_fallback_models_in_order(tmp_path):
     asyncio.run(run())
     calls = fallback_client.chat.completions.create.call_args_list
     assert [call.kwargs["model"] for call in calls] == ["first/model", "second/model"]
+
+
+def test_fallback_tools_are_decided_per_model(tmp_path):
+    agent, _, fallback_client = _agent(tmp_path)
+    fallback_client.chat.completions.create = AsyncMock(
+        side_effect=[Exception("first unavailable"), _response("second answer")]
+    )
+    provider = FallbackProvider(
+        base_url="https://router.example/v1",
+        api_key="fallback-key",
+        models=("no-tools/model", "tools/model"),
+        supports_tools=False,
+        tool_policy=(("tools/model", True),),
+    )
+    agent._fallback = lambda: (fallback_client, provider)
+
+    async def run():
+        response, used = await agent._chat(
+            [{"role": "user", "content": "hello"}], tools=True
+        )
+        assert response.choices[0].message.content == "second answer"
+        assert used == "fallback"
+
+    asyncio.run(run())
+    first, second = [
+        call.kwargs for call in fallback_client.chat.completions.create.call_args_list
+    ]
+    assert first["model"] == "no-tools/model"
+    assert "tools" not in first
+    assert "have no tools" in first["messages"][-1]["content"]
+    assert second["model"] == "tools/model"
+    assert second["tool_choice"] == "auto"
+    assert "tools" in second
+    assert "have no tools" not in json.dumps(second["messages"])
+
+
+def test_tool_policy_overrides_provider_default(tmp_path):
+    provider = FallbackProvider(
+        base_url="https://router.example/v1",
+        api_key="fallback-key",
+        models=("a/x", "a/ok", "b/x"),
+        supports_tools=True,
+        tool_policy=(("a/*", False), ("a/ok", True)),
+    )
+    assert provider.supports_tools_for("a/x") is False
+    assert provider.supports_tools_for("a/ok") is True
+    assert provider.supports_tools_for("b/x") is True
+    assert provider.supports_tools_for("") is True
+
+
+def test_resolve_models_from_casual_wording():
+    from bot.ai.providers import only_tools_policy, resolve_models
+
+    models = (
+        "deepseek/deepseek-v4.1-flash",
+        "deepseek/deepseek-v4.1-flash:free",
+        "openai/gpt-6.1-sol",
+        "anthropic/claude-haiku-5.5",
+    )
+    assert resolve_models("deepseek 4.1 flash free", models) == (
+        "deepseek/deepseek-v4.1-flash:free",
+    )
+    assert resolve_models(
+        "turn on tools for the fallback provider 9router with oc deepseek "
+        "4.1 flash free only",
+        models,
+    ) == ("deepseek/deepseek-v4.1-flash:free",)
+    assert resolve_models("deepseek", models) == (
+        "deepseek/deepseek-v4.1-flash",
+        "deepseek/deepseek-v4.1-flash:free",
+    )
+    assert resolve_models("9router", models) == ()
+    assert resolve_models("zzz nonsense", models) == ()
+
+    policy, matched = only_tools_policy("deepseek 4.1 flash free", models)
+    assert matched == ("deepseek/deepseek-v4.1-flash:free",)
+    assert policy == "*=off,deepseek/deepseek-v4.1-flash:free=on"
+
+
+def test_fallback_provider_parses_model_tool_policy(tmp_path):
+    from bot.ai.providers import fallback_provider
+
+    db = Database(tmp_path / "policy.db")
+    db.init()
+    settings = _settings(tmp_path)
+    settings.ai_router_models = ("model-a", "deepseek/chat", "other")
+    settings.ai_router_model_tools = "model-a=on,deepseek/*=off"
+
+    provider = fallback_provider(settings, db)
+    assert provider is not None
+    assert provider.supports_tools_for("model-a") is True
+    assert provider.supports_tools_for("deepseek/chat") is False
+    assert provider.supports_tools_for("other") is False
+
+    db.kv_set("config:ai_router_model_tools", "other = ON")
+    provider = fallback_provider(settings, db)
+    assert provider is not None
+    assert provider.supports_tools_for("other") is True

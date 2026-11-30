@@ -94,7 +94,14 @@ async def cmd_doctor(ack, command, client) -> None:
         if router:
             models = ", ".join(f"`{model}`" for model in router.models)
             style = describe_provider(router.provider)
-            mode = "tools on" if router.supports_tools else "text-only"
+            tool_models = [
+                model for model in router.models if router.supports_tools_for(model)
+            ]
+            mode = (
+                "tools on: " + ", ".join(f"`{model}`" for model in tool_models)
+                if tool_models
+                else "text-only"
+            )
             lines.append(
                 f"{ok} fallback ai: {models} at `{router.base_url}` ({style}, {mode})"
             )

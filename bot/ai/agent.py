@@ -948,11 +948,19 @@ class Agent:
             return
         self.db.kv_set(key, "1")
         models = ", ".join(f"`{model}`" for model in provider.models)
+        tool_models = [
+            model for model in provider.models if provider.supports_tools_for(model)
+        ]
+        tool_note = (
+            "tool use is on for " + ", ".join(f"`{model}`" for model in tool_models)
+            if tool_models
+            else "tool use is off"
+        )
         if kind == KIND_DAILY:
             text = (
                 "hack club ai's daily budget is used up for today. "
                 f"i'm on the fallback ({models}), so replies may be slower and "
-                "tool use is off. it resets at 00:00 UTC. voice, images and memory "
+                f"{tool_note}. it resets at 00:00 UTC. voice, images and memory "
                 "search still need HCAI quota."
             )
         elif kind == KIND_UPSTREAM:
@@ -1036,47 +1044,62 @@ class Agent:
 
         last_error: Exception | None = None
         fallback_error: Exception | None = None
-        fallback_has_tools = bool(fallback is not None and fallback[1].supports_tools)
         for provider_name, client, provider_models in providers:
             if provider_name == "fallback" and fallback_reason is None:
                 continue
-            provider_kwargs = dict(kwargs)
-            provider_messages = messages
-            if provider_name == "fallback" and not fallback_has_tools:
-                provider_kwargs.pop("tools", None)
-                provider_kwargs.pop("tool_choice", None)
-                provider_messages = list(messages)
-                if fallback_system is not None and provider_messages:
-                    provider_messages[0] = {
-                        "role": "system",
-                        "content": fallback_system,
-                    }
-                reason = {
-                    KIND_UPSTREAM: (
-                        "Hack Club AI's upstream credits are empty; there is no ETA"
-                    ),
-                    KIND_DAILY: (
-                        "the daily Hack Club AI quota is used up until 00:00 UTC"
-                    ),
-                }.get(
-                    quota_kind,
-                    f"{self._primary_label()} is unavailable; there is no ETA",
-                )
-                provider_messages.append(
-                    {
-                        "role": "system",
-                        "content": (
-                            f"The primary ai is unavailable ({reason}). You are the "
-                            "fallback model and have no tools. Answer briefly from the "
-                            "context you already have. Do not claim to use tools. You "
-                            "cannot inspect the repository, commit log, or live status; "
-                            "do not claim or imply that you did."
-                        ),
-                    }
-                )
-                provider_kwargs["messages"] = provider_messages
-
+            reason = {
+                KIND_UPSTREAM: (
+                    "Hack Club AI's upstream credits are empty; there is no ETA"
+                ),
+                KIND_DAILY: (
+                    "the daily Hack Club AI quota is used up until 00:00 UTC"
+                ),
+            }.get(
+                quota_kind,
+                f"{self._primary_label()} is unavailable; there is no ETA",
+            )
             for index, model in enumerate(provider_models):
+                # The provider default applies, then this model's override wins.
+                # A model with tools off gets the trimmed prompt and no tool defs.
+                model_has_tools = bool(
+                    tools
+                    and (
+                        provider_name != "fallback"
+                        or (
+                            fallback is not None
+                            and fallback[1].supports_tools_for(model)
+                        )
+                    )
+                )
+                provider_kwargs = dict(kwargs)
+                provider_messages = messages
+                if provider_name == "fallback" and not model_has_tools:
+                    provider_kwargs.pop("tools", None)
+                    provider_kwargs.pop("tool_choice", None)
+                    provider_messages = list(messages)
+                    if fallback_system is not None and provider_messages:
+                        provider_messages[0] = {
+                            "role": "system",
+                            "content": fallback_system,
+                        }
+                    provider_messages.append(
+                        {
+                            "role": "system",
+                            "content": (
+                                f"The primary ai is unavailable ({reason}). You are the "
+                                "fallback model and have no tools. Answer briefly from the "
+                                "context you already have. Do not claim to use tools. You "
+                                "cannot inspect the repository, commit log, or live status; "
+                                "do not claim or imply that you did. Configured fallback "
+                                f"models: {', '.join(f'`{item}`' for item in provider_models)}. "
+                                "If the owner asks to change tool access for one, tell them "
+                                "to run `/nugget config ai_router_model_tools <model>` with a "
+                                "bare model name; that turns tools on only for that model."
+                            ),
+                        }
+                    )
+                    provider_kwargs["messages"] = provider_messages
+
                 try:
                     response = await client.chat.completions.create(
                         model=model, **provider_kwargs

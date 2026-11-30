@@ -552,6 +552,7 @@ def test_advanced_config_modals_reflect_overrides(tmp_path, monkeypatch):
     db.kv_set("config:watch_urls", "https://example.com")
     db.kv_set("config:auto_join_channels", "C9")
     db.kv_set("config:tts_voice", "Aiden")
+    db.kv_set("config:ai_router_model_tools", "kgw/kilo-auto/free=on")
     monkeypatch.setattr(runtime, "db", db)
     monkeypatch.setattr(runtime, "settings", _setup_settings())
 
@@ -571,6 +572,7 @@ def test_advanced_config_modals_reflect_overrides(tmp_path, monkeypatch):
     assert "https://example.com" in json.dumps(modals["watchers"])
     assert "C9" in json.dumps(modals["channels"])
     assert "Aiden" in json.dumps(modals["voice"])
+    assert "kgw/kilo-auto/free=on" in json.dumps(modals["fallback"])
     assert setup._config_modal("unknown") is None
 
 
@@ -671,6 +673,7 @@ def test_advanced_config_submissions_write_overrides(tmp_path, monkeypatch):
                 {
                     "ai_router_base_url": "https://router.example/v1",
                     "ai_router_models": "kgw/kilo-auto/free\nbackup/model",
+                    "ai_router_model_tools": "kgw/kilo-auto/free=on\nbackup/model=off",
                     "ai_router_api_key": "test-router-key",
                 },
                 {"ai_router_supports_tools": ["true"]},
@@ -733,6 +736,10 @@ def test_advanced_config_submissions_write_overrides(tmp_path, monkeypatch):
     assert db.kv_get("config:imagine_cost_usd") == "0.06"
     assert db.kv_get("config:ai_router_base_url") == "https://router.example/v1"
     assert db.kv_get("config:ai_router_models") == "kgw/kilo-auto/free,backup/model"
+    assert (
+        db.kv_get("config:ai_router_model_tools")
+        == "kgw/kilo-auto/free=on,backup/model=off"
+    )
     assert db.kv_get("config:ai_router_api_key") == "test-router-key"
     assert db.kv_get("config:ai_router_supports_tools") == "true"
     assert db.kv_get("config:watched_channel_ids") == "C0123ABCD"
