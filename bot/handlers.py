@@ -9,6 +9,7 @@ from bot.features import (
     approvals,
     dm_chats,
     help as help_feature,
+    home,
     polls,
     recaps,
     router,
@@ -32,6 +33,7 @@ def register(app) -> None:
     anchors.register(app)
     approvals.register(app)
     help_feature.register(app)
+    home.register(app)
     snippets.register(app)
     polls.register(app)
     threads.register(app)

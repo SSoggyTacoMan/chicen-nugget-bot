@@ -52,6 +52,7 @@ HELP = """*{bot}: everything lives under `/nugget`*
 • `/nugget helpchannel [list|add|remove]` - admin: enable the AI first pass in a help channel
 • `/nugget snippet [list|add|remove]` - staff: canned replies, triggered with `?name`
 • `/nugget anchor [status|propose|approve|deny|on|off|repost|remove]` - admin: pinned channel guide with approvals
+• `/nugget home` - refresh the App Home tab
 • `/nugget id` - show channel/user ids
 • `/nugget whois @someone`
 

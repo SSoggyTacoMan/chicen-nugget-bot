@@ -34,6 +34,7 @@ if something feels off, `/nugget doctor` is the first stop. it checks scopes, to
 - snippets: `/nugget snippet add welcome hey {user}, welcome!` gives staff a `?welcome` canned reply, with use counts and no deploy
 - on-demand playbooks: long procedures (GitHub, sandboxes, deploy, media) live in `prompts/skills/` and are loaded with `skill_search`/`skill_read` instead of sitting in every prompt
 - channel anchors: a pinned guide that is reposted when a busy channel buries it, with text changes gated behind two admin approvals
+- App Home: a live status tab with models, spend, workspace counts, quality, your tasks/reminders, help channels, anchors, snippets and a stop button
 - posting in the owner's name, either as a customized bot message or from their real account
 - jev, a small classifier that decides whether an unaddressed message deserves a reply
 - images, charts, powerpoint decks, recaps and polls
@@ -544,6 +545,12 @@ a tool call that changes something outside the sandbox does not run on the model
 
 the gated set is GitHub writes, non-GET/HEAD/OPTIONS `api_request`, `forget`, sandbox deletion, `bot_config` sets/resets, image-access changes and channel leave/create. reads, searches and normal chat tools never ask. the model gets a `pending_approval` tool result and is told to say the card is waiting, not that the action happened. approval rows live in SQLite, so a restart cannot turn a pending action into a surprise.
 
+## App Home
+
+the Home tab is a read-only status surface, not another chat. `bot/features/home.py` builds it from SQLite and the live runtime: bot/boi/code models, AI state, uptime, today's spend and caps, member/message/feedback counts, your open tasks and next reminder, the last 7 days of answer quality, and counts for help channels, FAQ entries, anchors and snippets. two buttons matter: **Refresh** republishes it, **Stop my turns** cancels every agent turn that person has running.
+
+subscribe to `app_home_opened` in the manifest (it is there now) and reinstall the app. publishing uses `views.publish`; if Slack refuses it, the Home tab logs a warning and the rest of the bot is unaffected. `/nugget home` republishes it from chat.
+
 ## channel anchors
 
 some channels need a short guide that is always the last thing people see. `/nugget anchor propose #channel <text>` creates a proposal; the proposer counts as the first approval, and the default is two admins (`config:anchor_approvals`). a second admin approves with the card or `/nugget anchor approve <id>`, and only then is the new copy posted. proposals expire after 21 days by default (`config:anchor_proposal_expiry_days`).
@@ -662,6 +669,7 @@ everything lives under `/nugget`. `/nugget help` is the full list.
 | `/nugget helpchannel [list|add|remove]` | opt a channel into the asker-triggered AI first pass | admin |
 | `/nugget snippet [list|add|remove]` | canned replies, triggered with `?name` | staff |
 | `/nugget anchor [status|propose|approve|deny|on|off|repost|remove]` | pinned channel guide with approvals | admin |
+| `/nugget home` | refresh the App Home tab | anyone |
 | `/nugget id` | ids and flags for this channel | anyone |
 | `/nugget access` | open the tier-2 request modal | anyone |
 | `/nugget reminder <when> <text>` | create a reminder | anyone |
@@ -852,6 +860,7 @@ bot/
     help.py                FAQ commands, help channels and the AI first pass
     snippets.py            `?name` canned replies
     anchors.py             pinned channel guides with approvals
+    home.py                App Home status builder and buttons
     skills.py              on-demand playbooks from prompts/skills
     scheduler.py           reminders, digest, recaps
     watchers.py            github ci watcher

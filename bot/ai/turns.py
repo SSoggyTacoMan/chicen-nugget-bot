@@ -117,6 +117,16 @@ class TurnRegistry:
                 cancelled += 1
         return cancelled
 
+    def cancel_user(self, user_id: str) -> int:
+        """Cancel every turn started by one person (App Home stop button)."""
+        cancelled = 0
+        for key, turn in list(self._turns.items()):
+            if turn.user_id == user_id and not turn.task.done():
+                turn.task.cancel()
+                cancelled += 1
+                logger.info("cancelled turn in %s for %s", key, user_id)
+        return cancelled
+
     def reset(self) -> None:
         """Test helper: forget every turn without cancelling anything."""
         self._turns.clear()
