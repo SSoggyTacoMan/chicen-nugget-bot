@@ -21,6 +21,7 @@ from bot.features.followup import (
 )
 from bot.features.proactive import is_quiet_now, note_proactive, proactive_available
 from bot.features.progress import ProgressReporter, progress_enabled
+from bot.slack_stream import ReplySurface, stream_enabled
 from bot.runtime import runtime
 from bot.slack_api import (
     channel_info,
@@ -579,13 +580,28 @@ async def _handle_dm(event: dict[str, Any], client) -> None:
     if message_ts:
         await react(client, event["channel"], message_ts, "eyes")
     turn_meta: dict[str, Any] = {}
-    progress = ProgressReporter(
+    surface = ReplySurface(
+        client,
+        event["channel"],
+        reply_thread_ts,
+        enabled=stream_enabled(
+            runtime.db,
+            settings,
+            user_id=user_id,
+            trigger="dm",
+            secret=secret,
+            thread_ts=reply_thread_ts,
+        ),
+    )
+    streamed = await surface.start()
+    progress = surface if streamed else ProgressReporter(
         client,
         event["channel"],
         reply_thread_ts,
         enabled=secret is None and progress_enabled(settings, runtime.db, "dm"),
     )
-    progress.start()
+    if not streamed:
+        progress.start()
     try:
         try:
             async with runtime.lock(conversation):
@@ -629,14 +645,29 @@ async def _handle_dm(event: dict[str, Any], client) -> None:
         finally:
             await progress.finish()
         if not answer or answer.strip() in {"[NO_REPLY]", "NO_REPLY"}:
+            await progress.finish()
             return
-        sent = await _post_chunks(
-            client,
-            event["channel"],
-            answer,
-            thread_ts=reply_thread_ts,
-            discreet=discreet,
-        )
+        sent: list[str] = []
+        if streamed:
+            delivered = await progress.finish(answer)
+            sent = [surface.ts] if delivered and surface.ts else []
+            if not delivered:
+                sent = await _post_chunks(
+                    client,
+                    event["channel"],
+                    answer,
+                    thread_ts=reply_thread_ts,
+                    discreet=discreet,
+                )
+        else:
+            await progress.finish()
+            sent = await _post_chunks(
+                client,
+                event["channel"],
+                answer,
+                thread_ts=reply_thread_ts,
+                discreet=discreet,
+            )
         if secret is not None:
             for ts in sent:
                 secret.note_bot_message(ts)
@@ -1125,13 +1156,28 @@ async def _handle_channel(
     if message_ts and trigger in {"mention", "mpim_mention", "named", "thread_followup"}:
         await react(client, channel, message_ts, "eyes")
     turn_meta: dict[str, Any] = {}
-    progress = ProgressReporter(
+    surface = ReplySurface(
+        client,
+        channel,
+        reply_thread_ts,
+        enabled=stream_enabled(
+            runtime.db,
+            settings,
+            user_id=user_id,
+            trigger=trigger,
+            secret=None,
+            thread_ts=reply_thread_ts,
+        ),
+    )
+    streamed = await surface.start()
+    progress = surface if streamed else ProgressReporter(
         client,
         channel,
         reply_thread_ts,
         enabled=progress_enabled(settings, runtime.db, trigger),
     )
-    progress.start()
+    if not streamed:
+        progress.start()
     posted = False
     try:
         try:
@@ -1168,8 +1214,19 @@ async def _handle_channel(
                 pass
             return False
         if not answer or answer.strip() in {"[NO_REPLY]", "NO_REPLY"}:
+            await progress.finish()
             return False
-        sent = await _post_chunks(client, channel, answer, thread_ts=reply_thread_ts)
+        sent: list[str] = []
+        if streamed:
+            delivered = await progress.finish(answer)
+            sent = [surface.ts] if delivered and surface.ts else []
+            if not delivered:
+                sent = await _post_chunks(
+                    client, channel, answer, thread_ts=reply_thread_ts
+                )
+        else:
+            await progress.finish()
+            sent = await _post_chunks(client, channel, answer, thread_ts=reply_thread_ts)
         if sent:
             record_answer(
                 runtime.db,

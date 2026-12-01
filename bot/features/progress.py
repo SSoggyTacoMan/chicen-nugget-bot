@@ -143,7 +143,7 @@ class ProgressReporter:
                 return
             await update(self.client, self.channel, self._message_ts, self._text())
 
-    async def finish(self) -> None:
+    async def finish(self, text: str | None = None) -> bool:
         self._finished = True
         if self._task is not None and not self._task.done():
             self._task.cancel()
@@ -155,11 +155,12 @@ class ProgressReporter:
         ts = self._message_ts
         self._message_ts = None
         if not ts:
-            return
+            return False
         try:
             await self.client.chat_delete(channel=self.channel, ts=ts)
         except Exception:  # noqa: BLE001 - deletion is best effort
             logger.debug("could not delete progress message", exc_info=True)
+        return False
 
 
 __all__ = [

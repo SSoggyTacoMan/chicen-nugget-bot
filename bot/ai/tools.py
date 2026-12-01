@@ -6552,6 +6552,7 @@ class Toolbox:
         "progress": "progress_messages",
         "anchor_approvals": "anchor_approvals",
         "anchor_expiry": "anchor_proposal_expiry_days",
+        "stream": "stream_replies",
         }
         key = key_aliases.get(raw_key, raw_key)
         known_keys = [
@@ -6624,6 +6625,7 @@ class Toolbox:
         "progress_messages",
         "anchor_approvals",
         "anchor_proposal_expiry_days",
+        "stream_replies",
             "google_access_token",
             "google_refresh_token",
             "google_client_id",

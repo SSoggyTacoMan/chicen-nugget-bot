@@ -705,6 +705,7 @@ async def cmd_config(ack, command, client) -> None:
         "progress": "progress_messages",
         "anchor_approvals": "anchor_approvals",
         "anchor_expiry": "anchor_proposal_expiry_days",
+        "stream": "stream_replies",
         "welcomer": "welcomer",
     }
     known_keys = [
@@ -777,6 +778,7 @@ async def cmd_config(ack, command, client) -> None:
         "progress_messages",
         "anchor_approvals",
         "anchor_proposal_expiry_days",
+        "stream_replies",
         "google_access_token",
         "google_refresh_token",
         "google_client_id",

@@ -46,7 +46,7 @@ this MIT repo.
 | 9 | channel anchors with approvals | done |
 | 10 | App Home | done |
 | 11 | MCP servers | done |
-| 12 | opt-in native streaming | planned |
+| 12 | opt-in native streaming | done |
 | 13 | documentation and release pass | planned |
 
 ## phase 1: turn control and progress

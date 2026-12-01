@@ -36,6 +36,7 @@ if something feels off, `/nugget doctor` is the first stop. it checks scopes, to
 - channel anchors: a pinned guide that is reposted when a busy channel buries it, with text changes gated behind two admin approvals
 - App Home: a live status tab with models, spend, workspace counts, quality, your tasks/reminders, help channels, anchors, snippets and a stop button
 - MCP servers: the owner can connect HTTPS MCP endpoints, cache their tool list, and let the model call read-only tools directly while mutating tools go through the approval card
+- opt-in native streaming: owner/admin threads can stream tool progress and the final answer into Slack, with a normal-post fallback if the stream expires
 - posting in the owner's name, either as a customized bot message or from their real account
 - jev, a small classifier that decides whether an unaddressed message deserves a reply
 - images, charts, powerpoint decks, recaps and polls
@@ -546,6 +547,12 @@ a tool call that changes something outside the sandbox does not run on the model
 
 the gated set is GitHub writes, non-GET/HEAD/OPTIONS `api_request`, `forget`, sandbox deletion, `bot_config` sets/resets, image-access changes and channel leave/create. reads, searches and normal chat tools never ask. the model gets a `pending_approval` tool result and is told to say the card is waiting, not that the action happened. approval rows live in SQLite, so a restart cannot turn a pending action into a surprise.
 
+## native streaming
+
+off by default. `/nugget config stream_replies on` lets owner/admin turns in an existing thread use Slack's `chat.startStream`/`chat.appendStream`/`chat.stopStream`: tool steps appear as italic progress lines, and the final answer is delivered by `stopStream`. Secrets chats never stream, and ambient/follow-up turns stay quiet.
+
+the fallback is the important part. if `startStream` fails, the turn uses the normal progress message and posts normally. if `stopStream` fails after the stream started, the placeholder is deleted and the caller posts the answer with `chat.postMessage`, once. gorkie's own TODO documents Slack expiring long streams; this wrapper treats streaming as presentation, not delivery.
+
 ## MCP servers
 
 MCP is owner-only and opt-in. `/nugget mcp add demo https://example.com/mcp [token]` validates an HTTPS endpoint and blocks private/reserved hosts, stores the bearer token in the encrypted kv store (`config:mcp_token:<id>`), and calls `initialize` + `tools/list` to cache the tool list. `/nugget mcp list` shows status and the last error; `/nugget mcp tools demo` shows the cached tools; `refresh`, `enable`, `disable`, `token`, and `remove` round it out.
@@ -848,6 +855,7 @@ bot/
   handlers.py              socket mode event registration
   slack_api.py             post, react, upload, retries
   slack_canvas.py          canvas read/write and FAQ-canvas parsing
+  slack_stream.py          opt-in native streaming with fallback
   user_gateway.py          user websocket, typing, dedup
   ai/
     agent.py               prompt, history, tool loop, model routing
