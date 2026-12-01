@@ -47,7 +47,7 @@ this MIT repo.
 | 10 | App Home | done |
 | 11 | MCP servers | done |
 | 12 | opt-in native streaming | done |
-| 13 | documentation and release pass | planned |
+| 13 | documentation and release pass | done |
 
 ## phase 1: turn control and progress
 

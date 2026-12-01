@@ -705,8 +705,6 @@ class Toolbox:
             "faq_lookup",
             "list_snippets",
             "get_snippet",
-            "mcp_list",
-            "mcp_call",
         }
     )
 
@@ -766,6 +764,8 @@ class Toolbox:
             "integration_setup",
             "list_snippets",
             "get_snippet",
+            "mcp_list",
+            "mcp_call",
         }
     )
 

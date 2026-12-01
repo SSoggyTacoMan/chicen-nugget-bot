@@ -817,7 +817,7 @@ these are guardrails, not a substitute for moderation. a classifier can miss thi
 
 ## data and security
 
-- storage: one sqlite file at `data/bot.db`. conversation history, notes, reminders, polls, access requests, runtime settings, semantic memory vectors, dm chat titles and secret-chat markers, conduct opt-outs, and a key/value store. secret-chat message content is never written here.
+- storage: one sqlite file at `data/bot.db`. conversation history, notes, reminders, polls, access requests, runtime settings, semantic memory vectors, dm chat titles and secret-chat markers, conduct opt-outs, feedback, FAQ entries, snippets, anchors, approval cards, MCP server metadata (tokens are encrypted in the kv store), and a key/value store. secret-chat message content is never written here.
 - retention: history is per conversation and trimmed to `AI_HISTORY_LIMIT` turns. `/nugget forget` wipes the active chat (or `all` DM chats), including semantic vectors. delete `data/bot.db` to reset everything.
 - logs: stdout plus rotating files in `logs/`. tool arguments and reply text can show up in debug logs.
 - secrets: tokens go through slack modals. never paste a token into chat. if you do, rotate it.
@@ -843,6 +843,27 @@ these are guardrails, not a substitute for moderation. a classifier can miss thi
 | approval button does nothing | bot isn't in the admin channel |
 | emoji export can't find a custom emoji | use the exact shortcode from the picker; unicode emoji aren't workspace assets. if `emoji:read` was just added, reinstall the app from the manifest |
 
+## upgrading an existing instance
+
+new features are additive, but two Slack manifest changes need a reinstall:
+
+- `canvases:read` and `canvases:write` for canvas tools and FAQ import
+- the `app_home_opened` bot event for the Home tab
+
+after updating the manifest, reinstall the app and refresh `SLACK_BOT_TOKEN` if Slack issues a new one. the database creates the new tables on startup (`feedback`, `faq_entries`, `help_channels`, `snippets`, `anchors`, `anchor_proposals`, `anchor_approvals`, `pending_actions`, `mcp_servers`); there is no migration command.
+
+optional runtime settings, all through `/nugget config`:
+
+```text
+progress_messages          on|off   one temporary status line for slow turns
+approval_timeout_minutes   5        how long an approval card stays live
+anchor_approvals           2        admins needed for an anchor text change
+anchor_proposal_expiry_days 21      stale anchor proposals
+stream_replies             on|off   opt-in native streaming (owner/admin threads)
+```
+
+MCP servers are added with `/nugget mcp add`, not env vars. their bearer tokens go into the encrypted kv store, not `mcp_servers`.
+
 ## project layout
 
 ```text
@@ -862,6 +883,7 @@ bot/
     turns.py               active-turn registry and cancellation
     subagent.py            read-only research and code-exploration loops
     mcp.py                 Streamable HTTP MCP client
+    skills.py              on-demand playbooks from prompts/skills
     memory.py              embeddings and semantic memory
     tools.py               tool registry and implementations
     sandbox.py             workspaces and background jobs
@@ -879,7 +901,6 @@ bot/
     anchors.py             pinned channel guides with approvals
     home.py                App Home status builder and buttons
     mcp.py                 /nugget mcp commands
-    skills.py              on-demand playbooks from prompts/skills
     scheduler.py           reminders, digest, recaps
     watchers.py            github ci watcher
     retention.py           storage cleanup
@@ -920,7 +941,10 @@ this bot is a remix, not an invention. two projects shaped it a lot, and both ar
 - **[noodle](https://github.com/MatthiasLubbertsen/noodle)** by **Matthias Lubbertsen** — the biggest inspiration. the jev reply gate (`bot/ai/gate.py`, `bot/ai/jev.py`), semantic/embedding memory (`bot/ai/memory.py`, `bot/db.py`), long-reply paragraph chunking (`bot/utils/text.py`), the `flaron` directory lookup and exa web search/fetch fallback (`bot/ai/tools.py`), the `run_code` tool surface, quiet hours plus the proactive daily cap, the `# ` ignore prefix, and the "own slack account with a typing indicator" idea (`bot/user_gateway.py`) all started there. some of it was adapted, some reimplemented for a python/bolt-async stack.
 - **[novabot-slack](https://github.com/aelithron/novabot-slack)** by **aelithron** — the daily recap flow (public recap → private recap, with a heads-up before it) in `bot/features/recaps.py`, the tier-2 private-channel request flow in `bot/features/access.py`, and the usergroup ping helpers (don't thread on a ping; post a safe 🧵 anchor) in `bot/features/threads.py` are adapted from it.
 
-thanks to both for publishing their bots and writing them down. if something here should be credited more specifically, open an issue and it'll get fixed.
+- **[nephthys](https://github.com/hackclub/nephthys)** (MIT) and **[nephthys-plus](https://github.com/hackclub/nephthys-plus)** (AGPL-3.0, with MIT for earlier contributions) — the help-channel first pass, FAQ canvas parsing, `?macro`-style snippets, the multi-approval anchor, and the quality/NPS habits. the ideas were reimplemented for this bot; no AGPL source was copied.
+- **[gorkie](https://github.com/techwithanirudh/gorkie)** (AGPL-3.0) — lazy tool loading, delegated research/explore loops, approval cards, answer feedback, `/stop`, progress surfaces, on-demand skills, App Home, MCP and opt-in streaming. again, ideas and patterns only; no AGPL source was copied.
+
+thanks to all four for publishing their bots and writing them down. if something here should be credited more specifically, open an issue and it'll get fixed.
 
 ## license
 

@@ -130,6 +130,14 @@ async def cmd_mcp(ack, command, client) -> None:
             client, channel_id, user_id, "name a server, e.g. `/nugget mcp refresh github`."
         )
         return
+    if action == "refresh" and name == "all":
+        rows = db.mcp_servers()
+        lines = ["*MCP refresh*"]
+        for row in rows:
+            ok, message = await refresh_server(db, row)
+            lines.append(f"• `{row['name']}`: " + (message if ok else f"failed: {message}"))
+        await post_ephemeral(client, channel_id, user_id, "\n".join(lines))
+        return
     server = db.mcp_server(name)
     if server is None:
         await post_ephemeral(client, channel_id, user_id, f"no MCP server `{name}`.")
@@ -160,15 +168,6 @@ async def cmd_mcp(ack, command, client) -> None:
             user_id,
             f"token stored. " + (f"loaded {message}." if ok else f"could not load tools: {message}"),
         )
-        return
-
-    if action == "refresh":
-        rows = db.mcp_servers() if name == "all" else [server]
-        lines = ["*MCP refresh*"]
-        for row in rows:
-            ok, message = await refresh_server(db, row)
-            lines.append(f"• `{row['name']}`: " + (message if ok else f"failed: {message}"))
-        await post_ephemeral(client, channel_id, user_id, "\n".join(lines))
         return
 
     if action in {"tools", "show"}:
