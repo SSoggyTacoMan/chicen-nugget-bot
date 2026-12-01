@@ -190,6 +190,22 @@ def test_deny_never_runs(tmp_path):
         runtime.db, runtime.settings, runtime.agent = old
 
 
+def test_expiry_sweep_marks_stale_pending_actions(tmp_path):
+    db = _db(tmp_path)
+    db.create_pending_action(
+        token="old",
+        user_id="U1",
+        channel_id="C1",
+        thread_ts=None,
+        tool_name="forget",
+        args="{}",
+        summary="delete memory",
+        expires_at="2000-01-01T00:00:00+00:00",
+    )
+    assert db.expire_pending_actions() == 1
+    assert db.pending_action("old")["status"] == "expired"
+
+
 def test_expired_card_never_runs(tmp_path):
     db = _db(tmp_path)
     token = "tok000"

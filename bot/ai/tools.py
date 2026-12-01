@@ -703,8 +703,6 @@ class Toolbox:
             "urban_dict",
             "manage_tasks",
             "faq_lookup",
-            "list_snippets",
-            "get_snippet",
         }
     )
 
@@ -2438,6 +2436,8 @@ class Toolbox:
         return skill.body[:MAX_TOOL_RESULT]
 
     async def _tool_list_snippets(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can read snippets")
         query = str(args.get("query") or "").strip()
         rows = (
             ctx.db.search_snippets(query, limit=50)
@@ -2456,6 +2456,8 @@ class Toolbox:
         )
 
     async def _tool_get_snippet(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can use snippets")
         name = re.sub(r"[^a-z0-9_-]+", "", str(args.get("name") or "").lower().lstrip("?"))
         if not name:
             return _error("name is required")

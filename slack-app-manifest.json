@@ -6,7 +6,7 @@
   },
   "features": {
     "app_home": {
-      "home_tab_enabled": false,
+      "home_tab_enabled": true,
       "messages_tab_enabled": true,
       "messages_tab_read_only_enabled": false
     },
@@ -120,7 +120,8 @@
         "message.im",
         "message.mpim",
         "reaction_added",
-        "app_home_opened"
+        "app_home_opened",
+        "reaction_removed"
       ]
     },
     "interactivity": {

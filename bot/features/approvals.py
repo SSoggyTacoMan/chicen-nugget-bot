@@ -21,6 +21,7 @@ from typing import Any
 from bot.db import iso, utcnow
 from bot.runtime import runtime
 from bot.slack_api import post, post_ephemeral, update
+from bot.utils.text import disarm_broadcasts
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +74,7 @@ def approval_reason(
     if name == "image_access":
         return f"image access {action}" if action in {"add", "remove"} else None
     if name == "manage_channel":
-        return f"channel {action}" if action in {"leave", "create"} else None
+        return f"channel {action}" if action in {"leave", "create", "kick"} else None
     return None
 
 
@@ -132,7 +133,7 @@ def _timeout_minutes(db: Any) -> int:
 def _card_blocks(
     *, tool_name: str, reason: str, summary: str, args: dict[str, Any], user_id: str, minutes: int
 ) -> list[dict[str, Any]]:
-    detail = json.dumps(_clean(args), ensure_ascii=False, default=str)
+    detail = disarm_broadcasts(json.dumps(_clean(args), ensure_ascii=False, default=str))
     if len(detail) > 900:
         detail = detail[:899] + "…"
     return [
@@ -220,7 +221,7 @@ async def maybe_require_approval(
     minutes = _timeout_minutes(db)
     token = uuid.uuid4().hex[:24]
     expires_at = iso(utcnow() + timedelta(minutes=minutes))
-    summary = _summary(name, args)
+    summary = disarm_broadcasts(_summary(name, args))
     try:
         db.create_pending_action(
             token=token,

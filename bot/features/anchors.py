@@ -198,13 +198,14 @@ async def _post_review(client: Any, proposal: dict[str, Any], fallback_channel: 
     required = _required(db)
     approvers = db.anchor_approvers(int(proposal["id"]))
     channel = admin_channel_id() or fallback_channel
-    response = await post(
-        client,
-        channel,
-        f"anchor proposal #{proposal['id']} needs approval.",
-        blocks=_review_blocks(proposal, approvers, required, _expiry_days(db)),
-    )
+    text = f"anchor proposal #{proposal['id']} needs approval."
+    blocks = _review_blocks(proposal, approvers, required, _expiry_days(db))
+    response = await post(client, channel, text, blocks=blocks)
     ts = response.get("ts") if isinstance(response, dict) else None
+    if not ts and channel != fallback_channel:
+        channel = fallback_channel
+        response = await post(client, channel, text, blocks=blocks)
+        ts = response.get("ts") if isinstance(response, dict) else None
     if ts:
         db.set_anchor_proposal_message(int(proposal["id"]), channel, str(ts))
 
@@ -522,14 +523,9 @@ async def _button(body: dict[str, Any], client: Any, *, approve: bool) -> None:
     if not added:
         await post_ephemeral(client, channel, user_id, "you already approved that proposal.")
         return
-    ok, _message = await _apply_if_ready(client, proposal, applied_by=user_id)
+    ok, message = await _apply_if_ready(client, proposal, applied_by=user_id)
     if not ok:
-        count = db.anchor_approval_count(proposal_id)
-        await _update_review(
-            client,
-            proposal,
-            f"{count}/{_required(db)} approvals · waiting for one more.",
-        )
+        await _update_review(client, proposal, message)
 
 
 def register(app) -> None:

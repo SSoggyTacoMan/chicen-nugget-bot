@@ -110,7 +110,7 @@ nephthys computes NPS and posts quality stats.
 - `submit_feedback` tool lets the model file a bug/praise/suggestion with the
   conversation context.
 - `/nugget quality [7d]`: answer count, 👍 rate, unique raters, p50/p95 latency,
-  spend, top tools and recent negative notes.
+  spend, top tools, recent negative ratings with model/tool context, and reports.
 - attach the model/tools to answers via a small per-turn result object, without
   changing every caller's return type.
 
@@ -167,7 +167,7 @@ tools need a prompt-injection firewall.
 ## phase 6: canvas, FAQ and the help-channel first pass
 
 **why.** nephthys-plus's best product idea is a human-triggered AI answer in a
-help thread, grounded in a FAQ canvas and official channels, that never closes
+help thread, grounded in a FAQ table and the thread itself, that never closes
 or resolves anything.
 
 **build.**
@@ -179,8 +179,10 @@ or resolves anything.
 - `help_channels` table plus `/nugget helpchannel add|remove|list` and a mode
   (`ask` or `suggest`);
 - an ephemeral "get an AI first pass" button for the asker in opted-in help
-  channels; the answer is labeled beta, cites at most two sources, never
-  resolves, and offers "ask again";
+  channels; the answer is labeled beta, grounds its claims in the FAQ/thread,
+  invents no links, never resolves, and offers "ask again";
+- `suggest` mode offers a matching FAQ entry privately before spending an AI
+  turn, falling back to the ask button when nothing matches;
 - `faq_lookup` tool for ordinary chats.
 
 **done when.**
@@ -286,7 +288,9 @@ deploy.
 - `bot/ai/mcp.py`: Streamable HTTP JSON-RPC client (`initialize`, `tools/list`,
   `tools/call`), timeouts, response caps and HTTPS/private-host checks;
 - `/nugget mcp add|list|remove|enable|disable|refresh` (owner/admin only);
-- dynamic `mcp_<server>_<tool>` definitions, deferred by default;
+- `mcp_list` and `mcp_call` tools, deferred by default; the model lists a
+  server's tools, then calls one by name (a generic surface is safer than one
+  generated schema per remote tool);
 - read-only tools run directly; mutating tools go through the approval card;
 - redact tokens from errors and logs.
 
@@ -306,6 +310,7 @@ fallback.
 **build.**
 
 - `bot/slack_stream.py`: start/append/stop helpers for `chat.startStream`;
+  this streams tool progress and the final answer, not individual model tokens;
 - a `stream_replies` setting, default off;
 - streaming for long owner/admin turns only, with a hard timeout and a fallback
   that posts the final text if the stream fails;

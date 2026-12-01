@@ -70,6 +70,42 @@ def test_record_answer_and_rating_copy_metadata(tmp_path):
     assert rating["cost_usd"] == 0.02
 
 
+def test_removing_a_rating_reaction_clears_it(tmp_path):
+    from bot.features.agent import on_reaction_removed
+
+    db = _db(tmp_path)
+    record_answer(
+        db,
+        message_ts="6.6",
+        channel_id="C1",
+        thread_ts=None,
+        meta={"author_id": "U_BOT", "model": "m", "tools": [], "latency_ms": 1},
+    )
+    record_rating(
+        db, message_ts="6.6", channel_id="C1", thread_ts=None, user_id="U1", rating=1
+    )
+    settings = MagicMock()
+    settings.owner_user_id = "U_OWNER"
+    old = (runtime.db, runtime.settings, runtime.bot_user_id, runtime.user_id)
+    runtime.db, runtime.settings = db, settings
+    runtime.bot_user_id, runtime.user_id = "U_BOT", "U_BOI"
+    try:
+        asyncio.run(
+            on_reaction_removed(
+                {
+                    "reaction": "thumbsup",
+                    "user": "U1",
+                    "item_user": "U_BOT",
+                    "item": {"type": "message", "channel": "C1", "ts": "6.6"},
+                },
+                AsyncMock(),
+            )
+        )
+        assert db.feedback_rows("2000-01-01T00:00:00+00:00", kind="rating") == []
+    finally:
+        runtime.db, runtime.settings, runtime.bot_user_id, runtime.user_id = old
+
+
 def test_quality_report_counts_and_formats(tmp_path):
     db = _db(tmp_path)
     for i, (latency, cost) in enumerate([(1000, 0.01), (3000, 0.03), (9000, 0.05)]):

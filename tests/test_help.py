@@ -160,6 +160,63 @@ def test_help_channel_message_only_offers_a_prompt(tmp_path):
         runtime.db, runtime.settings, runtime.bot_user_id, runtime.user_id = old
 
 
+def test_suggest_mode_offers_a_faq_entry_without_ai(tmp_path):
+    db = _db(tmp_path)
+    db.add_help_channel("C0123456789", mode="suggest")
+    db.add_faq("How do I verify?", "Use Hack Club Auth.")
+    settings = _settings()
+    old = (runtime.db, runtime.settings, runtime.bot_user_id, runtime.user_id, runtime.agent)
+    runtime.db, runtime.settings = db, settings
+    runtime.bot_user_id, runtime.user_id = "U_BOT", "U_BOI"
+    runtime.agent = None
+    try:
+        client = AsyncMock()
+        asyncio.run(
+            help_feature.on_help_message(
+                {
+                    "channel": "C0123456789",
+                    "user": "U1",
+                    "ts": "1.1",
+                    "text": "how do i verify?",
+                },
+                client,
+            )
+        )
+        blocks = client.chat_postEphemeral.await_args.kwargs["blocks"]
+        text = json.dumps(blocks)
+        assert "FAQ suggestion" in text
+        assert "Hack Club Auth" in text
+        assert "Get an AI first pass" not in text
+    finally:
+        runtime.db, runtime.settings, runtime.bot_user_id, runtime.user_id, runtime.agent = old
+
+
+def test_suggest_mode_falls_back_to_the_button_when_nothing_matches(tmp_path):
+    db = _db(tmp_path)
+    db.add_help_channel("C0123456789", mode="suggest")
+    settings = _settings()
+    old = (runtime.db, runtime.settings, runtime.bot_user_id, runtime.user_id)
+    runtime.db, runtime.settings = db, settings
+    runtime.bot_user_id, runtime.user_id = "U_BOT", "U_BOI"
+    try:
+        client = AsyncMock()
+        asyncio.run(
+            help_feature.on_help_message(
+                {
+                    "channel": "C0123456789",
+                    "user": "U1",
+                    "ts": "1.1",
+                    "text": "how do i do the thing?",
+                },
+                client,
+            )
+        )
+        blocks = client.chat_postEphemeral.await_args.kwargs["blocks"]
+        assert "Get an AI first pass" in json.dumps(blocks)
+    finally:
+        runtime.db, runtime.settings, runtime.bot_user_id, runtime.user_id = old
+
+
 def test_help_ai_posts_a_labelled_answer(tmp_path):
     db = _db(tmp_path)
     db.add_help_channel("C0123456789")
@@ -201,6 +258,19 @@ def test_help_ai_posts_a_labelled_answer(tmp_path):
         rows = db.feedback_rows("2000-01-01T00:00:00+00:00", kind="answer")
         assert rows[0]["message_ts"] == "2.2"
         assert client.reactions_add.await_count == 2
+
+        # Asking again with no new replies should not run the model twice.
+        client.conversations_replies.return_value = {
+            "messages": [
+                {"user": "U1", "ts": "1.1", "text": "how do i verify?"},
+                {"user": "U_BOT", "ts": "2.2", "text": "from the FAQ"},
+            ]
+        }
+        agent.complete.reset_mock()
+        help_feature._last_answer.clear()
+        asyncio.run(help_feature.on_help_ai(AsyncMock(), body, client))
+        agent.complete.assert_not_awaited()
+        assert "nothing new" in client.chat_postEphemeral.await_args.kwargs["text"]
     finally:
         (
             runtime.db,

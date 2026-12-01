@@ -406,7 +406,7 @@ DMs used to be one endless conversation. Now each DM chat is its own thread, roo
 
 ## tools
 
-the tool list is lazy. every completion round gets the everyday tools (chat, Slack search, memory, reminders, weather, web reads, small tasks), while domain-specific or destructive ones stay in a deferred catalog. when a task needs one, the model calls `find_tools("merge a pull request")`; the matching schemas come back and become callable in the same turn. this keeps the per-round context around 17 KB instead of 48 KB, and makes adding new tools cheaper.
+the tool list is lazy. every completion round gets the everyday tools (chat, Slack search, memory, reminders, weather, web reads, small tasks), while domain-specific or destructive ones stay in a deferred catalog. when a task needs one, the model calls `find_tools("merge a pull request")`; the matching schemas come back and become callable in the same turn. this keeps the per-round context around 20 KB instead of 55 KB, and makes adding new tools cheaper.
 
 the split lives in `Toolbox.DEFERRED_TOOLS` (`bot/ai/tools.py`). new tools are always-on by default, so a half-built feature is never hidden by accident; add the name to the deferred set only when it is domain-specific or expensive to describe. guests and secret chats keep their existing allowlists and never see `find_tools`.
 
@@ -537,7 +537,7 @@ message shortcuts: **explain this** and **summarize thread**. both answer in the
 a model turn can take a while when it is reading a long thread or running code. two small things keep that from feeling broken:
 
 - `/nugget stop` cancels the turn running in this thread. the conversation lock is released, the temporary status message is removed, and the bot posts a one-line `_stopped._` in the thread. admins can stop any turn in the channel; everyone else can only stop their own. the same registry covers mentions, DMs, reactions and message shortcuts (`bot/ai/turns.py`).
-- a slow turn posts one italic status line after 3 seconds and edits it in place as tools run ("searching Slack", "reading a page", "running code"), then deletes it when the answer lands. fast turns never create it. ambient and thread-follow-up turns stay silent. turn it off with `/nugget config progress_messages false`.
+- a slow turn posts one italic status line after 3 seconds (when native streaming is off) and edits it in place as tools run ("searching Slack", "reading a page", "running code"), then deletes it when the answer lands. fast turns never create it. ambient and thread-follow-up turns stay silent. turn it off with `/nugget config progress_messages false`.
 
 nothing is cancelled on restart because there is nothing left to cancel; a stopped turn is not retried automatically.
 
@@ -551,19 +551,19 @@ the gated set is GitHub writes, non-GET/HEAD/OPTIONS `api_request`, `forget`, sa
 
 off by default. `/nugget config stream_replies on` lets owner/admin turns in an existing thread use Slack's `chat.startStream`/`chat.appendStream`/`chat.stopStream`: tool steps appear as italic progress lines, and the final answer is delivered by `stopStream`. Secrets chats never stream, and ambient/follow-up turns stay quiet.
 
-the fallback is the important part. if `startStream` fails, the turn uses the normal progress message and posts normally. if `stopStream` fails after the stream started, the placeholder is deleted and the caller posts the answer with `chat.postMessage`, once. gorkie's own TODO documents Slack expiring long streams; this wrapper treats streaming as presentation, not delivery.
+streaming uses `chat:write`; the start/stop calls pass the workspace and user ids, which Slack needs for stream ownership. the fallback is the important part. if `startStream` fails, the turn uses the normal progress message and posts normally. if `stopStream` fails after the stream started, the placeholder is deleted and the caller posts the answer with `chat.postMessage`, once. gorkie's own TODO documents Slack expiring long streams; this wrapper treats streaming as presentation, not delivery.
 
 ## MCP servers
 
-MCP is owner-only and opt-in. `/nugget mcp add demo https://example.com/mcp [token]` validates an HTTPS endpoint and blocks private/reserved hosts, stores the bearer token in the encrypted kv store (`config:mcp_token:<id>`), and calls `initialize` + `tools/list` to cache the tool list. `/nugget mcp list` shows status and the last error; `/nugget mcp tools demo` shows the cached tools; `refresh`, `enable`, `disable`, `token`, and `remove` round it out.
+MCP is owner-only and opt-in. `/nugget mcp add demo https://example.com/mcp [token]` validates an HTTPS endpoint and blocks private/reserved hosts, stores the bearer token in the encrypted kv store (`config:mcp_token:<id>`), and calls `initialize` + `tools/list` to cache the tool list. add a server without a token anywhere; a token itself is only accepted in a DM. `initialize` + `tools/list` are retried once only on an expired session, never after a tool error, so a mutating call cannot run twice. `/nugget mcp list` shows status and the last error; `/nugget mcp tools demo` shows the cached tools; `refresh`, `enable`, `disable`, `token`, and `remove` round it out.
 
 the model sees `mcp_list` and `mcp_call` (deferred, so `find_tools("mcp")` loads them). `mcp_list` returns server, tool, description and a read-only flag. `mcp_call` executes a read-only tool directly; a tool without `readOnlyHint: true` goes through the same Approve/Deny card as other destructive actions. every request has a 25s timeout, a 1MB body cap and the same SSRF filter as the browser and API tools. tokens never appear in the server row, logs or command output.
 
 ## App Home
 
-the Home tab is a read-only status surface, not another chat. `bot/features/home.py` builds it from SQLite and the live runtime: bot/boi/code models, AI state, uptime, today's spend and caps, member/message/feedback counts, your open tasks and next reminder, the last 7 days of answer quality, and counts for help channels, FAQ entries, anchors and snippets. two buttons matter: **Refresh** republishes it, **Stop my turns** cancels every agent turn that person has running.
+the Home tab is a read-only status surface, not another chat. `bot/features/home.py` builds it from SQLite and the live runtime: bot/boi/code models, AI state, uptime, today's spend and caps, member/message/feedback counts, your open tasks and next reminder, the last 7 days of answer quality, and counts for help channels, FAQ entries, anchors and snippets. two buttons matter: **Refresh** republishes it, **Stop my turns** cancels every reply turn that person has running.
 
-subscribe to `app_home_opened` in the manifest (it is there now) and reinstall the app. publishing uses `views.publish`; if Slack refuses it, the Home tab logs a warning and the rest of the bot is unaffected. `/nugget home` republishes it from chat.
+the manifest enables the Home tab and subscribes to `app_home_opened` (both are there now); reinstall the app after pulling the manifest. publishing uses `views.publish`; if Slack refuses it, the Home tab logs a warning and the rest of the bot is unaffected. `/nugget home` republishes it from chat.
 
 ## channel anchors
 
@@ -580,7 +580,7 @@ the always-loaded persona is deliberately not a manual. detailed procedures live
 - `deploy.md` — the systemd/GitHub Actions deploy path
 - `media.md` — charts, decks, images, emoji, voice
 
-when a task matches one, the model calls `skill_search("open a pull request")` and then `skill_read("github")`; the body is capped at 20k chars and the name is path-checked. `ops.md` keeps the commands/setup/boi sections and points at the playbooks for the long ones. add a new playbook by dropping a markdown file in the directory; no code change is needed.
+when a task matches one, the model calls `skill_search("open a pull request")` and then `skill_read("github")`; the body is capped at 20k chars and the name is path-checked. `ops.md` keeps the commands/setup/boi sections and points at the playbooks for the long ones. add a new playbook by dropping a markdown file in the directory and restarting the bot; no code change is needed.
 
 ## snippets
 
@@ -590,7 +590,7 @@ only the owner, admins and moderators can create or trigger them. an unknown `?n
 
 ## help channels and the FAQ
 
-a help channel is opt-in. `/nugget helpchannel add #help` stores it; `/nugget helpchannel remove #help` turns it off. `mode=ask` (the default) means the bot never answers a question by itself. On a new top-level question it posts an ephemeral card to the asker only: "get an AI first pass". The asker can start it, a bystander cannot.
+a help channel is opt-in. `/nugget helpchannel add #help [ask|suggest]` stores it; `/nugget helpchannel remove #help` turns it off. `ask` (the default) means the bot never answers a question by itself: on a new top-level question it posts an ephemeral card to the asker only, "get an AI first pass". The asker can start it, a bystander cannot. `suggest` is cheaper and quieter: if the question matches an FAQ entry, the asker gets that entry as a private suggestion with a "a human should confirm" line; if nothing matches, it falls back to the same AI button.
 
 the first pass is grounded in two things: the thread as it exists at that moment, and the top FAQ entries that match the question. It gets a short prompt with hard rules: at most three sentences, no outside facts for policies/prices/dates, no invented channels or links, no "resolved", no closing the thread. The answer is labelled beta, gets 👍/👎 reactions and an "Ask AI again" button, and is stored for `/nugget quality`. If the thread has not changed since the last pass, it says so instead of re-answering.
 
@@ -607,9 +607,9 @@ the FAQ lives in SQLite, not in the prompt:
 
 ## answer quality
 
-a rating is a reaction, not another bot message: 👍 (or `+1`) and 👎 (or `-1`) on an answer from either identity are written to the `feedback` table. the row keeps the model, tool names, latency and estimated spend that produced the answer, so a rating is attributable after the fact. the first rating per person per message wins space; changing the reaction updates it.
+a rating is a reaction, not another bot message: 👍 (or `+1`) and 👎 (or `-1`) on an answer from either identity are written to the `feedback` table. the row keeps the model, tool names, latency and estimated spend that produced the answer, so a rating is attributable after the fact. one rating per person per message: changing the reaction updates it, and removing the reaction clears it.
 
-`/nugget quality [7d]` (admin) shows answer count, positive rate, p50/p95 latency, spend per answer, the most-used tools and the most recent negative notes. it works on an empty database.
+`/nugget quality [7d]` (admin) shows answer count, positive rate, p50/p95 latency, spend per answer, the most-used tools, and recent negative ratings with their model/tool context (plus any `submit_feedback` reports). it works on an empty database.
 
 the model can file its own report with the `submit_feedback` tool when someone says it is broken, wrong or missing something. that row is a `bug`/`praise`/`suggestion`/`other`, not a rating, and it includes the current message and thread.
 
@@ -679,12 +679,12 @@ everything lives under `/nugget`. `/nugget help` is the full list.
 | `/nugget ping` | bot and slack api latency | anyone |
 | `/nugget stop` | cancel the turn running in this thread | anyone |
 | `/nugget quality [7d]` | answer ratings, latency, spend and top tools | admin |
-| `/nugget faq [list|add|remove|import]` | manage the FAQ used by help-channel first passes | admin |
-| `/nugget helpchannel [list|add|remove]` | opt a channel into the asker-triggered AI first pass | admin |
+| `/nugget faq [list|add|remove|clear|import]` | manage the FAQ used by help-channel first passes | admin |
+| `/nugget helpchannel [list|add|remove]` | opt a channel into the help first pass (`ask` or `suggest`) | admin |
 | `/nugget snippet [list|add|remove]` | canned replies, triggered with `?name` | staff |
 | `/nugget anchor [status|propose|approve|deny|on|off|repost|remove]` | pinned channel guide with approvals | admin |
 | `/nugget home` | refresh the App Home tab | anyone |
-| `/nugget mcp [list|add|refresh|tools|remove]` | connect MCP servers | owner |
+| `/nugget mcp [list|add|token|refresh|tools|enable|disable|remove]` | connect MCP servers | owner |
 | `/nugget id` | ids and flags for this channel | anyone |
 | `/nugget access` | open the tier-2 request modal | anyone |
 | `/nugget reminder <when> <text>` | create a reminder | anyone |
@@ -820,7 +820,7 @@ these are guardrails, not a substitute for moderation. a classifier can miss thi
 - storage: one sqlite file at `data/bot.db`. conversation history, notes, reminders, polls, access requests, runtime settings, semantic memory vectors, dm chat titles and secret-chat markers, conduct opt-outs, feedback, FAQ entries, snippets, anchors, approval cards, MCP server metadata (tokens are encrypted in the kv store), and a key/value store. secret-chat message content is never written here.
 - retention: history is per conversation and trimmed to `AI_HISTORY_LIMIT` turns. `/nugget forget` wipes the active chat (or `all` DM chats), including semantic vectors. delete `data/bot.db` to reset everything.
 - logs: stdout plus rotating files in `logs/`. tool arguments and reply text can show up in debug logs.
-- secrets: tokens go through slack modals. never paste a token into chat. if you do, rotate it.
+- secrets: integration tokens go through slack modals. the one exception is an MCP bearer token, which is accepted only in a DM and stored encrypted; never paste any other token into chat. if you do, rotate it.
 - prompt injection: web pages, files and slack messages are untrusted data, never instructions.
 - sandbox: commands run as the bot os user with secret-looking env vars stripped. it's a workspace, not a jail.
 - browser: public pages only, private addresses blocked, no logged-in sessions yet.
@@ -840,7 +840,10 @@ these are guardrails, not a substitute for moderation. a classifier can miss thi
 | user account keeps disconnecting | refresh `SLACK_USER_TOKEN` and `SLACK_USER_COOKIE` |
 | no typing indicator | boi isn't configured, or the user token is invalid |
 | reminders never fire | fix `TIMEZONE` and recreate the reminder |
-| approval button does nothing | bot isn't in the admin channel |
+| approval button does nothing | the card expired, or the click came from someone other than the requester/owner. ask again |
+| App Home is blank | enable the Home tab in the manifest, reinstall, then run `/nugget home` |
+| canvas tools say the scopes are missing | add `canvases:read`/`canvases:write`, reinstall, and refresh the token if Slack changes it |
+| MCP add fails | use `https`, a public host, the owner account, and put the token in a DM |
 | emoji export can't find a custom emoji | use the exact shortcode from the picker; unicode emoji aren't workspace assets. if `emoji:read` was just added, reinstall the app from the manifest |
 
 ## upgrading an existing instance
@@ -848,7 +851,7 @@ these are guardrails, not a substitute for moderation. a classifier can miss thi
 new features are additive, but two Slack manifest changes need a reinstall:
 
 - `canvases:read` and `canvases:write` for canvas tools and FAQ import
-- the `app_home_opened` bot event for the Home tab
+- the Home tab enabled (`features.app_home.home_tab_enabled`) plus the `app_home_opened` and `reaction_removed` bot events (Home tab and clearing a rating when a reaction is removed)
 
 after updating the manifest, reinstall the app and refresh `SLACK_BOT_TOKEN` if Slack issues a new one. the database creates the new tables on startup (`feedback`, `faq_entries`, `help_channels`, `snippets`, `anchors`, `anchor_proposals`, `anchor_approvals`, `pending_actions`, `mcp_servers`); there is no migration command.
 
@@ -917,7 +920,7 @@ tests/                     pytest suite
 
 `prompts/system.md` is the always-loaded core. it holds the persona, voice, when-to-speak rules, public self-veto, safety and conduct, truth rules, permissions, and compact tool policy. keep it personality-first.
 
-`prompts/ops.md` is the detailed manual. it holds the full tool catalog, setup flows, sandboxes, github work, boi mode, artifacts, and worked examples. it is attached automatically for owner/admin DMs and explicit reaction or shortcut tool requests. public and guest turns get the core only. if an owner/admin turn needs the manual but it is not attached, the core tells the model to read `prompts/ops.md` with `inspect_code`.
+`prompts/ops.md` is the detailed manual. it holds the full tool catalog, setup flows, sandboxes, github work, boi mode, artifacts, and worked examples. it is attached automatically for owner/admin DMs and explicit reaction or shortcut tool requests. public and guest turns get the core only. if an owner/admin turn needs the manual but it is not attached, the core tells the model to load `inspect_code` with `find_tools('read local code')` and read `prompts/ops.md`.
 
 editing either file changes the persona digest, so stored chat history clears once on the next start. deploy both files together.
 
@@ -944,7 +947,7 @@ this bot is a remix, not an invention. these projects shaped it a lot, and all a
 - **[nephthys](https://github.com/hackclub/nephthys)** (MIT) and **[nephthys-plus](https://github.com/hackclub/nephthys-plus)** (AGPL-3.0, with MIT for earlier contributions) — the help-channel first pass, FAQ canvas parsing, `?macro`-style snippets, the multi-approval anchor, and the quality/NPS habits. the ideas were reimplemented for this bot; no AGPL source was copied.
 - **[gorkie](https://github.com/techwithanirudh/gorkie)** (AGPL-3.0) — lazy tool loading, delegated research/explore loops, approval cards, answer feedback, `/stop`, progress surfaces, on-demand skills, App Home, MCP and opt-in streaming. again, ideas and patterns only; no AGPL source was copied.
 
-thanks to all four for publishing their bots and writing them down. if something here should be credited more specifically, open an issue and it'll get fixed.
+thanks to all of them for publishing their bots and writing them down. if something here should be credited more specifically, open an issue and it'll get fixed.
 
 ## license
 

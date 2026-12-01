@@ -197,7 +197,10 @@ async def list_tools(url: str, token: str) -> list[dict[str, Any]]:
 
 def _tool_text(result: dict[str, Any]) -> str:
     parts: list[str] = []
-    for item in result.get("content") or []:
+    content = result.get("content")
+    if isinstance(content, str):
+        parts.append(content)
+    for item in content or []:
         if not isinstance(item, dict):
             continue
         kind = item.get("type")
@@ -210,6 +213,11 @@ def _tool_text(result: dict[str, Any]) -> str:
             parts.append(str(resource.get("uri") or resource.get("text") or "[resource]"))
         else:
             parts.append(str(item))
+    if not parts and result.get("structuredContent") is not None:
+        try:
+            parts.append(json.dumps(result["structuredContent"], ensure_ascii=False))
+        except (TypeError, ValueError):
+            parts.append(str(result["structuredContent"]))
     text = "\n".join(part for part in parts if part).strip()
     if result.get("isError") and text:
         return f"error: {text}"

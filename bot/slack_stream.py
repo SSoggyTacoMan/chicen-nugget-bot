@@ -50,10 +50,14 @@ class ReplySurface:
         thread_ts: str | None,
         *,
         enabled: bool,
+        recipient_team_id: str = "",
+        recipient_user_id: str = "",
     ) -> None:
         self.client = client
         self.channel = channel
         self.thread_ts = thread_ts
+        self.recipient_team_id = recipient_team_id
+        self.recipient_user_id = recipient_user_id
         self.enabled = bool(enabled and thread_ts)
         self.started = False
         self.finished = False
@@ -65,9 +69,15 @@ class ReplySurface:
         if not self.enabled or self.started:
             return self.started
         try:
+            extra: dict[str, str] = {}
+            if self.recipient_team_id:
+                extra["recipient_team_id"] = self.recipient_team_id
+            if self.recipient_user_id:
+                extra["recipient_user_id"] = self.recipient_user_id
             response = await self.client.chat_startStream(
                 channel=self.channel,
                 thread_ts=str(self.thread_ts),
+                **extra,
             )
         except Exception:  # noqa: BLE001 - fall back to a normal post
             logger.info("native streaming is unavailable; using a normal reply", exc_info=True)
@@ -104,13 +114,28 @@ class ReplySurface:
         if not self.started or not self.ts:
             return False
         body = (text or "").strip()
-        if body:
-            body = body[:MAX_STREAM_CHARS]
+        if not body:
+            # A no-reply or cancelled turn should remove the placeholder, not
+            # leave a "_done._" message in the channel.
+            try:
+                await self.client.chat_delete(channel=self.channel, ts=self.ts)
+                self._streamed = True
+                return True
+            except Exception:  # noqa: BLE001
+                logger.debug("could not delete the empty stream", exc_info=True)
+                return False
+        body = body[:MAX_STREAM_CHARS]
         try:
+            extra: dict[str, str] = {}
+            if self.recipient_team_id:
+                extra["recipient_team_id"] = self.recipient_team_id
+            if self.recipient_user_id:
+                extra["recipient_user_id"] = self.recipient_user_id
             await self.client.chat_stopStream(
                 channel=self.channel,
                 ts=self.ts,
-                markdown_text=body or "_done._",
+                markdown_text=body,
+                **extra,
             )
             self._streamed = True
             return True

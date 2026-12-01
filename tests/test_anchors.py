@@ -114,6 +114,13 @@ def test_deny_changes_nothing(tmp_path):
     asyncio.run(main())
 
 
+def test_expiry_sweep_marks_stale_anchor_proposals(tmp_path):
+    db = _db(tmp_path)
+    pid = db.create_anchor_proposal("C1", "new", "U1", "2000-01-01T00:00:00+00:00")
+    assert db.expire_anchor_proposals() == 1
+    assert db.anchor_proposal(pid)["status"] == "expired"
+
+
 def test_expired_proposal_is_not_applied(tmp_path):
     async def main():
         _reset()

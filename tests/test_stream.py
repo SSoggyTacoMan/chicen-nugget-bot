@@ -69,6 +69,19 @@ def test_stream_failure_falls_back_and_deletes_placeholder():
     asyncio.run(main())
 
 
+def test_empty_stream_deletes_the_placeholder_instead_of_posting():
+    async def main():
+        client = AsyncMock()
+        client.chat_startStream.return_value = {"ts": "1.1"}
+        surface = ReplySurface(client, "D1", "1.0", enabled=True)
+        assert await surface.start() is True
+        assert await surface.finish() is True
+        client.chat_delete.assert_awaited_once()
+        client.chat_stopStream.assert_not_awaited()
+
+    asyncio.run(main())
+
+
 def test_disabled_stream_never_touches_slack():
     async def main():
         client = AsyncMock()

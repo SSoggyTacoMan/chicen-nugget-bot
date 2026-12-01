@@ -91,11 +91,37 @@ def record_rating(
         logger.debug("could not record feedback rating", exc_info=True)
 
 
+def remove_rating(
+    db: Database | None, *, message_ts: str, user_id: str
+) -> None:
+    """Clear a rating when the reaction is removed."""
+    if db is None or not message_ts or not user_id:
+        return
+    try:
+        db.delete_feedback(message_ts=message_ts, user_id=user_id, kind="rating")
+    except Exception:  # noqa: BLE001
+        logger.debug("could not remove feedback rating", exc_info=True)
+
+
 def _parse_days(text: str | None) -> int:
     match = re.search(r"(\d+)", text or "")
     if not match:
         return 7
     return max(1, min(90, int(match.group(1))))
+
+
+def _rating_context(row: dict[str, Any]) -> str:
+    body = _short(row.get("body") or "", 90)
+    if body:
+        return body
+    model = str(row.get("model") or "unknown model")
+    try:
+        tools = json.loads(row.get("tools") or "[]")
+    except (TypeError, ValueError):
+        tools = []
+    if isinstance(tools, list) and tools:
+        return f"{model} · {tools[0]}"
+    return model
 
 
 def _percentile(values: list[int], fraction: float) -> int:
@@ -174,9 +200,10 @@ def format_quality(db: Database | None, days: int = 7) -> str:
 
     recent_negative = [row for row in ratings if int(row["rating"]) < 0][:3]
     if recent_negative:
-        lines.append("• recent 👎: " + " · ".join(
-            _short(row.get("body") or "no note") for row in recent_negative
-        ))
+        lines.append(
+            "• recent 👎: "
+            + " · ".join(_rating_context(row) for row in recent_negative)
+        )
 
     recent_reports = reports[:3]
     if recent_reports:
@@ -211,4 +238,5 @@ __all__ = [
     "format_quality",
     "record_answer",
     "record_rating",
+    "remove_rating",
 ]

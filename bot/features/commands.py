@@ -48,12 +48,12 @@ HELP = """*{bot}: everything lives under `/nugget`*
 • `/nugget ping` - check I'm alive
 • `/nugget stop` - cancel the reply I'm working on in this thread
 • `/nugget quality [7d]` - admin: answer ratings, latency, spend and top tools
-• `/nugget faq [list|add|remove|import]` - admin: the FAQ used for help-channel first passes
-• `/nugget helpchannel [list|add|remove]` - admin: enable the AI first pass in a help channel
+• `/nugget faq [list|add|remove|clear|import]` - admin: the FAQ used for help-channel first passes
+• `/nugget helpchannel [list|add|remove]` - admin: enable the help first pass (`ask` or `suggest`)
 • `/nugget snippet [list|add|remove]` - staff: canned replies, triggered with `?name`
 • `/nugget anchor [status|propose|approve|deny|on|off|repost|remove]` - admin: pinned channel guide with approvals
 • `/nugget home` - refresh the App Home tab
-• `/nugget mcp [list|add|refresh|tools|remove]` - owner: connect MCP servers
+• `/nugget mcp [list|add|token|refresh|tools|enable|disable|remove]` - owner: connect MCP servers
 • `/nugget id` - show channel/user ids
 • `/nugget whois @someone`
 

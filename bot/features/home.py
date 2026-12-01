@@ -199,6 +199,17 @@ async def on_home_refresh(ack, body, client) -> None:
         await publish_home(client, user_id)
 
 
+async def _dm_channel(client: Any, user_id: str) -> str:
+    try:
+        response = await client.conversations_open(users=[user_id])
+        channel = (response.get("channel") or {}).get("id") if hasattr(response, "get") else None
+        if channel:
+            return str(channel)
+    except Exception:  # noqa: BLE001 - fall back to the user id
+        logger.debug("could not open a DM with %s", user_id, exc_info=True)
+    return user_id
+
+
 async def on_home_stop(ack, body, client) -> None:
     await ack()
     user_id = str((body.get("user") or {}).get("id") or "")
@@ -206,7 +217,7 @@ async def on_home_stop(ack, body, client) -> None:
         return
     cancelled = registry.cancel_user(user_id)
     text = f"stopped {cancelled} turn{'s' if cancelled != 1 else ''}." if cancelled else "nothing was running."
-    await post_ephemeral(client, user_id, user_id, text)
+    await post_ephemeral(client, await _dm_channel(client, user_id), user_id, text)
     await publish_home(client, user_id)
 
 

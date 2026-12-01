@@ -134,6 +134,32 @@ def test_mcp_command_add_list_remove(tmp_path):
     asyncio.run(main())
 
 
+def test_mcp_token_is_rejected_in_a_channel(tmp_path):
+    async def main():
+        db = _db(tmp_path)
+        settings = MagicMock()
+        settings.owner_user_id = "U_OWNER"
+        old = (runtime.db, runtime.settings)
+        runtime.db, runtime.settings = db, settings
+        try:
+            client = AsyncMock()
+            await mcp_feature.cmd_mcp(
+                AsyncMock(),
+                {
+                    "user_id": "U_OWNER",
+                    "channel_id": "C1",
+                    "text": "add demo https://example.com/mcp secret",
+                },
+                client,
+            )
+            assert db.mcp_server("demo") is None
+            assert "DM" in client.chat_postEphemeral.await_args.kwargs["text"]
+        finally:
+            runtime.db, runtime.settings = old
+
+    asyncio.run(main())
+
+
 def test_mcp_tools_and_approval(tmp_path):
     async def main():
         db = _db(tmp_path)

@@ -1550,6 +1550,14 @@ class Database:
             (channel_id, message_ts, proposal_id),
         )
 
+    def expire_anchor_proposals(self, now: str | None = None) -> int:
+        moment = now or iso()
+        return self._execute(
+            "UPDATE anchor_proposals SET status = 'expired', decided_at = ? "
+            "WHERE status = 'pending' AND expires_at IS NOT NULL AND expires_at < ?",
+            (moment, moment),
+        )
+
     def decide_anchor_proposal(
         self, proposal_id: int, status: str, decided_by: str = ""
     ) -> None:
@@ -1725,6 +1733,17 @@ class Database:
                 max(0.0, float(cost_usd or 0.0)),
                 iso(),
             ),
+        )
+
+    def delete_feedback(
+        self, *, message_ts: str, user_id: str, kind: str = "rating"
+    ) -> bool:
+        return (
+            self._execute(
+                "DELETE FROM feedback WHERE message_ts = ? AND user_id = ? AND kind = ?",
+                (message_ts, user_id, kind),
+            )
+            > 0
         )
 
     def feedback_answer(self, message_ts: str) -> dict[str, Any] | None:

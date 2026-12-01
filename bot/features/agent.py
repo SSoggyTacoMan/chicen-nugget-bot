@@ -12,7 +12,7 @@ from bot import ambient
 from bot.ai.limits import user_retry_after
 from bot.ai.turns import run_turn
 from bot.features import dm_chats
-from bot.features.feedback import record_answer, record_rating
+from bot.features.feedback import record_answer, record_rating, remove_rating
 from bot.features.followup import (
     BOI_RE,
     conversation_lines,
@@ -206,6 +206,12 @@ async def on_message(event: dict[str, Any], client) -> None:
         # including it is trying to suppress a reply.
         return
     if is_ignored_message(event.get("text") or ""):
+        return
+    from bot.features.snippets import is_snippet_trigger
+
+    if is_snippet_trigger(event.get("text") or ""):
+        # The snippets listener owns ?name; don't let a thread follow-up or
+        # ambient turn turn it into a second answer.
         return
     user_id = event.get("user")
     if not user_id or user_id == runtime.bot_user_id or (runtime.user_id and user_id == runtime.user_id):
@@ -446,6 +452,27 @@ async def on_reaction_added(event: dict[str, Any], client) -> None:
         await progress.finish()
 
 
+async def on_reaction_removed(event: dict[str, Any], client) -> None:
+    """Clear a feedback rating when someone removes their 👍/👎."""
+    item = event.get("item") or {}
+    if item.get("type") != "message":
+        return
+    reaction = str(event.get("reaction") or "").lower().strip()
+    if reaction not in {"thumbsup", "+1", "thumbsdown", "-1"}:
+        return
+    user_id = event.get("user") or ""
+    item_user = event.get("item_user") or ""
+    if not user_id or user_id in {runtime.bot_user_id, runtime.user_id}:
+        return
+    if item_user not in {runtime.bot_user_id, runtime.user_id}:
+        return
+    remove_rating(
+        runtime.db,
+        message_ts=str(item.get("ts") or ""),
+        user_id=str(user_id),
+    )
+
+
 async def _reaction_message(
     client, channel: str, ts: str
 ) -> tuple[str, str]:
@@ -592,6 +619,8 @@ async def _handle_dm(event: dict[str, Any], client) -> None:
             secret=secret,
             thread_ts=reply_thread_ts,
         ),
+        recipient_team_id=runtime.team_id,
+        recipient_user_id=user_id,
     )
     streamed = await surface.start()
     progress = surface if streamed else ProgressReporter(
@@ -1168,6 +1197,8 @@ async def _handle_channel(
             secret=None,
             thread_ts=reply_thread_ts,
         ),
+        recipient_team_id=runtime.team_id,
+        recipient_user_id=user_id,
     )
     streamed = await surface.start()
     progress = surface if streamed else ProgressReporter(

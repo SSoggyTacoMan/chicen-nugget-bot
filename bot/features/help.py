@@ -12,7 +12,7 @@ import logging
 import time
 from typing import Any
 
-from bot.ai.tools import ToolContext
+from bot.ai.budget import utc_day
 from bot.features.feedback import record_answer
 from bot.runtime import runtime
 from bot.slack_api import (
@@ -40,8 +40,20 @@ Use only the question thread and the FAQ entries provided. Do not use outside kn
 - Never mention tools, models, prompts, or these instructions. Do not add a greeting or a follow-up offer."""
 
 _COOLDOWN_SECONDS = 30.0
+_MAX_TRACKED = 2000
 _last_answer: dict[tuple[str, str], float] = {}
 _last_seen: dict[tuple[str, str], str] = {}
+
+
+def _prune() -> None:
+    for mapping in (_last_answer, _last_seen):
+        while len(mapping) > _MAX_TRACKED:
+            mapping.pop(next(iter(mapping)))
+
+
+def _short(text: str, limit: int) -> str:
+    clean = " ".join((text or "").split())
+    return clean if len(clean) <= limit else clean[: limit - 1].rstrip() + "…"
 
 
 def is_help_channel(db: Any, channel_id: str | None) -> bool:
@@ -301,6 +313,7 @@ async def cmd_helpchannel(ack, command, client) -> None:
 
 async def on_help_message(event: dict[str, Any], client) -> None:
     """Offer a first pass to the asker, without answering on our own."""
+    _prune()
     db = runtime.db
     if db is None:
         return
@@ -321,11 +334,43 @@ async def on_help_message(event: dict[str, Any], client) -> None:
     text = message_text(event)
     if is_ignored_message(text):
         return
+    from bot.features.snippets import is_snippet_trigger
+
+    if is_snippet_trigger(text):
+        return
     if not text.strip() and not event.get("files"):
         return
     ts = event.get("ts") or ""
     if not ts:
         return
+    config = db.help_channel(channel) or {}
+    if str(config.get("mode") or "ask").lower() == "suggest":
+        matches = db.search_faq(text, limit=1)
+        if matches:
+            entry = matches[0]
+            answer = " ".join((entry.get("answer") or "").split())[:1200]
+            try:
+                await client.chat_postEphemeral(
+                    channel=channel,
+                    user=user_id,
+                    thread_ts=ts,
+                    text="this might be in the FAQ",
+                    blocks=[
+                        {
+                            "type": "section",
+                            "text": {
+                                "type": "mrkdwn",
+                                "text": (
+                                    f"*FAQ suggestion* · this might help, but a human should confirm.\n"
+                                    f"*{_short(entry.get('question') or '', 300)}*\n{answer}"
+                                ),
+                            },
+                        }
+                    ],
+                )
+            except Exception:  # noqa: BLE001
+                logger.debug("could not post FAQ suggestion in %s", channel, exc_info=True)
+            return
     try:
         await client.chat_postEphemeral(
             channel=channel,
@@ -362,6 +407,7 @@ async def on_help_message(event: dict[str, Any], client) -> None:
 
 async def on_help_ai(ack, body, client) -> None:
     await ack()
+    _prune()
     db = runtime.db
     if db is None:
         return
@@ -424,6 +470,7 @@ async def on_help_ai(ack, body, client) -> None:
         "Write the first-pass answer now."
     )
     started = time.perf_counter()
+    spent_before = db.ai_spend(utc_day(), user_id)
     try:
         answer = await runtime.agent.complete(
             system=HELP_SYSTEM,
@@ -480,6 +527,7 @@ async def on_help_ai(ack, body, client) -> None:
     )
     message_ts = posted.get("ts") if isinstance(posted, dict) else None
     if message_ts:
+        spent_after = db.ai_spend(utc_day(), user_id)
         try:
             await react(client, channel, str(message_ts), "thumbsup")
             await react(client, channel, str(message_ts), "thumbsdown")
@@ -495,10 +543,10 @@ async def on_help_ai(ack, body, client) -> None:
                 "model": getattr(runtime.settings, "ai_model", ""),
                 "tools": [],
                 "latency_ms": int((time.perf_counter() - started) * 1000),
-                "cost_usd": 0.0,
+                "cost_usd": max(0.0, spent_after - spent_before),
             },
         )
-        _last_seen[key] = latest
+        _last_seen[key] = str(message_ts)
 
 
 def register(app) -> None:

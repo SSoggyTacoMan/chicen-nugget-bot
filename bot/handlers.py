@@ -27,6 +27,7 @@ def register(app) -> None:
     app.event("message")(agent.on_message)
     app.event("app_mention")(agent.on_app_mention)
     app.event("reaction_added")(agent.on_reaction_added)
+    app.event("reaction_removed")(agent.on_reaction_removed)
 
     welcomer.register(app)
     access.register(app)

@@ -49,6 +49,12 @@ async def _loop() -> None:
             raise
         except Exception:
             logger.exception("scheduler tick failed")
+        if runtime.db is not None:
+            try:
+                runtime.db.expire_pending_actions()
+                runtime.db.expire_anchor_proposals()
+            except Exception:
+                logger.exception("could not expire stale proposals")
         await asyncio.sleep(TICK_SECONDS)
 
 

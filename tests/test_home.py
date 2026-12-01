@@ -111,6 +111,7 @@ def test_home_stop_cancels_only_the_callers_turns():
         registry.register("dm:U2", theirs, user_id="U2", channel_id="D2", thread_ts=None)
         try:
             client = AsyncMock()
+            client.conversations_open.return_value = {"channel": {"id": "D1"}}
             await home.on_home_stop(
                 AsyncMock(), {"user": {"id": "U1"}}, client
             )

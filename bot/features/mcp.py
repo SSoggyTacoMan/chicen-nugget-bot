@@ -97,6 +97,14 @@ async def cmd_mcp(ack, command, client) -> None:
         if not name:
             await post_ephemeral(client, channel_id, user_id, "use a short lowercase name.")
             return
+        if len(parts) > 2 and not channel_id.startswith("D"):
+            await post_ephemeral(
+                client,
+                channel_id,
+                user_id,
+                "run that in a DM so the token does not land in a channel.",
+            )
+            return
         try:
             url = mcp.validate_url(parts[1])
             await mcp.check_host(url)
@@ -155,6 +163,14 @@ async def cmd_mcp(ack, command, client) -> None:
         return
 
     if action == "token":
+        if not channel_id.startswith("D"):
+            await post_ephemeral(
+                client,
+                channel_id,
+                user_id,
+                "run that in a DM so the token does not land in a channel.",
+            )
+            return
         if len(parts) < 2:
             await post_ephemeral(
                 client, channel_id, user_id, "use `/nugget mcp token <name> <token>` in a DM."
