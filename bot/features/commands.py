@@ -53,6 +53,7 @@ HELP = """*{bot}: everything lives under `/nugget`*
 • `/nugget snippet [list|add|remove]` - staff: canned replies, triggered with `?name`
 • `/nugget anchor [status|propose|approve|deny|on|off|repost|remove]` - admin: pinned channel guide with approvals
 • `/nugget home` - refresh the App Home tab
+• `/nugget mcp [list|add|refresh|tools|remove]` - owner: connect MCP servers
 • `/nugget id` - show channel/user ids
 • `/nugget whois @someone`
 

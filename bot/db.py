@@ -216,6 +216,18 @@ CREATE TABLE IF NOT EXISTS faq_entries (
     updated_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS mcp_servers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    url TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    tools_json TEXT NOT NULL DEFAULT '[]',
+    last_error TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS anchors (
     channel_id TEXT PRIMARY KEY,
     text TEXT NOT NULL DEFAULT '',
@@ -1378,6 +1390,53 @@ class Database:
                 scored.append((score, row))
         scored.sort(key=lambda item: item[0], reverse=True)
         return [row for _score, row in scored[: max(1, limit)]]
+
+    # ------------------------------------------------------------ mcp servers
+    def add_mcp_server(self, name: str, url: str, created_by: str = "") -> int:
+        return self._write(
+            "INSERT INTO mcp_servers (name, url, enabled, created_by, created_at, updated_at) "
+            "VALUES (?, ?, 1, ?, ?, ?)",
+            (name, url, created_by or "", iso(), iso()),
+        )
+
+    def mcp_server(self, name: str) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM mcp_servers WHERE name = ?", (name,))
+
+    def mcp_server_by_id(self, server_id: int) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM mcp_servers WHERE id = ?", (server_id,))
+
+    def mcp_servers(self) -> list[dict[str, Any]]:
+        return self._all("SELECT * FROM mcp_servers ORDER BY name")
+
+    def enabled_mcp_servers(self) -> list[dict[str, Any]]:
+        return self._all(
+            "SELECT * FROM mcp_servers WHERE enabled = 1 ORDER BY name"
+        )
+
+    def set_mcp_enabled(self, name: str, enabled: bool) -> bool:
+        return (
+            self._execute(
+                "UPDATE mcp_servers SET enabled = ?, updated_at = ? WHERE name = ?",
+                (1 if enabled else 0, iso(), name),
+            )
+            > 0
+        )
+
+    def set_mcp_tools(self, server_id: int, tools: list[dict[str, Any]]) -> None:
+        self._write(
+            "UPDATE mcp_servers SET tools_json = ?, last_error = '', updated_at = ? "
+            "WHERE id = ?",
+            (json.dumps(tools, ensure_ascii=False), iso(), server_id),
+        )
+
+    def set_mcp_error(self, server_id: int, error: str) -> None:
+        self._write(
+            "UPDATE mcp_servers SET last_error = ?, updated_at = ? WHERE id = ?",
+            (error[:1000], iso(), server_id),
+        )
+
+    def delete_mcp_server(self, name: str) -> bool:
+        return self._execute("DELETE FROM mcp_servers WHERE name = ?", (name,)) > 0
 
     # ---------------------------------------------------------------- anchors
     def anchor(self, channel_id: str) -> dict[str, Any] | None:

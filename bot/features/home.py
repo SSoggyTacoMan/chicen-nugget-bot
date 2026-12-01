@@ -91,9 +91,10 @@ def _feature_lines(db: Any) -> str:
     anchor_count = len(db.anchors())
     snippet_count = len(db.list_snippets())
     faq_count = len(db.list_faq(500))
+    mcp_count = len(db.mcp_servers())
     return (
         f"• {help_count} help channels · {faq_count} FAQ entries\n"
-        f"• {anchor_count} anchors · {snippet_count} snippets"
+        f"• {anchor_count} anchors · {snippet_count} snippets · {mcp_count} MCP servers"
     )
 
 

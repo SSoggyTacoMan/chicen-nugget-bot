@@ -28,9 +28,33 @@ _SECRET_MARKERS = ("token", "secret", "password", "cookie", "api_key")
 _ACTIONS = {"nugget_approve": True, "nugget_deny": False}
 
 
-def approval_reason(name: str, args: dict[str, Any]) -> str | None:
+def _mcp_reason(args: dict[str, Any], ctx: Any) -> str:
+    if ctx is None or getattr(ctx, "db", None) is None:
+        return "call an MCP tool"
+    server = ctx.db.mcp_server(str(args.get("server") or "").strip().lower())
+    if server is None:
+        return "call an MCP tool"
+    try:
+        tools = json.loads(server.get("tools_json") or "[]")
+    except (TypeError, ValueError):
+        tools = []
+    wanted = str(args.get("tool") or "").strip()
+    for tool in tools:
+        if isinstance(tool, dict) and tool.get("name") == wanted:
+            if (tool.get("annotations") or {}).get("readOnlyHint") is True:
+                return ""
+            return "call a mutating MCP tool"
+    return "call an MCP tool"
+
+
+def approval_reason(
+    name: str, args: dict[str, Any], ctx: Any = None
+) -> str | None:
     """Why this call needs a human, or None when it can run directly."""
     action = str(args.get("action") or "").strip().lower()
+    if name == "mcp_call":
+        reason = _mcp_reason(args, ctx)
+        return reason or None
     if name == "github_write":
         return action or "github write"
     if name == "api_request":
@@ -83,6 +107,8 @@ def _summary(name: str, args: dict[str, Any]) -> str:
         return f"delete memory ({args.get('scope') or 'this chat'})"
     if name == "canvas_edit":
         return f"edit canvas {args.get('canvas_id') or ''}".strip()
+    if name == "mcp_call":
+        return f"call {args.get('server') or 'mcp'}.{args.get('tool') or 'tool'}"
     if name == "sandbox":
         return f"delete sandbox {args.get('name') or ''}".strip()
     if name == "bot_config":
@@ -174,7 +200,7 @@ async def maybe_require_approval(
     name: str, args: dict[str, Any], ctx: Any
 ) -> str | None:
     """Create a card and return the model-facing pending result, or None."""
-    reason = approval_reason(name, args)
+    reason = approval_reason(name, args, ctx)
     if reason is None:
         return None
     if getattr(ctx, "approval_token", ""):

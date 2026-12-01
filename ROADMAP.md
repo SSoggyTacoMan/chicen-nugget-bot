@@ -45,7 +45,7 @@ this MIT repo.
 | 8 | on-demand skills | done |
 | 9 | channel anchors with approvals | done |
 | 10 | App Home | done |
-| 11 | MCP servers | planned |
+| 11 | MCP servers | done |
 | 12 | opt-in native streaming | planned |
 | 13 | documentation and release pass | planned |
 

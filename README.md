@@ -35,6 +35,7 @@ if something feels off, `/nugget doctor` is the first stop. it checks scopes, to
 - on-demand playbooks: long procedures (GitHub, sandboxes, deploy, media) live in `prompts/skills/` and are loaded with `skill_search`/`skill_read` instead of sitting in every prompt
 - channel anchors: a pinned guide that is reposted when a busy channel buries it, with text changes gated behind two admin approvals
 - App Home: a live status tab with models, spend, workspace counts, quality, your tasks/reminders, help channels, anchors, snippets and a stop button
+- MCP servers: the owner can connect HTTPS MCP endpoints, cache their tool list, and let the model call read-only tools directly while mutating tools go through the approval card
 - posting in the owner's name, either as a customized bot message or from their real account
 - jev, a small classifier that decides whether an unaddressed message deserves a reply
 - images, charts, powerpoint decks, recaps and polls
@@ -424,7 +425,7 @@ the split lives in `Toolbox.DEFERRED_TOOLS` (`bot/ai/tools.py`). new tools are a
 | canvas | `canvas_read`, `canvas_list`, `canvas_create`, `canvas_edit`, `canvas_sections` |
 | replies | `list_snippets`, `get_snippet`, `faq_lookup` |
 | playbooks | `skill_search`, `skill_read` |
-| meta | `find_tools` (loads any deferred tool for this turn), `delegate` (read-only helper), `submit_feedback`, `faq_lookup` |
+| meta | `find_tools` (loads any deferred tool for this turn), `delegate` (read-only helper), `submit_feedback`, `faq_lookup`, `mcp_list`, `mcp_call` |
 
 owner and admin checks happen in code against the real slack sender. the prompt can't grant permissions on its own. tools whose integration isn't connected are omitted from the model's tool list entirely.
 
@@ -544,6 +545,12 @@ nothing is cancelled on restart because there is nothing left to cancel; a stopp
 a tool call that changes something outside the sandbox does not run on the model's word. `bot/features/approvals.py` posts one card with the tool, the action, the redacted arguments, who asked and an expiry (five minutes by default, `config:approval_timeout_minutes`). Approve runs it exactly once with the original arguments; Deny, expiry or a restart leaves it unrun. only the requester or the owner can click.
 
 the gated set is GitHub writes, non-GET/HEAD/OPTIONS `api_request`, `forget`, sandbox deletion, `bot_config` sets/resets, image-access changes and channel leave/create. reads, searches and normal chat tools never ask. the model gets a `pending_approval` tool result and is told to say the card is waiting, not that the action happened. approval rows live in SQLite, so a restart cannot turn a pending action into a surprise.
+
+## MCP servers
+
+MCP is owner-only and opt-in. `/nugget mcp add demo https://example.com/mcp [token]` validates an HTTPS endpoint and blocks private/reserved hosts, stores the bearer token in the encrypted kv store (`config:mcp_token:<id>`), and calls `initialize` + `tools/list` to cache the tool list. `/nugget mcp list` shows status and the last error; `/nugget mcp tools demo` shows the cached tools; `refresh`, `enable`, `disable`, `token`, and `remove` round it out.
+
+the model sees `mcp_list` and `mcp_call` (deferred, so `find_tools("mcp")` loads them). `mcp_list` returns server, tool, description and a read-only flag. `mcp_call` executes a read-only tool directly; a tool without `readOnlyHint: true` goes through the same Approve/Deny card as other destructive actions. every request has a 25s timeout, a 1MB body cap and the same SSRF filter as the browser and API tools. tokens never appear in the server row, logs or command output.
 
 ## App Home
 
@@ -670,6 +677,7 @@ everything lives under `/nugget`. `/nugget help` is the full list.
 | `/nugget snippet [list|add|remove]` | canned replies, triggered with `?name` | staff |
 | `/nugget anchor [status|propose|approve|deny|on|off|repost|remove]` | pinned channel guide with approvals | admin |
 | `/nugget home` | refresh the App Home tab | anyone |
+| `/nugget mcp [list|add|refresh|tools|remove]` | connect MCP servers | owner |
 | `/nugget id` | ids and flags for this channel | anyone |
 | `/nugget access` | open the tier-2 request modal | anyone |
 | `/nugget reminder <when> <text>` | create a reminder | anyone |
@@ -845,6 +853,7 @@ bot/
     agent.py               prompt, history, tool loop, model routing
     turns.py               active-turn registry and cancellation
     subagent.py            read-only research and code-exploration loops
+    mcp.py                 Streamable HTTP MCP client
     memory.py              embeddings and semantic memory
     tools.py               tool registry and implementations
     sandbox.py             workspaces and background jobs
@@ -861,6 +870,7 @@ bot/
     snippets.py            `?name` canned replies
     anchors.py             pinned channel guides with approvals
     home.py                App Home status builder and buttons
+    mcp.py                 /nugget mcp commands
     skills.py              on-demand playbooks from prompts/skills
     scheduler.py           reminders, digest, recaps
     watchers.py            github ci watcher

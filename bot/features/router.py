@@ -58,6 +58,7 @@ from bot.features.doctor import cmd_doctor
 from bot.features.feedback import cmd_quality
 from bot.features.help import cmd_faq, cmd_helpchannel
 from bot.features.home import cmd_home
+from bot.features.mcp import cmd_mcp
 from bot.features.snippets import cmd_snippet
 from bot.features.huddles import cmd_huddle
 from bot.features.nuggets import cmd_nugget
@@ -146,6 +147,7 @@ SUBCOMMANDS: dict[str, Handler] = {
     "faq": cmd_faq,
     "anchor": cmd_anchor,
     "home": cmd_home,
+    "mcp": cmd_mcp,
     "app": cmd_home,
     "anchors": cmd_anchor,
     "snippet": cmd_snippet,

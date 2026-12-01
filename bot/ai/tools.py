@@ -501,6 +501,8 @@ _TOOL_ALIASES: dict[str, tuple[str, ...]] = {
     "setup": ("integration_setup",),
     "connect": ("integration_setup",),
     "api": ("api_request",),
+    "mcp": ("mcp_list", "mcp_call"),
+    "model context protocol": ("mcp_list", "mcp_call"),
     "faq": ("faq_lookup",),
     "snippet": ("get_snippet", "list_snippets"),
     "macro": ("get_snippet", "list_snippets"),
@@ -703,6 +705,8 @@ class Toolbox:
             "faq_lookup",
             "list_snippets",
             "get_snippet",
+            "mcp_list",
+            "mcp_call",
         }
     )
 
@@ -890,6 +894,28 @@ class Toolbox:
             }
 
         tools = [
+            tool(
+                "mcp_list",
+                "List the owner's connected MCP servers and their tools. Use before mcp_call to find the exact server and tool name.",
+                {
+                    "server": {"type": "string", "description": "Optional MCP server name."},
+                },
+                [],
+            ),
+            tool(
+                "mcp_call",
+                "Call a tool on a connected MCP server. Read-only tools run directly; mutating tools ask for approval. "
+                "Use mcp_list first to get the exact names.",
+                {
+                    "server": {"type": "string", "description": "MCP server name."},
+                    "tool": {"type": "string", "description": "Tool name from mcp_list."},
+                    "arguments": {
+                        "type": "object",
+                        "description": "Tool arguments, matching the MCP tool's input schema.",
+                    },
+                },
+                ["server", "tool"],
+            ),
             tool(
                 "skill_search",
                 "Search the workspace playbooks for a procedure that matches the task (github, sandbox, deploy, media). "
@@ -2286,6 +2312,92 @@ class Toolbox:
         if not token:
             token = str(getattr(ctx.bot_client, "token", "") or "")
         return token
+
+    async def _tool_mcp_list(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_owner_only(ctx):
+            return _error("only the owner can use MCP servers")
+        wanted = str(args.get("server") or "").strip().lower()
+        rows = ctx.db.mcp_servers()
+        if wanted:
+            rows = [row for row in rows if row["name"] == wanted]
+        payload = []
+        for row in rows:
+            try:
+                tools = json.loads(row.get("tools_json") or "[]")
+            except (TypeError, ValueError):
+                tools = []
+            payload.append(
+                {
+                    "name": row["name"],
+                    "url": row["url"],
+                    "enabled": bool(row.get("enabled")),
+                    "last_error": row.get("last_error") or "",
+                    "tools": [
+                        {
+                            "name": tool.get("name"),
+                            "description": str(tool.get("description") or "")[:300],
+                            "read_only": bool(
+                                (tool.get("annotations") or {}).get("readOnlyHint")
+                            ),
+                        }
+                        for tool in tools
+                        if isinstance(tool, dict)
+                    ],
+                }
+            )
+        return _json(payload)
+
+    async def _tool_mcp_call(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_owner_only(ctx):
+            return _error("only the owner can use MCP servers")
+        from bot.ai import mcp
+        from bot.features.mcp import refresh_server, server_token
+
+        name = str(args.get("server") or "").strip().lower()
+        tool_name = str(args.get("tool") or "").strip()
+        if not name or not tool_name:
+            return _error("server and tool are required")
+        server = ctx.db.mcp_server(name)
+        if server is None:
+            return _error(f"no MCP server named {name!r}")
+        if not server.get("enabled"):
+            return _error(f"MCP server {name!r} is disabled")
+        try:
+            tool_list = json.loads(server.get("tools_json") or "[]")
+        except (TypeError, ValueError):
+            tool_list = []
+        known = [
+            tool for tool in tool_list if isinstance(tool, dict) and tool.get("name") == tool_name
+        ]
+        if not known:
+            ok, message = await refresh_server(ctx.db, server)
+            if not ok:
+                return _error(f"could not load tools from {name!r}: {message}")
+            server = ctx.db.mcp_server(name) or server
+            try:
+                tool_list = json.loads(server.get("tools_json") or "[]")
+            except (TypeError, ValueError):
+                tool_list = []
+            known = [
+                tool for tool in tool_list
+                if isinstance(tool, dict) and tool.get("name") == tool_name
+            ]
+            if not known:
+                return _error(f"{name!r} has no tool named {tool_name!r}")
+        arguments = args.get("arguments")
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments)
+            except ValueError:
+                arguments = {}
+        if not isinstance(arguments, dict):
+            arguments = {}
+        try:
+            return await mcp.call_tool(
+                str(server["url"]), server_token(ctx.db, server), tool_name, arguments
+            )
+        except mcp.MCPError as exc:
+            return _error(str(exc))
 
     async def _tool_skill_search(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_owner(ctx):
