@@ -50,6 +50,7 @@ HELP = """*{bot}: everything lives under `/nugget`*
 • `/nugget quality [7d]` - admin: answer ratings, latency, spend and top tools
 • `/nugget faq [list|add|remove|import]` - admin: the FAQ used for help-channel first passes
 • `/nugget helpchannel [list|add|remove]` - admin: enable the AI first pass in a help channel
+• `/nugget snippet [list|add|remove]` - staff: canned replies, triggered with `?name`
 • `/nugget id` - show channel/user ids
 • `/nugget whois @someone`
 

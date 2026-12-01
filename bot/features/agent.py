@@ -982,6 +982,11 @@ async def _maybe_ambient(event: dict[str, Any], client) -> None:
         # The help flow owns top-level questions; it offers a first pass only
         # when the asker asks for one. Ambient replies would double up.
         return
+    from bot.features.snippets import is_snippet_trigger
+
+    if is_snippet_trigger(text):
+        # `?name` is a canned reply, not an invitation for the model to chime in.
+        return
     if runtime.db is not None and runtime.db.is_opted_out(user_id):
         return
     if runtime.agent is None or runtime.gate is None or not settings.ai_enabled:

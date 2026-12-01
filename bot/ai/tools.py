@@ -502,6 +502,9 @@ _TOOL_ALIASES: dict[str, tuple[str, ...]] = {
     "connect": ("integration_setup",),
     "api": ("api_request",),
     "faq": ("faq_lookup",),
+    "snippet": ("get_snippet", "list_snippets"),
+    "macro": ("get_snippet", "list_snippets"),
+    "canned": ("get_snippet", "list_snippets"),
 }
 
 _TOOL_STOP_WORDS = {
@@ -695,6 +698,8 @@ class Toolbox:
             "urban_dict",
             "manage_tasks",
             "faq_lookup",
+            "list_snippets",
+            "get_snippet",
         }
     )
 
@@ -752,6 +757,8 @@ class Toolbox:
             "browser",
             "daily_briefing",
             "integration_setup",
+            "list_snippets",
+            "get_snippet",
         }
     )
 
@@ -880,6 +887,22 @@ class Toolbox:
             }
 
         tools = [
+            tool(
+                "list_snippets",
+                "List the workspace's canned replies (`?name`). Use when someone asks what shortcuts or macros exist.",
+                {
+                    "query": {"type": "string", "description": "Optional filter on name or body."},
+                },
+                [],
+            ),
+            tool(
+                "get_snippet",
+                "Read a canned reply by name and count it as used. Use it when a `?name` or a standard reply fits the question.",
+                {
+                    "name": {"type": "string", "description": "Snippet name without the question mark."},
+                },
+                ["name"],
+            ),
             tool(
                 "faq_lookup",
                 "Search the workspace FAQ for question/answer entries relevant to a query. Use it before saying a policy or process is unknown.",
@@ -2242,6 +2265,37 @@ class Toolbox:
         if not token:
             token = str(getattr(ctx.bot_client, "token", "") or "")
         return token
+
+    async def _tool_list_snippets(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        query = str(args.get("query") or "").strip()
+        rows = (
+            ctx.db.search_snippets(query, limit=50)
+            if query
+            else ctx.db.list_snippets(50)
+        )
+        return _json(
+            [
+                {
+                    "name": row["name"],
+                    "uses": row["uses"],
+                    "preview": row["body"][:200],
+                }
+                for row in rows
+            ]
+        )
+
+    async def _tool_get_snippet(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        name = re.sub(r"[^a-z0-9_-]+", "", str(args.get("name") or "").lower().lstrip("?"))
+        if not name:
+            return _error("name is required")
+        row = ctx.db.use_snippet(name)
+        if row is None:
+            return _error(f"no snippet named ?{name}")
+        body = str(row["body"])
+        body = body.replace("{user}", f"<@{ctx.user_id}>").replace(
+            "{channel}", f"<#{ctx.channel_id or ''}>"
+        )
+        return body[:MAX_TOOL_RESULT]
 
     async def _tool_faq_lookup(self, args: dict[str, Any], ctx: ToolContext) -> str:
         query = str(args.get("query") or "").strip()

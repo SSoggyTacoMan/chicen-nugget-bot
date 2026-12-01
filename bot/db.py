@@ -216,6 +216,15 @@ CREATE TABLE IF NOT EXISTS faq_entries (
     updated_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS snippets (
+    name TEXT PRIMARY KEY,
+    body TEXT NOT NULL,
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT,
+    uses INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS help_channels (
     channel_id TEXT PRIMARY KEY,
     mode TEXT NOT NULL DEFAULT 'ask',
@@ -1336,6 +1345,38 @@ class Database:
                 scored.append((score, row))
         scored.sort(key=lambda item: item[0], reverse=True)
         return [row for _score, row in scored[: max(1, limit)]]
+
+    # --------------------------------------------------------------- snippets
+    def add_snippet(self, name: str, body: str, created_by: str = "") -> None:
+        self._write(
+            "INSERT INTO snippets (name, body, created_by, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?) ON CONFLICT(name) DO UPDATE SET "
+            "body = excluded.body, updated_at = excluded.updated_at",
+            (name, body, created_by or "", iso(), iso()),
+        )
+
+    def snippet(self, name: str) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM snippets WHERE name = ?", (name,))
+
+    def list_snippets(self, limit: int = 200) -> list[dict[str, Any]]:
+        return self._all(
+            "SELECT * FROM snippets ORDER BY name LIMIT ?", (max(1, limit),)
+        )
+
+    def delete_snippet(self, name: str) -> bool:
+        return self._execute("DELETE FROM snippets WHERE name = ?", (name,)) > 0
+
+    def use_snippet(self, name: str) -> dict[str, Any] | None:
+        self._write("UPDATE snippets SET uses = uses + 1 WHERE name = ?", (name,))
+        return self.snippet(name)
+
+    def search_snippets(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
+        like = f"%{_like_escape(query)}%"
+        return self._all(
+            "SELECT * FROM snippets WHERE name LIKE ? ESCAPE '\\' "
+            "OR body LIKE ? ESCAPE '\\' ORDER BY uses DESC, name LIMIT ?",
+            (like, like, max(1, limit)),
+        )
 
     # --------------------------------------------------------- help channels
     def add_help_channel(

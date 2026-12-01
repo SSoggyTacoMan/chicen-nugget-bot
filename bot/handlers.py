@@ -13,6 +13,7 @@ from bot.features import (
     router,
     setup,
     shortcuts,
+    snippets,
     threads,
     welcomer,
 )
@@ -29,6 +30,7 @@ def register(app) -> None:
     access.register(app)
     approvals.register(app)
     help_feature.register(app)
+    snippets.register(app)
     polls.register(app)
     threads.register(app)
     recaps.register(app)

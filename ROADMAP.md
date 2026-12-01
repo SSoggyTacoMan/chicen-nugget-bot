@@ -41,7 +41,7 @@ this MIT repo.
 | 4 | delegated research and code exploration | done |
 | 5 | approval cards for destructive tools | done |
 | 6 | canvas tools, FAQ and help-channel first pass | done |
-| 7 | snippets (`?name`) | planned |
+| 7 | snippets (`?name`) | done |
 | 8 | on-demand skills | planned |
 | 9 | channel anchors with approvals | planned |
 | 10 | App Home | planned |
