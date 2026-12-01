@@ -33,6 +33,8 @@ def format_stats(stats: dict[str, int]) -> str:
     if "tasks" in stats:
         lines.append(f"• pending tasks: *{stats['tasks']}*")
     lines.append(f"• ai memory: *{stats['messages']}* turns · *{stats['notes']}* notes")
+    if "feedback" in stats:
+        lines.append(f"• answer feedback: *{stats['feedback']}* rows")
     return "\n".join(lines)
 
 

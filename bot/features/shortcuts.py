@@ -9,6 +9,7 @@ from typing import Any
 from bot.ai.limits import user_retry_after
 from bot.ai.turns import run_turn
 from bot.features import dm_chats
+from bot.features.feedback import record_answer
 from bot.features.progress import ProgressReporter, progress_enabled
 from bot.runtime import runtime
 from bot.slack_api import message_text, post
@@ -82,6 +83,7 @@ async def _run_shortcut(
         secret is not None
         and getattr(runtime.settings, "secret_chat_discreet", True)
     )
+    turn_meta: dict[str, Any] = {}
     progress = ProgressReporter(
         client,
         channel,
@@ -108,6 +110,7 @@ async def _run_shortcut(
                         safety_review=not is_dm,
                         message_ts=ts,
                         progress=progress,
+                        meta=turn_meta,
                     ),
                     user_id=user_id,
                     channel_id=channel,
@@ -134,16 +137,27 @@ async def _run_shortcut(
             max_fragments=max_fragments,
             limit=2900 if discreet else MAX_SLACK_TEXT,
         )
+        sent_ts = None
         for index, chunk in enumerate(chunks):
-            await post(
+            response = await post(
                 client,
                 channel,
                 chunk,
                 thread_ts=root_ts,
                 notification_text=preview,
             )
+            if sent_ts is None and isinstance(response, dict):
+                sent_ts = response.get("ts")
             if index + 1 < len(chunks) and delay > 0:
                 await asyncio.sleep(delay)
+        if sent_ts and secret is None:
+            record_answer(
+                runtime.db,
+                message_ts=str(sent_ts),
+                channel_id=channel,
+                thread_ts=root_ts,
+                meta=turn_meta,
+            )
         if not is_dm and runtime.db:
             runtime.db.mark_thread(channel, root_ts, owner="bot")
     except Exception:

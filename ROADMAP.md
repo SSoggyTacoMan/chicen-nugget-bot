@@ -37,7 +37,7 @@ this MIT repo.
 |---|---|---|
 | 1 | turn control and progress | done |
 | 2 | lazy tools (`find_tools`) | done |
-| 3 | feedback and `/nugget quality` | planned |
+| 3 | feedback and `/nugget quality` | done |
 | 4 | delegated research and code exploration | planned |
 | 5 | approval cards for destructive tools | planned |
 | 6 | canvas tools, FAQ and help-channel first pass | planned |

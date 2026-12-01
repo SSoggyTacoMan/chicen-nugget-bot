@@ -12,6 +12,7 @@ from bot import ambient
 from bot.ai.limits import user_retry_after
 from bot.ai.turns import run_turn
 from bot.features import dm_chats
+from bot.features.feedback import record_answer, record_rating
 from bot.features.followup import (
     BOI_RE,
     conversation_lines,
@@ -285,7 +286,7 @@ async def on_reaction_added(event: dict[str, Any], client) -> None:
     if item.get("type") != "message":
         return
     reaction = str(event.get("reaction") or "").lower().strip()
-    if reaction not in {"mag", "thread", "pushpin"}:
+    if reaction not in {"mag", "thread", "pushpin", "thumbsup", "+1", "thumbsdown", "-1"}:
         return
     channel = item.get("channel") or ""
     ts = item.get("ts") or ""
@@ -294,6 +295,21 @@ async def on_reaction_added(event: dict[str, Any], client) -> None:
     if not channel or not ts or not user_id:
         return
     if user_id in {runtime.bot_user_id, runtime.user_id}:
+        return
+    if reaction in {"thumbsup", "+1", "thumbsdown", "-1"}:
+        # Ratings are only meaningful on an answer produced by either identity.
+        if item_user not in {runtime.bot_user_id, runtime.user_id}:
+            return
+        rating = 1 if reaction in {"thumbsup", "+1"} else -1
+        record_rating(
+            runtime.db,
+            message_ts=ts,
+            channel_id=channel,
+            thread_ts=None,
+            user_id=user_id,
+            rating=rating,
+        )
+        logger.info("feedback %s on %s/%s from %s", rating, channel, ts, user_id)
         return
     if runtime.db is not None and runtime.db.is_opted_out(user_id):
         return
@@ -360,6 +376,7 @@ async def on_reaction_added(event: dict[str, Any], client) -> None:
         secret is not None
         and getattr(runtime.settings, "secret_chat_discreet", True)
     )
+    turn_meta: dict[str, Any] = {}
     progress = ProgressReporter(
         client,
         channel,
@@ -386,6 +403,7 @@ async def on_reaction_added(event: dict[str, Any], client) -> None:
                         safety_review=not is_dm,
                         message_ts=ts,
                         progress=progress,
+                        meta=turn_meta,
                     ),
                     user_id=user_id,
                     channel_id=channel,
@@ -411,6 +429,14 @@ async def on_reaction_added(event: dict[str, Any], client) -> None:
         if secret is not None:
             for posted_ts in sent:
                 secret.note_bot_message(posted_ts)
+        elif sent:
+            record_answer(
+                runtime.db,
+                message_ts=sent[0],
+                channel_id=channel,
+                thread_ts=root_ts,
+                meta=turn_meta,
+            )
         if not is_dm and runtime.db:
             runtime.db.mark_thread(channel, root_ts, owner="bot")
     except Exception:
@@ -552,6 +578,7 @@ async def _handle_dm(event: dict[str, Any], client) -> None:
         await post_ephemeral(client, event["channel"], user_id, nudge)
     if message_ts:
         await react(client, event["channel"], message_ts, "eyes")
+    turn_meta: dict[str, Any] = {}
     progress = ProgressReporter(
         client,
         event["channel"],
@@ -577,6 +604,7 @@ async def _handle_dm(event: dict[str, Any], client) -> None:
                             secret=secret,
                             message_ts=message_ts,
                             progress=progress,
+                            meta=turn_meta,
                         ),
                         user_id=user_id,
                         channel_id=event.get("channel") or "",
@@ -612,6 +640,14 @@ async def _handle_dm(event: dict[str, Any], client) -> None:
         if secret is not None:
             for ts in sent:
                 secret.note_bot_message(ts)
+        elif sent:
+            record_answer(
+                runtime.db,
+                message_ts=sent[0],
+                channel_id=event["channel"] or "",
+                thread_ts=reply_thread_ts,
+                meta=turn_meta,
+            )
     finally:
         if message_ts:
             await unreact(client, event["channel"], message_ts, "eyes")
@@ -1077,6 +1113,7 @@ async def _handle_channel(
 
     if message_ts and trigger in {"mention", "mpim_mention", "named", "thread_followup"}:
         await react(client, channel, message_ts, "eyes")
+    turn_meta: dict[str, Any] = {}
     progress = ProgressReporter(
         client,
         channel,
@@ -1106,6 +1143,7 @@ async def _handle_channel(
                         safety_review=True,
                         message_ts=message_ts,
                         progress=progress,
+                        meta=turn_meta,
                     ),
                     user_id=user_id,
                     channel_id=channel,
@@ -1120,7 +1158,15 @@ async def _handle_channel(
             return False
         if not answer or answer.strip() in {"[NO_REPLY]", "NO_REPLY"}:
             return False
-        await _post_chunks(client, channel, answer, thread_ts=reply_thread_ts)
+        sent = await _post_chunks(client, channel, answer, thread_ts=reply_thread_ts)
+        if sent:
+            record_answer(
+                runtime.db,
+                message_ts=sent[0],
+                channel_id=channel,
+                thread_ts=reply_thread_ts,
+                meta=turn_meta,
+            )
         runtime.db.mark_thread(channel, root_ts, owner="bot")
         posted = True
     except Exception:

@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +15,7 @@ from slack_sdk.web.async_client import AsyncWebClient
 from bot import integrations
 from bot.ai import images as image_settings
 from bot.ai import tts
-from bot.ai.budget import Budget, BudgetExceeded, estimate_tokens
+from bot.ai.budget import Budget, BudgetExceeded, estimate_tokens, utc_day
 from bot.ai.gate import Gate
 from bot.ai.llm import (
     PROVIDER_OPENAI,
@@ -374,10 +375,16 @@ class Agent:
         secret: Any | None = None,
         message_ts: str | None = None,
         progress: Any | None = None,
+        meta: dict[str, Any] | None = None,
     ) -> str:
         """Run one agent turn (with tools) and persist both sides of it."""
         if not self.settings.ai_enabled:
             return "my ai brain isn't configured yet. add AI_API_KEY and restart me."
+        started_at = time.perf_counter()
+        spent_before = (
+            self.db.ai_spend(utc_day(), user_id) if self.db is not None else 0.0
+        )
+        used_tools: list[str] = []
         trigger_text = text
         if context.strip():
             text = (
@@ -650,6 +657,7 @@ class Agent:
                 }
                 messages.append(payload)
                 for call in tool_calls:
+                    used_tools.append(call.function.name)
                     await self._progress_step(progress, call.function.name)
                     try:
                         args = json.loads(call.function.arguments or "{}")
@@ -691,6 +699,23 @@ class Agent:
             logger.exception("agent completion failed")
             answer = self._friendly_error(
                 exc, model=self._models_for(is_user_identity, code=code_mode)[0]
+            )
+
+        if meta is not None:
+            spent_after = (
+                self.db.ai_spend(utc_day(), user_id) if self.db is not None else 0.0
+            )
+            meta.update(
+                {
+                    "model": self._models_for(is_user_identity, code=code_mode)[0],
+                    "tools": used_tools,
+                    "rounds": rounds,
+                    "latency_ms": int((time.perf_counter() - started_at) * 1000),
+                    "cost_usd": max(0.0, spent_after - spent_before),
+                    "fallback": used_fallback,
+                    "identity": "boi" if is_user_identity else "bot",
+                    "author_id": active_identity_id,
+                }
             )
 
         answer = format_mrkdwn(answer)

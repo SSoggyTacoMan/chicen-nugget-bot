@@ -26,6 +26,7 @@ if something feels off, `/nugget doctor` is the first stop. it checks scopes, to
 - optional api tokens for vercel, cloudflare, notion, linear, sentry, resend, openai and anthropic
 - separate bot, boi and code models, with fallbacks and runtime switching
 - lazy tool loading: only everyday tools are sent on every round; `find_tools` loads the domain-specific ones (sandbox, browser, GitHub writes, Google, media, MCP) when a task needs them
+- answer feedback: 👍/👎 reactions on a bot reply are stored with the model, tools, latency and cost that produced it, and `/nugget quality` reports the last 7 days
 - posting in the owner's name, either as a customized bot message or from their real account
 - jev, a small classifier that decides whether an unaddressed message deserves a reply
 - images, charts, powerpoint decks, recaps and polls
@@ -410,7 +411,7 @@ the split lives in `Toolbox.DEFERRED_TOOLS` (`bot/ai/tools.py`). new tools are a
 | memory | `remember`, `recall`, `forget`, `search_memory`, `manage_tasks`, `remind`, `timer`, `alarm`, `list_reminders`, `cancel_reminder` |
 | media | `generate_image`, `speak`, `make_chart`, `make_deck`, `export_emoji` |
 | misc | `get_weather`, `public_holidays`, `roll_dice`, `dog_fact`, `taco_recipe`, `urban_dict` (dm only), `nugget_fact` |
-| meta | `find_tools` (loads any deferred tool for this turn) |
+| meta | `find_tools` (loads any deferred tool for this turn), `submit_feedback` |
 
 owner and admin checks happen in code against the real slack sender. the prompt can't grant permissions on its own. tools whose integration isn't connected are omitted from the model's tool list entirely.
 
@@ -525,6 +526,14 @@ a model turn can take a while when it is reading a long thread or running code. 
 
 nothing is cancelled on restart because there is nothing left to cancel; a stopped turn is not retried automatically.
 
+## answer quality
+
+a rating is a reaction, not another bot message: 👍 (or `+1`) and 👎 (or `-1`) on an answer from either identity are written to the `feedback` table. the row keeps the model, tool names, latency and estimated spend that produced the answer, so a rating is attributable after the fact. the first rating per person per message wins space; changing the reaction updates it.
+
+`/nugget quality [7d]` (admin) shows answer count, positive rate, p50/p95 latency, spend per answer, the most-used tools and the most recent negative notes. it works on an empty database.
+
+the model can file its own report with the `submit_feedback` tool when someone says it is broken, wrong or missing something. that row is a `bug`/`praise`/`suggestion`/`other`, not a rating, and it includes the current message and thread.
+
 ## the jev gate
 
 a bot that replies to everything is noise. jev is a typed classifier, not another chat model. for an unaddressed message it answers seven questions in one pass:
@@ -590,6 +599,7 @@ everything lives under `/nugget`. `/nugget help` is the full list.
 | `/nugget help` | command list | anyone |
 | `/nugget ping` | bot and slack api latency | anyone |
 | `/nugget stop` | cancel the turn running in this thread | anyone |
+| `/nugget quality [7d]` | answer ratings, latency, spend and top tools | admin |
 | `/nugget id` | ids and flags for this channel | anyone |
 | `/nugget access` | open the tier-2 request modal | anyone |
 | `/nugget reminder <when> <text>` | create a reminder | anyone |
@@ -773,6 +783,7 @@ bot/
     shortcuts.py           message shortcuts
     progress.py            one editable status message for slow turns
     stop.py                /nugget stop
+    feedback.py            ratings, model reports and /nugget quality
     scheduler.py           reminders, digest, recaps
     watchers.py            github ci watcher
     retention.py           storage cleanup

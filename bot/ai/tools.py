@@ -865,6 +865,25 @@ class Toolbox:
 
         tools = [
             tool(
+                "submit_feedback",
+                "Record feedback about chicen nugget itself: a bug, praise, or a suggestion. "
+                "Use this when someone says the bot is broken or wrong, praises something, or asks "
+                "for a change. Write a self-contained report: what they were doing, what happened, "
+                "and what they expected. Do not use it instead of answering.",
+                {
+                    "kind": {
+                        "type": "string",
+                        "enum": ["bug", "praise", "suggestion", "other"],
+                        "description": "bug for misbehaviour, suggestion for a change, praise for something that worked, other when none fit.",
+                    },
+                    "body": {
+                        "type": "string",
+                        "description": "The report in a few clear sentences.",
+                    },
+                },
+                ["kind", "body"],
+            ),
+            tool(
                 "find_tools",
                 "Load extra tools for this turn. The tool list is lazy: only everyday tools are visible. "
                 "Search by what you want to do (for example 'github merge', 'browser', 'google calendar', "
@@ -2108,6 +2127,29 @@ class Toolbox:
             return _error(f"tool failed: {exc}")
 
     # ------------------------------------------------------------------ tools
+    async def _tool_submit_feedback(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can file feedback about the bot")
+        kind = str(args.get("kind") or "").strip().lower()
+        if kind not in {"bug", "praise", "suggestion", "other"}:
+            return _error("kind must be bug, praise, suggestion or other")
+        body = str(args.get("body") or "").strip()
+        if not body:
+            return _error("body is required")
+        message_ts = ctx.message_ts or f"tool:{int(time.time() * 1000)}:{ctx.user_id}"
+        try:
+            feedback_id = ctx.db.add_feedback(
+                message_ts=message_ts,
+                channel_id=ctx.channel_id or "",
+                thread_ts=ctx.thread_ts,
+                user_id=ctx.user_id,
+                kind=kind,
+                body=body[:4000],
+            )
+        except Exception as exc:  # noqa: BLE001
+            return _error(f"could not save feedback: {exc}")
+        return _json({"logged": kind, "id": feedback_id})
+
     async def _tool_find_tools(self, args: dict[str, Any], ctx: ToolContext) -> str:
         """Search the deferred half of the toolbox and load matches for this turn."""
         if not _need_owner(ctx):

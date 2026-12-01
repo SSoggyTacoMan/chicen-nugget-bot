@@ -47,6 +47,7 @@ HELP = """*{bot}: everything lives under `/nugget`*
 • `/nugget accounts` - explain the bot, Boi, your profile, and Jev
 • `/nugget ping` - check I'm alive
 • `/nugget stop` - cancel the reply I'm working on in this thread
+• `/nugget quality [7d]` - admin: answer ratings, latency, spend and top tools
 • `/nugget id` - show channel/user ids
 • `/nugget whois @someone`
 

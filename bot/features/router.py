@@ -54,6 +54,7 @@ from bot.features.dm_chats import (
     cmd_secret,
 )
 from bot.features.doctor import cmd_doctor
+from bot.features.feedback import cmd_quality
 from bot.features.huddles import cmd_huddle
 from bot.features.nuggets import cmd_nugget
 from bot.features.polls import cmd_poll, cmd_pollclose
@@ -137,6 +138,9 @@ SUBCOMMANDS: dict[str, Handler] = {
     "emoji_export": cmd_emoji,
     "emoji-export": cmd_emoji,
     "stop": cmd_stop,
+    "quality": cmd_quality,
+    "ratings": cmd_quality,
+    "feedback": cmd_quality,
     "cancelrun": cmd_stop,
     "mute": cmd_mute,
     "optout": cmd_mute,

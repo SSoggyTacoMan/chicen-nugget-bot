@@ -185,6 +185,26 @@ CREATE TABLE IF NOT EXISTS user_optouts (
     created_at TEXT NOT NULL,
     source TEXT NOT NULL DEFAULT ''
 );
+
+CREATE TABLE IF NOT EXISTS feedback (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_ts TEXT NOT NULL DEFAULT '',
+    channel_id TEXT NOT NULL DEFAULT '',
+    thread_ts TEXT,
+    user_id TEXT NOT NULL DEFAULT '',
+    author_id TEXT NOT NULL DEFAULT '',
+    rating INTEGER,
+    kind TEXT NOT NULL DEFAULT 'rating',
+    body TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    tools TEXT NOT NULL DEFAULT '[]',
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    UNIQUE (message_ts, user_id, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_feedback_created ON feedback (created_at);
+CREATE INDEX IF NOT EXISTS idx_feedback_kind ON feedback (kind, created_at);
 """
 
 
@@ -1233,6 +1253,75 @@ class Database:
             (cutoff,),
         )
 
+    # --------------------------------------------------------------- feedback
+    def add_feedback(
+        self,
+        *,
+        message_ts: str,
+        channel_id: str,
+        thread_ts: str | None = None,
+        user_id: str = "",
+        author_id: str = "",
+        rating: int | None = None,
+        kind: str = "rating",
+        body: str = "",
+        model: str = "",
+        tools: Iterable[str] = (),
+        latency_ms: int = 0,
+        cost_usd: float = 0.0,
+    ) -> int:
+        tools_json = json.dumps(list(tools), ensure_ascii=False)
+        return self._write(
+            "INSERT INTO feedback (message_ts, channel_id, thread_ts, user_id, author_id, "
+            "rating, kind, body, model, tools, latency_ms, cost_usd, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(message_ts, user_id, kind) DO UPDATE SET "
+            "channel_id = excluded.channel_id, thread_ts = excluded.thread_ts, "
+            "author_id = excluded.author_id, rating = excluded.rating, "
+            "body = excluded.body, model = excluded.model, tools = excluded.tools, "
+            "latency_ms = excluded.latency_ms, cost_usd = excluded.cost_usd",
+            (
+                message_ts or "",
+                channel_id or "",
+                thread_ts,
+                user_id or "",
+                author_id or "",
+                rating,
+                kind or "rating",
+                body or "",
+                model or "",
+                tools_json,
+                max(0, int(latency_ms or 0)),
+                max(0.0, float(cost_usd or 0.0)),
+                iso(),
+            ),
+        )
+
+    def feedback_answer(self, message_ts: str) -> dict[str, Any] | None:
+        return self._one(
+            "SELECT * FROM feedback WHERE message_ts = ? AND kind = 'answer' "
+            "ORDER BY id DESC LIMIT 1",
+            (message_ts or "",),
+        )
+
+    def feedback_rows(
+        self, since: str, *, kind: str | None = None, limit: int = 5000
+    ) -> list[dict[str, Any]]:
+        if kind:
+            return self._all(
+                "SELECT * FROM feedback WHERE created_at >= ? AND kind = ? "
+                "ORDER BY id DESC LIMIT ?",
+                (since, kind, max(1, limit)),
+            )
+        return self._all(
+            "SELECT * FROM feedback WHERE created_at >= ? ORDER BY id DESC LIMIT ?",
+            (since, max(1, limit)),
+        )
+
+    def feedback_count(self) -> int:
+        row = self._one("SELECT COUNT(*) AS n FROM feedback")
+        return int(row["n"]) if row else 0
+
     # ------------------------------------------------------------------ stats
     def stats(self) -> dict[str, int]:
         since_24h = iso(utcnow() - timedelta(hours=24))
@@ -1251,4 +1340,5 @@ class Database:
             "messages": one("SELECT COUNT(*) AS n FROM messages"),
             "notes": one("SELECT COUNT(*) AS n FROM notes"),
             "tasks": one("SELECT COUNT(*) AS n FROM tasks WHERE done = 0"),
+            "feedback": one("SELECT COUNT(*) AS n FROM feedback"),
         }
