@@ -254,6 +254,7 @@ class ToolContext:
     message_ts: str | None = None
     loaded_tools: set[str] = field(default_factory=set)
     delegate_depth: int = 0
+    approval_token: str = ""
 
 
 class _TextExtractor(HTMLParser):
@@ -2142,6 +2143,16 @@ class Toolbox:
             args = {}
         if getattr(ctx, "ephemeral", False) and name not in self.secret_tool_names():
             return _error("that tool isn't available in a secret chat")
+        if not getattr(ctx, "approval_token", ""):
+            try:
+                from bot.features.approvals import maybe_require_approval
+
+                pending = await maybe_require_approval(name, args, ctx)
+            except Exception:  # noqa: BLE001 - fail closed
+                logger.exception("approval check failed for %s", name)
+                return _error("the approval check failed, so the action was not run")
+            if pending is not None:
+                return pending
         try:
             handler = getattr(self, f"_tool_{name}", None)
             if handler is None:
@@ -6112,6 +6123,8 @@ class Toolbox:
             "sandbox_days": "sandbox_ttl_days",
             "min_free_gb": "storage_min_free_gb",
             "autojoin": "auto_join_channels",
+        "approval_timeout": "approval_timeout_minutes",
+        "progress": "progress_messages",
         }
         key = key_aliases.get(raw_key, raw_key)
         known_keys = [
@@ -6180,6 +6193,8 @@ class Toolbox:
             "sandbox_ttl_days",
             "storage_min_free_gb",
             "auto_join_channels",
+        "approval_timeout_minutes",
+        "progress_messages",
             "google_access_token",
             "google_refresh_token",
             "google_client_id",

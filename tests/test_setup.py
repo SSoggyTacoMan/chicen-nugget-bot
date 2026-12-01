@@ -458,6 +458,7 @@ def test_secret_config_writes_are_blocked(tmp_path):
         is_dm=True,
         is_owner=True,
         is_admin=True,
+        approval_token="test",
     )
 
     result = asyncio.run(

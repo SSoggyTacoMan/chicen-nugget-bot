@@ -20,6 +20,7 @@ def _ctx(client=None, **overrides) -> ToolContext:
         "is_dm": True,
         "is_owner": True,
         "is_admin": True,
+        "approval_token": "test",
     }
     defaults.update(overrides)
     return ToolContext(**defaults)

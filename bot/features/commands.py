@@ -695,6 +695,8 @@ async def cmd_config(ack, command, client) -> None:
         "sandbox_days": "sandbox_ttl_days",
         "min_free_gb": "storage_min_free_gb",
         "autojoin": "auto_join_channels",
+        "approval_timeout": "approval_timeout_minutes",
+        "progress": "progress_messages",
         "welcomer": "welcomer",
     }
     known_keys = [
@@ -763,6 +765,8 @@ async def cmd_config(ack, command, client) -> None:
         "sandbox_ttl_days",
         "storage_min_free_gb",
         "auto_join_channels",
+        "approval_timeout_minutes",
+        "progress_messages",
         "google_access_token",
         "google_refresh_token",
         "google_client_id",

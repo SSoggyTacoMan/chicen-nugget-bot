@@ -5,6 +5,7 @@ import logging
 from bot.features import (
     access,
     agent,
+    approvals,
     dm_chats,
     polls,
     recaps,
@@ -25,6 +26,7 @@ def register(app) -> None:
 
     welcomer.register(app)
     access.register(app)
+    approvals.register(app)
     polls.register(app)
     threads.register(app)
     recaps.register(app)

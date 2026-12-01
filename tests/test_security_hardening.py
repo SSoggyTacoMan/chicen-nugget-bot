@@ -21,6 +21,7 @@ def _ctx(**overrides) -> ToolContext:
         "is_dm": False,
         "is_owner": False,
         "is_admin": False,
+        "approval_token": "test",
     }
     defaults.update(overrides)
     return ToolContext(**defaults)

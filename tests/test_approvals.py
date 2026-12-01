@@ -1,0 +1,230 @@
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+from bot.ai.tools import Toolbox, ToolContext
+from bot.db import Database
+from bot.features import approvals
+from bot.runtime import runtime
+
+
+def _db(tmp_path):
+    db = Database(str(tmp_path / "approvals.db"))
+    db.init()
+    return db
+
+
+def _ctx(db, **overrides):
+    values = dict(
+        db=db,
+        settings=MagicMock(),
+        client=AsyncMock(),
+        user_client=None,
+        bot_user_id="U_BOT",
+        user_id="U1",
+        channel_id="C1",
+        thread_ts="1.0",
+        is_dm=False,
+        is_owner=True,
+        is_admin=True,
+    )
+    values.update(overrides)
+    return ToolContext(**values)
+
+
+def test_approval_reason():
+    assert approvals.approval_reason("github_write", {"action": "merge"}) == "merge"
+    assert approvals.approval_reason("api_request", {"method": "GET"}) is None
+    assert approvals.approval_reason("api_request", {"method": "POST"}) == "POST request"
+    assert approvals.approval_reason("forget", {}) == "delete stored memory"
+    assert approvals.approval_reason("sandbox", {"action": "read"}) is None
+    assert approvals.approval_reason("sandbox", {"action": "delete"}) == "delete sandbox"
+    assert approvals.approval_reason("bot_config", {"action": "list"}) is None
+    assert approvals.approval_reason("bot_config", {"action": "set"}) == "change a bot setting"
+    assert approvals.approval_reason("get_weather", {}) is None
+
+
+def test_risky_call_creates_card_and_does_not_run(tmp_path):
+    db = _db(tmp_path)
+    client = AsyncMock()
+    client.chat_postMessage.return_value = SimpleNamespace(data={"ts": "9.9"})
+    box = Toolbox(MagicMock(), db=db)
+    ctx = _ctx(db, client=client)
+    result = json.loads(
+        asyncio.run(box.execute("sandbox", {"action": "delete", "name": "work"}, ctx))
+    )
+    assert result["pending_approval"] is True
+    assert result["summary"] == "delete sandbox work"
+    action = db.pending_action(result["id"])
+    assert action["status"] == "pending"
+    assert action["tool_name"] == "sandbox"
+    client.chat_postMessage.assert_awaited_once()
+
+
+def test_approve_runs_once_with_the_bypass_token(tmp_path):
+    db = _db(tmp_path)
+    token = "tok123"
+    db.create_pending_action(
+        token=token,
+        user_id="U1",
+        channel_id="C1",
+        thread_ts="1.0",
+        tool_name="forget",
+        args=json.dumps({"scope": "chat"}),
+        summary="delete memory",
+        expires_at="2999-01-01T00:00:00+00:00",
+    )
+    db.set_pending_action_message(token, "9.9")
+
+    called = {}
+
+    class FakeToolbox:
+        async def execute(self, name, args, ctx):
+            called["name"] = name
+            called["args"] = args
+            called["token"] = ctx.approval_token
+            return "memory cleared"
+
+    settings = MagicMock()
+    settings.owner_user_id = "U_OWNER"
+    settings.is_admin.side_effect = lambda user: user == "U_ADMIN"
+    client = AsyncMock()
+    client.chat_postMessage.return_value = SimpleNamespace(data={"ts": "10.0"})
+    old = (runtime.db, runtime.settings, runtime.agent, runtime.client)
+    runtime.db, runtime.settings = db, settings
+    runtime.agent = SimpleNamespace(toolbox=FakeToolbox())
+    runtime.client = client
+    try:
+        body = {
+            "actions": [{"value": token}],
+            "user": {"id": "U1"},
+            "channel": {"id": "C1"},
+            "message": {"ts": "9.9"},
+        }
+        asyncio.run(approvals.on_approve(AsyncMock(), body, client))
+        assert called == {"name": "forget", "args": {"scope": "chat"}, "token": token}
+        assert db.pending_action(token)["status"] == "done"
+        assert client.chat_update.await_count >= 1
+    finally:
+        runtime.db, runtime.settings, runtime.agent, runtime.client = old
+
+
+def test_wrong_person_cannot_approve(tmp_path):
+    db = _db(tmp_path)
+    token = "tok456"
+    db.create_pending_action(
+        token=token,
+        user_id="U1",
+        channel_id="C1",
+        thread_ts=None,
+        tool_name="forget",
+        args="{}",
+        summary="delete memory",
+        expires_at="2999-01-01T00:00:00+00:00",
+    )
+    settings = MagicMock()
+    settings.owner_user_id = "U_OWNER"
+    settings.is_admin.return_value = False
+    called = []
+
+    class FakeToolbox:
+        async def execute(self, *args):
+            called.append(args)
+            return "ran"
+
+    old = (runtime.db, runtime.settings, runtime.agent)
+    runtime.db, runtime.settings = db, settings
+    runtime.agent = SimpleNamespace(toolbox=FakeToolbox())
+    try:
+        body = {
+            "actions": [{"value": token}],
+            "user": {"id": "U2"},
+            "channel": {"id": "C1"},
+            "message": {"ts": "9.9"},
+        }
+        asyncio.run(approvals.on_approve(AsyncMock(), body, AsyncMock()))
+        assert called == []
+        assert db.pending_action(token)["status"] == "pending"
+    finally:
+        runtime.db, runtime.settings, runtime.agent = old
+
+
+def test_deny_never_runs(tmp_path):
+    db = _db(tmp_path)
+    token = "tok789"
+    db.create_pending_action(
+        token=token,
+        user_id="U1",
+        channel_id="C1",
+        thread_ts=None,
+        tool_name="forget",
+        args="{}",
+        summary="delete memory",
+        expires_at="2999-01-01T00:00:00+00:00",
+    )
+    settings = MagicMock()
+    settings.owner_user_id = "U_OWNER"
+    settings.is_admin.return_value = False
+    called = []
+
+    class FakeToolbox:
+        async def execute(self, *args):
+            called.append(args)
+            return "ran"
+
+    old = (runtime.db, runtime.settings, runtime.agent)
+    runtime.db, runtime.settings = db, settings
+    runtime.agent = SimpleNamespace(toolbox=FakeToolbox())
+    try:
+        body = {
+            "actions": [{"value": token}],
+            "user": {"id": "U1"},
+            "channel": {"id": "C1"},
+            "message": {"ts": "9.9"},
+        }
+        asyncio.run(approvals.on_deny(AsyncMock(), body, AsyncMock()))
+        assert called == []
+        assert db.pending_action(token)["status"] == "denied"
+    finally:
+        runtime.db, runtime.settings, runtime.agent = old
+
+
+def test_expired_card_never_runs(tmp_path):
+    db = _db(tmp_path)
+    token = "tok000"
+    db.create_pending_action(
+        token=token,
+        user_id="U1",
+        channel_id="C1",
+        thread_ts=None,
+        tool_name="forget",
+        args="{}",
+        summary="delete memory",
+        expires_at="2000-01-01T00:00:00+00:00",
+    )
+    settings = MagicMock()
+    settings.owner_user_id = "U_OWNER"
+    settings.is_admin.return_value = False
+    called = []
+
+    class FakeToolbox:
+        async def execute(self, *args):
+            called.append(args)
+            return "ran"
+
+    old = (runtime.db, runtime.settings, runtime.agent)
+    runtime.db, runtime.settings = db, settings
+    runtime.agent = SimpleNamespace(toolbox=FakeToolbox())
+    try:
+        body = {
+            "actions": [{"value": token}],
+            "user": {"id": "U1"},
+            "channel": {"id": "C1"},
+            "message": {"ts": "9.9"},
+        }
+        asyncio.run(approvals.on_approve(AsyncMock(), body, AsyncMock()))
+        assert called == []
+        assert db.pending_action(token)["status"] == "expired"
+    finally:
+        runtime.db, runtime.settings, runtime.agent = old

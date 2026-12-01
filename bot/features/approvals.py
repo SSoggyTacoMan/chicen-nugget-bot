@@ -1,0 +1,410 @@
+"""Human approval cards for destructive tool calls.
+
+The bot reads web pages and quoted Slack messages into context, so a tool call
+can be steered by text it did not write. Anything that changes state outside the
+sandbox gets a card with the exact action and args; nothing runs until the
+requester (or the owner) clicks Approve. Denials and expired cards never run.
+
+The tool registry calls ``maybe_require_approval`` before the handler. The
+button handler re-enters the registry with ``ctx.approval_token`` set, which is
+the one-shot bypass.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from bot.db import iso, utcnow
+from bot.runtime import runtime
+from bot.slack_api import post, post_ephemeral, update
+
+logger = logging.getLogger(__name__)
+
+_SECRET_MARKERS = ("token", "secret", "password", "cookie", "api_key")
+_ACTIONS = {"nugget_approve": True, "nugget_deny": False}
+
+
+def approval_reason(name: str, args: dict[str, Any]) -> str | None:
+    """Why this call needs a human, or None when it can run directly."""
+    action = str(args.get("action") or "").strip().lower()
+    if name == "github_write":
+        return action or "github write"
+    if name == "api_request":
+        method = str(args.get("method") or "GET").strip().upper()
+        if method not in {"GET", "HEAD", "OPTIONS"}:
+            return f"{method} request"
+        return None
+    if name == "forget":
+        return "delete stored memory"
+    if name == "sandbox":
+        return "delete sandbox" if action == "delete" else None
+    if name == "bot_config":
+        return "change a bot setting" if action in {"set", "reset"} else None
+    if name == "image_access":
+        return f"image access {action}" if action in {"add", "remove"} else None
+    if name == "manage_channel":
+        return f"channel {action}" if action in {"leave", "create"} else None
+    return None
+
+
+def _clean(value: Any, key: str = "") -> Any:
+    """Redact secret-looking keys and cap long values in the card."""
+    if any(marker in (key or "").lower() for marker in _SECRET_MARKERS):
+        return "***"
+    if isinstance(value, dict):
+        return {str(k): _clean(v, str(k)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_clean(item) for item in value[:20]]
+    text = str(value)
+    return text[:400] + ("…" if len(text) > 400 else "")
+
+
+def _summary(name: str, args: dict[str, Any]) -> str:
+    """A short human line for the card header."""
+    if name == "github_write":
+        action = str(args.get("action") or "write")
+        target = (
+            args.get("target")
+            or args.get("repo")
+            or args.get("number")
+            or args.get("title")
+            or ""
+        )
+        return f"{action} {target}".strip()
+    if name == "api_request":
+        return f"{str(args.get('method') or 'GET').upper()} {args.get('url') or ''}".strip()
+    if name == "forget":
+        return f"delete memory ({args.get('scope') or 'this chat'})"
+    if name == "sandbox":
+        return f"delete sandbox {args.get('name') or ''}".strip()
+    if name == "bot_config":
+        return f"{args.get('action') or 'set'} {args.get('key') or ''}".strip()
+    if name == "image_access":
+        return f"{args.get('action') or 'change'} {args.get('user') or ''}".strip()
+    if name == "manage_channel":
+        return f"{args.get('action') or 'change'} {args.get('channel') or ''}".strip()
+    return name
+
+
+def _timeout_minutes(db: Any) -> int:
+    raw = db.kv_get("config:approval_timeout_minutes") if db is not None else None
+    try:
+        value = int(raw) if raw is not None else 5
+    except (TypeError, ValueError):
+        value = 5
+    return max(1, min(60, value))
+
+
+def _card_blocks(
+    *, tool_name: str, reason: str, summary: str, args: dict[str, Any], user_id: str, minutes: int
+) -> list[dict[str, Any]]:
+    detail = json.dumps(_clean(args), ensure_ascii=False, default=str)
+    if len(detail) > 900:
+        detail = detail[:899] + "…"
+    return [
+        {
+            "type": "header",
+            "text": {"type": "plain_text", "text": "Approval needed"},
+        },
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": (
+                    f"*{tool_name}* · {reason}\n"
+                    f"{summary}\n"
+                    f"requested by <@{user_id}>"
+                ),
+            },
+        },
+        {
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": f"```{detail}```"},
+        },
+        {
+            "type": "context",
+            "elements": [
+                {
+                    "type": "mrkdwn",
+                    "text": f"only the requester or owner can approve · expires in {minutes}m",
+                }
+            ],
+        },
+        {
+            "type": "actions",
+            "elements": [
+                {
+                    "type": "button",
+                    "action_id": "nugget_approve",
+                    "text": {"type": "plain_text", "text": "Approve"},
+                    "style": "primary",
+                    "value": "",
+                },
+                {
+                    "type": "button",
+                    "action_id": "nugget_deny",
+                    "text": {"type": "plain_text", "text": "Deny"},
+                    "style": "danger",
+                    "value": "",
+                },
+            ],
+        },
+    ]
+
+
+def _token_blocks(
+    blocks: list[dict[str, Any]], token: str
+) -> list[dict[str, Any]]:
+    for block in blocks:
+        if block.get("type") == "actions":
+            for element in block.get("elements") or []:
+                element["value"] = token
+    return blocks
+
+
+async def maybe_require_approval(
+    name: str, args: dict[str, Any], ctx: Any
+) -> str | None:
+    """Create a card and return the model-facing pending result, or None."""
+    reason = approval_reason(name, args)
+    if reason is None:
+        return None
+    if getattr(ctx, "approval_token", ""):
+        return None
+    if getattr(ctx, "ephemeral", False) or getattr(ctx, "delegate_depth", 0) > 0:
+        return None
+    if not (getattr(ctx, "is_owner", False) or getattr(ctx, "is_admin", False)):
+        return None
+    db = getattr(ctx, "db", None)
+    channel = getattr(ctx, "channel_id", None)
+    client = getattr(ctx, "client", None) or runtime.client
+    if db is None or not channel or client is None:
+        return json.dumps(
+            {"error": "approval requires a channel and a database; the action was not run"}
+        )
+
+    minutes = _timeout_minutes(db)
+    token = uuid.uuid4().hex[:24]
+    expires_at = iso(utcnow() + timedelta(minutes=minutes))
+    summary = _summary(name, args)
+    try:
+        db.create_pending_action(
+            token=token,
+            user_id=str(getattr(ctx, "user_id", "") or ""),
+            channel_id=channel,
+            thread_ts=getattr(ctx, "thread_ts", None),
+            tool_name=name,
+            args=json.dumps(args, ensure_ascii=False, default=str),
+            summary=summary,
+            expires_at=expires_at,
+        )
+    except Exception as exc:  # noqa: BLE001 - fail closed
+        logger.exception("could not create pending action")
+        return json.dumps(
+            {"error": f"could not create an approval request ({exc}); the action was not run"}
+        )
+
+    blocks = _token_blocks(
+        _card_blocks(
+            tool_name=name,
+            reason=reason,
+            summary=summary,
+            args=args,
+            user_id=str(getattr(ctx, "user_id", "") or ""),
+            minutes=minutes,
+        ),
+        token,
+    )
+    try:
+        response = await post(
+            client,
+            channel,
+            f"approval needed: {summary}",
+            blocks=blocks,
+            thread_ts=getattr(ctx, "thread_ts", None),
+        )
+    except Exception:  # noqa: BLE001 - fail closed
+        logger.exception("could not post approval card")
+        response = None
+    message_ts = response.get("ts") if isinstance(response, dict) else None
+    if not message_ts:
+        db.finish_pending_action(token, "failed", "could not post the approval card")
+        return json.dumps(
+            {"error": "could not post the approval card; the action was not run"}
+        )
+    db.set_pending_action_message(token, str(message_ts))
+    return json.dumps(
+        {
+            "pending_approval": True,
+            "id": token,
+            "summary": summary,
+            "note": (
+                "an approval card was posted. tell the user it is waiting for a click; "
+                "do not claim the action ran."
+            ),
+        }
+    )
+
+
+def _expired(action: dict[str, Any]) -> bool:
+    raw = action.get("expires_at")
+    if not raw:
+        return False
+    try:
+        expires = datetime.fromisoformat(str(raw))
+    except ValueError:
+        return False
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)
+    return expires < utcnow()
+
+
+async def _update_card(
+    client: Any, channel: str, ts: str, text: str, token: str | None = None
+) -> None:
+    if not channel or not ts:
+        return
+    blocks = None
+    if token:
+        blocks = _token_blocks(
+            [
+                {
+                    "type": "section",
+                    "text": {"type": "mrkdwn", "text": text},
+                }
+            ],
+            token,
+        )
+    await update(client, channel, ts, text, blocks=blocks)
+
+
+async def _decide(ack, body: dict[str, Any], client, approve: bool) -> None:
+    await ack()
+    actions = body.get("actions") or []
+    token = str(actions[0].get("value") or "") if actions else ""
+    user_id = str((body.get("user") or {}).get("id") or "")
+    channel = str((body.get("channel") or {}).get("id") or "")
+    message_ts = str((body.get("message") or {}).get("ts") or "")
+    db = runtime.db
+    if db is None or not token:
+        await post_ephemeral(client, channel or user_id, user_id, "that approval is no longer available.")
+        return
+    action = db.pending_action(token)
+    if action is None:
+        await post_ephemeral(client, channel or user_id, user_id, "that approval is no longer available.")
+        return
+    channel = channel or str(action.get("channel_id") or "")
+    message_ts = message_ts or str(action.get("message_ts") or "")
+    if action.get("status") != "pending":
+        await post_ephemeral(
+            client, channel or user_id, user_id, f"that request is already {action.get('status')}."
+        )
+        return
+    if _expired(action):
+        db.finish_pending_action(token, "expired", "expired before a decision")
+        await _update_card(
+            client, channel, message_ts, "this approval expired and was not run.", token
+        )
+        await post_ephemeral(client, channel or user_id, user_id, "that approval expired.")
+        return
+    allowed = user_id == action.get("user_id") or user_id == runtime.settings.owner_user_id
+    if not allowed:
+        await post_ephemeral(
+            client,
+            channel or user_id,
+            user_id,
+            "only the person who asked or the owner can approve this.",
+        )
+        return
+
+    if not approve:
+        db.decide_pending_action(token, "denied", user_id)
+        await _update_card(
+            client, channel, message_ts, f"denied by <@{user_id}>. nothing ran.", token
+        )
+        await post_ephemeral(client, channel or user_id, user_id, "denied. nothing ran.")
+        return
+
+    if not db.decide_pending_action(token, "approved", user_id):
+        await post_ephemeral(client, channel or user_id, user_id, "that request was already handled.")
+        return
+    await _update_card(
+        client, channel, message_ts, f"approved by <@{user_id}>. running now…", token
+    )
+    agent = runtime.agent
+    if agent is None or not hasattr(agent, "toolbox"):
+        db.finish_pending_action(token, "failed", "agent is not running")
+        await post_ephemeral(client, channel or user_id, user_id, "the agent is not running; nothing ran.")
+        return
+    try:
+        args = json.loads(action.get("args") or "{}")
+    except (TypeError, ValueError):
+        args = {}
+    from bot.ai.tools import ToolContext
+
+    tool_ctx = ToolContext(
+        db=db,
+        settings=runtime.settings,
+        client=runtime.client or client,
+        user_client=runtime.user_client,
+        bot_user_id=runtime.bot_user_id,
+        user_id=str(action.get("user_id") or ""),
+        channel_id=channel or None,
+        thread_ts=action.get("thread_ts"),
+        is_dm=bool(channel.startswith("D")),
+        is_owner=str(action.get("user_id") or "") == runtime.settings.owner_user_id,
+        is_admin=runtime.settings.is_admin(str(action.get("user_id") or "")),
+        bot_client=runtime.client,
+        owner_client=runtime.owner_client,
+        assistant_user_id=runtime.user_id,
+        approval_token=token,
+    )
+    try:
+        result = await agent.toolbox.execute(action["tool_name"], args, tool_ctx)
+        text = str(result)[:2900]
+        db.finish_pending_action(token, "done", text)
+        await post(
+            client,
+            channel,
+            f"*approved action · {action['tool_name']}*\n{text}",
+            thread_ts=action.get("thread_ts"),
+        )
+        await _update_card(
+            client, channel, message_ts, f"done. the result is in the thread.", token
+        )
+    except Exception as exc:  # noqa: BLE001 - report, don't swallow
+        logger.exception("approved action failed")
+        db.finish_pending_action(token, "failed", str(exc))
+        await post(
+            client,
+            channel,
+            f"the approved action failed: {exc}",
+            thread_ts=action.get("thread_ts"),
+        )
+        await _update_card(client, channel, message_ts, "failed. nothing else ran.", token)
+
+
+async def on_approve(ack, body, client) -> None:
+    await _decide(ack, body, client, True)
+
+
+async def on_deny(ack, body, client) -> None:
+    await _decide(ack, body, client, False)
+
+
+def register(app) -> None:
+    app.action("nugget_approve")(on_approve)
+    app.action("nugget_deny")(on_deny)
+
+
+__all__ = [
+    "approval_reason",
+    "maybe_require_approval",
+    "on_approve",
+    "on_deny",
+    "register",
+]

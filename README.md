@@ -28,6 +28,7 @@ if something feels off, `/nugget doctor` is the first stop. it checks scopes, to
 - lazy tool loading: only everyday tools are sent on every round; `find_tools` loads the domain-specific ones (sandbox, browser, GitHub writes, Google, media, MCP) when a task needs them
 - answer feedback: 👍/👎 reactions on a bot reply are stored with the model, tools, latency and cost that produced it, and `/nugget quality` reports the last 7 days
 - delegated helpers: `delegate` runs a separate read-only research or code-exploration loop and returns a compact brief instead of filling the main thread with every lookup
+- approval cards: destructive tool calls (GitHub writes, non-GET API requests, memory deletion, sandbox deletion, config changes) stop at an Approve/Deny card that only the requester or owner can click
 - posting in the owner's name, either as a customized bot message or from their real account
 - jev, a small classifier that decides whether an unaddressed message deserves a reply
 - images, charts, powerpoint decks, recaps and polls
@@ -529,6 +530,12 @@ a model turn can take a while when it is reading a long thread or running code. 
 
 nothing is cancelled on restart because there is nothing left to cancel; a stopped turn is not retried automatically.
 
+## approval cards
+
+a tool call that changes something outside the sandbox does not run on the model's word. `bot/features/approvals.py` posts one card with the tool, the action, the redacted arguments, who asked and an expiry (five minutes by default, `config:approval_timeout_minutes`). Approve runs it exactly once with the original arguments; Deny, expiry or a restart leaves it unrun. only the requester or the owner can click.
+
+the gated set is GitHub writes, non-GET/HEAD/OPTIONS `api_request`, `forget`, sandbox deletion, `bot_config` sets/resets, image-access changes and channel leave/create. reads, searches and normal chat tools never ask. the model gets a `pending_approval` tool result and is told to say the card is waiting, not that the action happened. approval rows live in SQLite, so a restart cannot turn a pending action into a surprise.
+
 ## answer quality
 
 a rating is a reaction, not another bot message: 👍 (or `+1`) and 👎 (or `-1`) on an answer from either identity are written to the `feedback` table. the row keeps the model, tool names, latency and estimated spend that produced the answer, so a rating is attributable after the fact. the first rating per person per message wins space; changing the reaction updates it.
@@ -788,6 +795,7 @@ bot/
     progress.py            one editable status message for slow turns
     stop.py                /nugget stop
     feedback.py            ratings, model reports and /nugget quality
+    approvals.py           approval cards for destructive tool calls
     scheduler.py           reminders, digest, recaps
     watchers.py            github ci watcher
     retention.py           storage cleanup

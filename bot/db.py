@@ -186,6 +186,25 @@ CREATE TABLE IF NOT EXISTS user_optouts (
     source TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS pending_actions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    thread_ts TEXT,
+    message_ts TEXT,
+    tool_name TEXT NOT NULL,
+    args TEXT NOT NULL DEFAULT '{}',
+    summary TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    decided_at TEXT,
+    decided_by TEXT,
+    result TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_pending_actions_status
+    ON pending_actions (status, expires_at);
+
 CREATE TABLE IF NOT EXISTS feedback (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     message_ts TEXT NOT NULL DEFAULT '',
@@ -1251,6 +1270,70 @@ class Database:
         return self._execute(
             "DELETE FROM dm_secret_threads WHERE created_at < ?",
             (cutoff,),
+        )
+
+    # --------------------------------------------------------- pending actions
+    def create_pending_action(
+        self,
+        *,
+        token: str,
+        user_id: str,
+        channel_id: str,
+        thread_ts: str | None,
+        tool_name: str,
+        args: str,
+        summary: str,
+        expires_at: str,
+    ) -> str:
+        self._write(
+            "INSERT INTO pending_actions (id, user_id, channel_id, thread_ts, tool_name, "
+            "args, summary, status, created_at, expires_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+            (
+                token,
+                user_id,
+                channel_id,
+                thread_ts,
+                tool_name,
+                args,
+                summary,
+                iso(),
+                expires_at,
+            ),
+        )
+        return token
+
+    def pending_action(self, token: str) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM pending_actions WHERE id = ?", (token,))
+
+    def set_pending_action_message(self, token: str, message_ts: str) -> None:
+        self._write(
+            "UPDATE pending_actions SET message_ts = ? WHERE id = ?",
+            (message_ts, token),
+        )
+
+    def decide_pending_action(
+        self, token: str, status: str, decided_by: str
+    ) -> bool:
+        changed = self._execute(
+            "UPDATE pending_actions SET status = ?, decided_at = ?, decided_by = ? "
+            "WHERE id = ? AND status = 'pending'",
+            (status, iso(), decided_by, token),
+        )
+        return changed > 0
+
+    def finish_pending_action(self, token: str, status: str, result: str) -> None:
+        self._write(
+            "UPDATE pending_actions SET status = ?, result = ?, decided_at = COALESCE(decided_at, ?) "
+            "WHERE id = ?",
+            (status, result[:8000], iso(), token),
+        )
+
+    def expire_pending_actions(self, now: str | None = None) -> int:
+        return self._execute(
+            "UPDATE pending_actions SET status = 'expired', decided_at = ? "
+            "WHERE status = 'pending' AND expires_at < ?",
+            (now or iso(), now or iso()),
         )
 
     # --------------------------------------------------------------- feedback

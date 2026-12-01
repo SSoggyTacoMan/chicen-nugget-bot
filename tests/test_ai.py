@@ -317,6 +317,7 @@ def test_bot_config_tool(tmp_path):
         is_dm=True,
         is_owner=True,
         is_admin=True,
+        approval_token="test",
     )
 
     async def run():
@@ -905,6 +906,7 @@ def test_security_hardening(tmp_path):
             is_dm=True,
             is_owner=True,
             is_admin=True,
+            approval_token="test",
         )
         with patch.dict(os.environ, {"SLACK_BOT_TOKEN": "xoxb-secret", "AI_API_KEY": "sk-secret"}):
             res_env = await box.execute(
@@ -1053,6 +1055,7 @@ def _sandbox_ctx(tmp_path, **overrides):
         is_dm=True,
         is_owner=True,
         is_admin=True,
+        approval_token="test",
     )
     defaults.update(overrides)
     return ToolContext(**defaults)
@@ -2258,6 +2261,7 @@ def test_forget_tool_and_memory_injection(tmp_path):
         is_dm=True,
         is_owner=True,
         is_admin=True,
+        approval_token="test",
     )
     ctx_guest = ToolContext(
         db=db,
@@ -2382,6 +2386,7 @@ def test_bot_config_channel_recaps_tool(tmp_path):
         is_dm=False,
         is_owner=True,
         is_admin=True,
+        approval_token="test",
     )
 
     async def run():
@@ -2449,6 +2454,7 @@ def test_personal_operator_tools(tmp_path):
         is_owner=True,
         is_admin=True,
         bot_client=bot_client,
+        approval_token="test",
     )
     ctx_guest = ToolContext(
         db=db,
