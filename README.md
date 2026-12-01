@@ -32,6 +32,7 @@ if something feels off, `/nugget doctor` is the first stop. it checks scopes, to
 - help-channel first pass: an opt-in channel offers the asker a beta AI answer grounded in the FAQ and the thread, with citations and a human-still-confirms label; the bot never answers or resolves on its own
 - Slack canvases and a workspace FAQ: read/create/edit canvases, and import a canvas's question/answer pairs into `/nugget faq`
 - snippets: `/nugget snippet add welcome hey {user}, welcome!` gives staff a `?welcome` canned reply, with use counts and no deploy
+- on-demand playbooks: long procedures (GitHub, sandboxes, deploy, media) live in `prompts/skills/` and are loaded with `skill_search`/`skill_read` instead of sitting in every prompt
 - posting in the owner's name, either as a customized bot message or from their real account
 - jev, a small classifier that decides whether an unaddressed message deserves a reply
 - images, charts, powerpoint decks, recaps and polls
@@ -420,6 +421,7 @@ the split lives in `Toolbox.DEFERRED_TOOLS` (`bot/ai/tools.py`). new tools are a
 | misc | `get_weather`, `public_holidays`, `roll_dice`, `dog_fact`, `taco_recipe`, `urban_dict` (dm only), `nugget_fact` |
 | canvas | `canvas_read`, `canvas_list`, `canvas_create`, `canvas_edit`, `canvas_sections` |
 | replies | `list_snippets`, `get_snippet`, `faq_lookup` |
+| playbooks | `skill_search`, `skill_read` |
 | meta | `find_tools` (loads any deferred tool for this turn), `delegate` (read-only helper), `submit_feedback`, `faq_lookup` |
 
 owner and admin checks happen in code against the real slack sender. the prompt can't grant permissions on its own. tools whose integration isn't connected are omitted from the model's tool list entirely.
@@ -540,6 +542,17 @@ nothing is cancelled on restart because there is nothing left to cancel; a stopp
 a tool call that changes something outside the sandbox does not run on the model's word. `bot/features/approvals.py` posts one card with the tool, the action, the redacted arguments, who asked and an expiry (five minutes by default, `config:approval_timeout_minutes`). Approve runs it exactly once with the original arguments; Deny, expiry or a restart leaves it unrun. only the requester or the owner can click.
 
 the gated set is GitHub writes, non-GET/HEAD/OPTIONS `api_request`, `forget`, sandbox deletion, `bot_config` sets/resets, image-access changes and channel leave/create. reads, searches and normal chat tools never ask. the model gets a `pending_approval` tool result and is told to say the card is waiting, not that the action happened. approval rows live in SQLite, so a restart cannot turn a pending action into a surprise.
+
+## playbooks
+
+the always-loaded persona is deliberately not a manual. detailed procedures live in `prompts/skills/*.md` with a name and description in front matter:
+
+- `github.md` — read/write flow, branch rules, merge/push confirmations
+- `sandbox.md` — persistent workspaces, tests, repo-to-PR
+- `deploy.md` — the systemd/GitHub Actions deploy path
+- `media.md` — charts, decks, images, emoji, voice
+
+when a task matches one, the model calls `skill_search("open a pull request")` and then `skill_read("github")`; the body is capped at 20k chars and the name is path-checked. `ops.md` keeps the commands/setup/boi sections and points at the playbooks for the long ones. add a new playbook by dropping a markdown file in the directory; no code change is needed.
 
 ## snippets
 
@@ -830,13 +843,15 @@ bot/
     approvals.py           approval cards for destructive tool calls
     help.py                FAQ commands, help channels and the AI first pass
     snippets.py            `?name` canned replies
+    skills.py              on-demand playbooks from prompts/skills
     scheduler.py           reminders, digest, recaps
     watchers.py            github ci watcher
     retention.py           storage cleanup
     doctor.py              /nugget doctor checks
     welcomer.py, access.py, recaps.py, router.py, commands.py
 prompts/system.md          core persona and hard policy
-prompts/ops.md             detailed tool, setup and workflow manual
+prompts/ops.md             commands, setup, boi and tool reference
+prompts/skills/            on-demand GitHub, sandbox, deploy and media playbooks
 tests/                     pytest suite
 .github/workflows/         deploy
 ```

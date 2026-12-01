@@ -42,7 +42,7 @@ this MIT repo.
 | 5 | approval cards for destructive tools | done |
 | 6 | canvas tools, FAQ and help-channel first pass | done |
 | 7 | snippets (`?name`) | done |
-| 8 | on-demand skills | planned |
+| 8 | on-demand skills | done |
 | 9 | channel anchors with approvals | planned |
 | 10 | App Home | planned |
 | 11 | MCP servers | planned |

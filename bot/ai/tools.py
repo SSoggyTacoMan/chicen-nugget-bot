@@ -505,6 +505,9 @@ _TOOL_ALIASES: dict[str, tuple[str, ...]] = {
     "snippet": ("get_snippet", "list_snippets"),
     "macro": ("get_snippet", "list_snippets"),
     "canned": ("get_snippet", "list_snippets"),
+    "skill": ("skill_search", "skill_read"),
+    "playbook": ("skill_search", "skill_read"),
+    "procedure": ("skill_search", "skill_read"),
 }
 
 _TOOL_STOP_WORDS = {
@@ -887,6 +890,24 @@ class Toolbox:
             }
 
         tools = [
+            tool(
+                "skill_search",
+                "Search the workspace playbooks for a procedure that matches the task (github, sandbox, deploy, media). "
+                "Load one with skill_read before acting. The playbooks are not in this prompt.",
+                {
+                    "query": {"type": "string", "description": "The task or topic, in a few words."},
+                    "limit": {"type": "integer", "description": "How many matches, 1-10. Default 3."},
+                },
+                ["query"],
+            ),
+            tool(
+                "skill_read",
+                "Read one workspace playbook by name after skill_search. Use its steps instead of guessing.",
+                {
+                    "name": {"type": "string", "description": "Skill name, e.g. github, sandbox, deploy, media."},
+                },
+                ["name"],
+            ),
             tool(
                 "list_snippets",
                 "List the workspace's canned replies (`?name`). Use when someone asks what shortcuts or macros exist.",
@@ -2265,6 +2286,44 @@ class Toolbox:
         if not token:
             token = str(getattr(ctx.bot_client, "token", "") or "")
         return token
+
+    async def _tool_skill_search(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can read playbooks")
+        query = str(args.get("query") or "").strip()
+        if not query:
+            return _error("query is required")
+        try:
+            limit = max(1, min(10, int(args.get("limit") or 3)))
+        except (TypeError, ValueError):
+            limit = 3
+        from bot.ai.skills import search_skills
+
+        matches = search_skills(query, limit=limit)
+        if not matches:
+            return _json(
+                {
+                    "skills": [],
+                    "hint": "no playbook matched. try github, sandbox, deploy or media, or continue without one.",
+                }
+            )
+        return _json(
+            [
+                {"name": skill.name, "description": skill.description}
+                for skill in matches
+            ]
+        )
+
+    async def _tool_skill_read(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can read playbooks")
+        name = str(args.get("name") or "").strip()
+        from bot.ai.skills import read_skill
+
+        skill = read_skill(name)
+        if skill is None:
+            return _error(f"no playbook named {name!r}")
+        return skill.body[:MAX_TOOL_RESULT]
 
     async def _tool_list_snippets(self, args: dict[str, Any], ctx: ToolContext) -> str:
         query = str(args.get("query") or "").strip()
