@@ -65,6 +65,10 @@ def record_rating(
     if db is None or not message_ts or not user_id:
         return
     answer = db.feedback_answer(message_ts) or {}
+    if not answer:
+        # A multi-chunk answer only stores provenance on its first message.
+        # A reaction on a later chunk should still inherit that provenance.
+        answer = db.latest_feedback_answer(channel_id, thread_ts) or {}
     thread_ts = thread_ts or answer.get("thread_ts")
     tools: list[str] = []
     try:

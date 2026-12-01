@@ -1753,6 +1753,21 @@ class Database:
             (message_ts or "",),
         )
 
+    def latest_feedback_answer(
+        self, channel_id: str, thread_ts: str | None = None
+    ) -> dict[str, Any] | None:
+        if thread_ts:
+            return self._one(
+                "SELECT * FROM feedback WHERE kind = 'answer' AND channel_id = ? "
+                "AND thread_ts = ? ORDER BY id DESC LIMIT 1",
+                (channel_id, thread_ts),
+            )
+        return self._one(
+            "SELECT * FROM feedback WHERE kind = 'answer' AND channel_id = ? "
+            "ORDER BY id DESC LIMIT 1",
+            (channel_id,),
+        )
+
     def feedback_rows(
         self, since: str, *, kind: str | None = None, limit: int = 5000
     ) -> list[dict[str, Any]]:

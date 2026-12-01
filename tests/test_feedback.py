@@ -106,6 +106,23 @@ def test_removing_a_rating_reaction_clears_it(tmp_path):
         runtime.db, runtime.settings, runtime.bot_user_id, runtime.user_id = old
 
 
+def test_rating_on_a_later_chunk_inherits_answer_metadata(tmp_path):
+    db = _db(tmp_path)
+    record_answer(
+        db,
+        message_ts="8.1",
+        channel_id="C1",
+        thread_ts="1.0",
+        meta={"author_id": "B1", "model": "chunk-model", "tools": ["search_slack"], "latency_ms": 10},
+    )
+    record_rating(
+        db, message_ts="8.2", channel_id="C1", thread_ts=None, user_id="U1", rating=-1
+    )
+    rows = db.feedback_rows("2000-01-01T00:00:00+00:00", kind="rating")
+    assert rows[0]["model"] == "chunk-model"
+    assert rows[0]["thread_ts"] == "1.0"
+
+
 def test_quality_report_counts_and_formats(tmp_path):
     db = _db(tmp_path)
     for i, (latency, cost) in enumerate([(1000, 0.01), (3000, 0.03), (9000, 0.05)]):
