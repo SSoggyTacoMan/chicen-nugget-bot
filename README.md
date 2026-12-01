@@ -27,6 +27,7 @@ if something feels off, `/nugget doctor` is the first stop. it checks scopes, to
 - separate bot, boi and code models, with fallbacks and runtime switching
 - lazy tool loading: only everyday tools are sent on every round; `find_tools` loads the domain-specific ones (sandbox, browser, GitHub writes, Google, media, MCP) when a task needs them
 - answer feedback: 👍/👎 reactions on a bot reply are stored with the model, tools, latency and cost that produced it, and `/nugget quality` reports the last 7 days
+- delegated helpers: `delegate` runs a separate read-only research or code-exploration loop and returns a compact brief instead of filling the main thread with every lookup
 - posting in the owner's name, either as a customized bot message or from their real account
 - jev, a small classifier that decides whether an unaddressed message deserves a reply
 - images, charts, powerpoint decks, recaps and polls
@@ -400,6 +401,8 @@ the tool list is lazy. every completion round gets the everyday tools (chat, Sla
 
 the split lives in `Toolbox.DEFERRED_TOOLS` (`bot/ai/tools.py`). new tools are always-on by default, so a half-built feature is never hidden by accident; add the name to the deferred set only when it is domain-specific or expensive to describe. guests and secret chats keep their existing allowlists and never see `find_tools`.
 
+`delegate` is for the long questions: it runs `bot/ai/subagent.py` with its own short prompt, a read-only allowlist and an eight-round cap, then returns one brief. `research` gets Slack and web reads; `explore` gets `inspect_code`, `clone_repo`, GitHub reads and only the read actions of `sandbox`. It cannot post, write, or delegate again, and it shares the normal budget checks.
+
 | group | tools |
 |---|---|
 | web | `search_web`, `fetch_url`, `http_status`, `hacker_news`, `ocr_document`, `browser` |
@@ -411,7 +414,7 @@ the split lives in `Toolbox.DEFERRED_TOOLS` (`bot/ai/tools.py`). new tools are a
 | memory | `remember`, `recall`, `forget`, `search_memory`, `manage_tasks`, `remind`, `timer`, `alarm`, `list_reminders`, `cancel_reminder` |
 | media | `generate_image`, `speak`, `make_chart`, `make_deck`, `export_emoji` |
 | misc | `get_weather`, `public_holidays`, `roll_dice`, `dog_fact`, `taco_recipe`, `urban_dict` (dm only), `nugget_fact` |
-| meta | `find_tools` (loads any deferred tool for this turn), `submit_feedback` |
+| meta | `find_tools` (loads any deferred tool for this turn), `delegate` (read-only helper), `submit_feedback` |
 
 owner and admin checks happen in code against the real slack sender. the prompt can't grant permissions on its own. tools whose integration isn't connected are omitted from the model's tool list entirely.
 
@@ -773,6 +776,7 @@ bot/
   ai/
     agent.py               prompt, history, tool loop, model routing
     turns.py               active-turn registry and cancellation
+    subagent.py            read-only research and code-exploration loops
     memory.py              embeddings and semantic memory
     tools.py               tool registry and implementations
     sandbox.py             workspaces and background jobs

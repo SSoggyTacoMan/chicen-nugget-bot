@@ -551,6 +551,7 @@ class Agent:
             is_dm=is_dm,
             is_owner=user_id == self.settings.owner_user_id,
             is_admin=self.settings.is_admin(user_id),
+            is_user_identity=is_user_identity,
             bot_client=self.client,
             owner_client=owner_client,
             assistant_user_id=active_identity_id,
@@ -1046,6 +1047,7 @@ class Agent:
         ephemeral: bool = False,
         extra_tools: frozenset[str] = frozenset(),
         loaded_tools: frozenset[str] = frozenset(),
+        allowed_tools: frozenset[str] | None = None,
         fallback_system: str | None = None,
     ) -> tuple[Any, str]:
         models = self._models_for(is_user_identity, code=code, fast=fast)
@@ -1056,12 +1058,15 @@ class Agent:
             "max_tokens": max_tokens or self.settings.ai_max_tokens,
         }
         if tools:
-            kwargs["tools"] = self.toolbox.definitions_for(
-                is_owner=is_owner,
-                ephemeral=ephemeral,
-                extra_tools=extra_tools,
-                loaded_tools=loaded_tools,
-            )
+            if allowed_tools is not None:
+                kwargs["tools"] = self.toolbox.definitions_named(allowed_tools)
+            else:
+                kwargs["tools"] = self.toolbox.definitions_for(
+                    is_owner=is_owner,
+                    ephemeral=ephemeral,
+                    extra_tools=extra_tools,
+                    loaded_tools=loaded_tools,
+                )
             kwargs["tool_choice"] = "auto"
 
         # Check the budget once per call, not once per candidate model.

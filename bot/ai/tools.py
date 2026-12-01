@@ -29,7 +29,7 @@ from datetime import datetime, timedelta
 from email.message import EmailMessage
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 from urllib.parse import quote, urlencode, urlparse
 
 import httpx
@@ -244,6 +244,7 @@ class ToolContext:
     is_dm: bool
     is_owner: bool
     is_admin: bool
+    is_user_identity: bool = False
     bot_client: AsyncWebClient | None = None
     owner_client: AsyncWebClient | None = None
     assistant_user_id: str = ""
@@ -847,6 +848,12 @@ class Toolbox:
     def all_tool_names(self) -> frozenset[str]:
         return frozenset(self._tool_name(item) for item in self.definitions)
 
+    def definitions_named(self, names: Iterable[str]) -> list[dict[str, Any]]:
+        wanted = set(names)
+        return [
+            item for item in self.definitions if self._tool_name(item) in wanted
+        ]
+
     def _build_definitions(self) -> list[dict[str, Any]]:
         def tool(name: str, description: str, properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
             return {
@@ -864,6 +871,24 @@ class Toolbox:
             }
 
         tools = [
+            tool(
+                "delegate",
+                "Hand a multi-step research or codebase question to a separate read-only helper. "
+                "Use it when the task needs more than two or three lookups and the result would "
+                "otherwise fill this conversation. It returns a compact brief, not the transcript.",
+                {
+                    "kind": {
+                        "type": "string",
+                        "enum": ["research", "explore"],
+                        "description": "research = Slack and web reads; explore = local code and GitHub reads.",
+                    },
+                    "task": {
+                        "type": "string",
+                        "description": "A self-contained brief: what to find out and what the answer should include.",
+                    },
+                },
+                ["kind", "task"],
+            ),
             tool(
                 "submit_feedback",
                 "Record feedback about chicen nugget itself: a bug, praise, or a suggestion. "
@@ -2127,6 +2152,26 @@ class Toolbox:
             return _error(f"tool failed: {exc}")
 
     # ------------------------------------------------------------------ tools
+    async def _tool_delegate(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if ctx.delegate_depth >= 1:
+            return _error("a subagent cannot delegate again")
+        kind = str(args.get("kind") or "").strip().lower()
+        if kind not in {"research", "explore"}:
+            return _error("kind must be research or explore")
+        task = str(args.get("task") or "").strip()
+        if not task:
+            return _error("task is required")
+        agent = getattr(runtime, "agent", None)
+        if agent is None:
+            return _error("the agent is not running")
+        from bot.ai.subagent import run_subagent
+
+        try:
+            return await run_subagent(agent, self, kind=kind, task=task, ctx=ctx)
+        except Exception as exc:  # noqa: BLE001 - a helper failure is not the turn
+            logger.exception("delegate failed")
+            return _error(f"delegated helper failed: {exc}")
+
     async def _tool_submit_feedback(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_owner(ctx):
             return _error("only the owner/admin can file feedback about the bot")
