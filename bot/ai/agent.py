@@ -590,6 +590,7 @@ class Agent:
                     is_owner=ctx.is_owner or ctx.is_admin,
                     ephemeral=secret is not None,
                     extra_tools=extra_tools,
+                    loaded_tools=frozenset(ctx.loaded_tools),
                     fallback_system=core_system,
                 )
                 if provider == "fallback" and not fallback_kind:
@@ -676,6 +677,7 @@ class Agent:
                     is_owner=ctx.is_owner or ctx.is_admin,
                     ephemeral=secret is not None,
                     extra_tools=extra_tools,
+                    loaded_tools=frozenset(ctx.loaded_tools),
                 )
             if answer and looks_like_pseudo_tool_call(answer, tool_names):
                 logger.info("dropped an answer that narrated a tool call")
@@ -749,21 +751,16 @@ class Agent:
         ephemeral: bool,
         extra_tools: frozenset[str],
     ) -> frozenset[str]:
-        """Names this caller can actually call, for spotting narrated calls."""
+        """Every real tool name, for spotting narrated calls.
+
+        This intentionally includes deferred tools: the model should still be
+        nudged when it writes "calls github_write" instead of loading it.
+        """
         try:
-            definitions = self.toolbox.definitions_for(
-                is_owner=is_owner,
-                ephemeral=ephemeral,
-                extra_tools=extra_tools,
-            )
+            return self.toolbox.all_tool_names()
         except Exception:  # detection is best-effort
             logger.debug("could not list tool names", exc_info=True)
             return frozenset()
-        return frozenset(
-            name
-            for item in definitions
-            if (name := str((item.get("function") or {}).get("name") or ""))
-        )
 
     async def _final_answer(
         self,
@@ -776,6 +773,7 @@ class Agent:
         is_owner: bool,
         ephemeral: bool,
         extra_tools: frozenset[str],
+        loaded_tools: frozenset[str] = frozenset(),
     ) -> str:
         """Ask for a plain answer with tools off, so a loop can't swallow the turn."""
         final_messages = list(messages)
@@ -791,6 +789,7 @@ class Agent:
                 is_owner=is_owner,
                 ephemeral=ephemeral,
                 extra_tools=extra_tools,
+                loaded_tools=loaded_tools,
             )
         except (BudgetExceeded, QuotaExhausted):
             raise
@@ -1021,6 +1020,7 @@ class Agent:
         is_owner: bool = True,
         ephemeral: bool = False,
         extra_tools: frozenset[str] = frozenset(),
+        loaded_tools: frozenset[str] = frozenset(),
         fallback_system: str | None = None,
     ) -> tuple[Any, str]:
         models = self._models_for(is_user_identity, code=code, fast=fast)
@@ -1032,7 +1032,10 @@ class Agent:
         }
         if tools:
             kwargs["tools"] = self.toolbox.definitions_for(
-                is_owner=is_owner, ephemeral=ephemeral, extra_tools=extra_tools
+                is_owner=is_owner,
+                ephemeral=ephemeral,
+                extra_tools=extra_tools,
+                loaded_tools=loaded_tools,
             )
             kwargs["tool_choice"] = "auto"
 

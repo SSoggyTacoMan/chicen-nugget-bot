@@ -36,7 +36,7 @@ this MIT repo.
 | phase | feature | status |
 |---|---|---|
 | 1 | turn control and progress | done |
-| 2 | lazy tools (`find_tools`) | planned |
+| 2 | lazy tools (`find_tools`) | done |
 | 3 | feedback and `/nugget quality` | planned |
 | 4 | delegated research and code exploration | planned |
 | 5 | approval cards for destructive tools | planned |

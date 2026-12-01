@@ -24,7 +24,7 @@ import signal
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from email.message import EmailMessage
 from html.parser import HTMLParser
@@ -251,6 +251,8 @@ class ToolContext:
     trigger_text: str = ""
     context_text: str = ""
     message_ts: str | None = None
+    loaded_tools: set[str] = field(default_factory=set)
+    delegate_depth: int = 0
 
 
 class _TextExtractor(HTMLParser):
@@ -425,6 +427,114 @@ def _error(message: str) -> str:
     return _json({"error": message})
 
 
+# Common ways people describe a capability, mapped to the tools that provide it.
+# The alias table is only a ranking hint; the tool's own name and description
+# still contribute.
+_TOOL_ALIASES: dict[str, tuple[str, ...]] = {
+    "image": ("generate_image", "make_chart", "export_emoji"),
+    "draw": ("generate_image",),
+    "picture": ("generate_image",),
+    "chart": ("make_chart",),
+    "graph": ("make_chart",),
+    "plot": ("make_chart",),
+    "deck": ("make_deck",),
+    "slides": ("make_deck",),
+    "presentation": ("make_deck",),
+    "calendar": ("google_calendar",),
+    "meeting": ("google_calendar",),
+    "schedule": ("google_calendar", "remind"),
+    "email": ("gmail", "check_emails"),
+    "mail": ("gmail", "check_emails"),
+    "inbox": ("gmail", "check_emails"),
+    "drive": ("google_drive",),
+    "document": ("google_drive", "ocr_document"),
+    "pdf": ("ocr_document",),
+    "ocr": ("ocr_document",),
+    "browser": ("browser",),
+    "browse": ("browser",),
+    "page": ("browser",),
+    "website": ("browser", "http_status"),
+    "click": ("browser",),
+    "form": ("browser",),
+    "scrape": ("browser",),
+    "webpage": ("browser", "fetch_url"),
+    "merge": ("github_write",),
+    "pull request": ("github_write",),
+    "pr": ("github_write",),
+    "push": ("github_write",),
+    "commit": ("github_write", "sandbox"),
+    "branch": ("github_write", "sandbox"),
+    "review": ("github_write",),
+    "sandbox": ("sandbox",),
+    "shell": ("sandbox",),
+    "command": ("sandbox",),
+    "terminal": ("sandbox",),
+    "code": ("sandbox", "run_code", "inspect_code"),
+    "repo": ("clone_repo", "inspect_code", "github_info"),
+    "clone": ("clone_repo",),
+    "deploy": ("system_diagnostics",),
+    "diagnostics": ("system_diagnostics",),
+    "server": ("system_diagnostics",),
+    "stats": ("get_stats",),
+    "statistics": ("get_stats",),
+    "settings": ("bot_config", "nugget_command"),
+    "config": ("bot_config", "nugget_command"),
+    "access": ("pending_access_requests", "image_access"),
+    "emoji": ("export_emoji",),
+    "voice": ("speak",),
+    "tts": ("speak",),
+    "holiday": ("public_holidays",),
+    "hackatime": ("hackatime_stats",),
+    "news": ("hacker_news",),
+    "http": ("http_status",),
+    "status": ("http_status", "system_diagnostics"),
+    "mac": ("mac_control",),
+    "screenshot": ("mac_control", "browser"),
+    "activity": ("slack_activity",),
+    "channel": ("manage_channel",),
+    "topic": ("manage_channel",),
+    "invite": ("manage_channel",),
+    "briefing": ("daily_briefing",),
+    "setup": ("integration_setup",),
+    "connect": ("integration_setup",),
+    "api": ("api_request",),
+}
+
+_TOOL_STOP_WORDS = {
+    "a", "add", "an", "and", "are", "browse", "can", "check", "create",
+    "delete", "do", "find", "for", "from", "get", "i", "in", "is", "it",
+    "list", "look", "make", "me", "my", "of", "on", "open", "or", "please",
+    "read", "request", "run", "search", "send", "show", "some", "that", "the",
+    "this", "to", "update", "use", "view", "with", "you",
+}
+
+
+def _tool_tokens(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", (text or "").lower())
+
+
+def _tool_score(query: str, name: str, description: str) -> int:
+    """Rough relevance score for ``find_tools``; no model call needed."""
+    cleaned = (query or "").lower().strip()
+    if not cleaned:
+        return 0
+    words = set(_tool_tokens(cleaned)) - _TOOL_STOP_WORDS
+    name_words = set(_tool_tokens(name.replace("_", " ")))
+    description_words = set(_tool_tokens(description))
+    score = 0
+    if cleaned in name.replace("_", " ").lower():
+        score += 12
+    score += 6 * len(words & name_words)
+    score += 2 * len(words & description_words)
+    for phrase, names in _TOOL_ALIASES.items():
+        if phrase in cleaned and name in names:
+            score += 8
+    for word in words:
+        if word in name:
+            score += 2
+    return score
+
+
 def _need_owner(ctx: ToolContext) -> bool:
     return ctx.is_owner or ctx.is_admin
 
@@ -589,6 +699,52 @@ class Toolbox:
         {"search_web", "fetch_url", "get_weather", "roll_dice", "nugget_fact"}
     )
 
+    # Tools that are not sent on every round. They still exist and still have
+    # schemas; ``find_tools`` loads the matching few into the turn. The split is
+    # deliberately conservative: everyday chat/search/reminder tools stay
+    # always-on, and anything domain-specific, expensive or destructive can be
+    # discovered by asking for it.
+    DEFERRED_TOOLS: frozenset[str] = frozenset(
+        {
+            "manage_channel",
+            "slack_activity",
+            "google_calendar",
+            "gmail",
+            "google_drive",
+            "mac_control",
+            "pending_access_requests",
+            "get_stats",
+            "generate_image",
+            "speak",
+            "make_chart",
+            "make_deck",
+            "export_emoji",
+            "ocr_document",
+            "public_holidays",
+            "check_emails",
+            "hackatime_stats",
+            "github_info",
+            "github_write",
+            "run_code",
+            "hacker_news",
+            "http_status",
+            "dog_fact",
+            "taco_recipe",
+            "urban_dict",
+            "bot_config",
+            "nugget_command",
+            "image_access",
+            "system_diagnostics",
+            "inspect_code",
+            "clone_repo",
+            "sandbox",
+            "api_request",
+            "browser",
+            "daily_briefing",
+            "integration_setup",
+        }
+    )
+
     def secret_tool_names(self) -> frozenset[str]:
         mode = str(getattr(self.settings, "secret_chat_tools", "web") or "web").lower()
         if mode == "none":
@@ -600,6 +756,7 @@ class Toolbox:
         self.db = db
         self._browser_manager: BrowserManager | None = None
         self._definitions_all: list[dict[str, Any]] | None = None
+        self._definitions_core: list[dict[str, Any]] | None = None
         self._definitions_guest: list[dict[str, Any]] | None = None
         self._definitions_secret: list[dict[str, Any]] | None = None
         self._definitions_built_at = 0.0
@@ -616,7 +773,9 @@ class Toolbox:
             # Rebuild occasionally so enabling a service via /nugget setup shows
             # up without a restart, while avoiding a rebuild on every round.
             self._definitions_all = self._build_definitions()
+            self._definitions_core = None
             self._definitions_guest = None
+            self._definitions_secret = None
             self._definitions_built_at = now
         return self._definitions_all
 
@@ -626,6 +785,7 @@ class Toolbox:
         is_owner: bool = True,
         ephemeral: bool = False,
         extra_tools: frozenset[str] = frozenset(),
+        loaded_tools: frozenset[str] = frozenset(),
     ) -> list[dict[str, Any]]:
         """Tool schemas for this caller.
 
@@ -645,7 +805,20 @@ class Toolbox:
                 ]
             return self._definitions_secret
         if is_owner:
-            return self.definitions
+            if not loaded_tools:
+                if self._definitions_core is None:
+                    self._definitions_core = [
+                        item
+                        for item in self.definitions
+                        if self._tool_name(item) not in self.DEFERRED_TOOLS
+                    ]
+                return self._definitions_core
+            visible = self.core_tool_names() | set(loaded_tools)
+            return [
+                item
+                for item in self.definitions
+                if self._tool_name(item) in visible
+            ]
         if extra_tools:
             names = set(self.GUEST_TOOLS) | set(extra_tools)
             return [
@@ -660,6 +833,19 @@ class Toolbox:
                 if item["function"]["name"] in self.GUEST_TOOLS
             ]
         return self._definitions_guest
+
+    @staticmethod
+    def _tool_name(item: dict[str, Any]) -> str:
+        return str((item.get("function") or {}).get("name") or "")
+
+    def core_tool_names(self) -> frozenset[str]:
+        """Names that are always sent to the model."""
+        return frozenset(
+            self._tool_name(item) for item in self.definitions
+        ) - self.DEFERRED_TOOLS
+
+    def all_tool_names(self) -> frozenset[str]:
+        return frozenset(self._tool_name(item) for item in self.definitions)
 
     def _build_definitions(self) -> list[dict[str, Any]]:
         def tool(name: str, description: str, properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
@@ -678,6 +864,24 @@ class Toolbox:
             }
 
         tools = [
+            tool(
+                "find_tools",
+                "Load extra tools for this turn. The tool list is lazy: only everyday tools are visible. "
+                "Search by what you want to do (for example 'github merge', 'browser', 'google calendar', "
+                "'run a command', 'make a chart') and the matching schemas become callable immediately. "
+                "Call this before saying a capability is missing.",
+                {
+                    "query": {
+                        "type": "string",
+                        "description": "What you want to do, in a few words.",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum tools to load, 1-5. Default 3.",
+                    },
+                },
+                ["query"],
+            ),
             tool(
                 "get_weather",
                 "Current weather and a short daily forecast for a place. Uses open-meteo, no key needed.",
@@ -1904,6 +2108,66 @@ class Toolbox:
             return _error(f"tool failed: {exc}")
 
     # ------------------------------------------------------------------ tools
+    async def _tool_find_tools(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        """Search the deferred half of the toolbox and load matches for this turn."""
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can load extra tools")
+        query = str(args.get("query") or "").strip()
+        if not query:
+            return _error("query is required")
+        try:
+            limit = max(1, min(5, int(args.get("limit") or 3)))
+        except (TypeError, ValueError):
+            limit = 3
+
+        deferred = [
+            item
+            for item in self.definitions
+            if self._tool_name(item) in self.DEFERRED_TOOLS
+        ]
+        ranked = sorted(
+            (
+                (
+                    _tool_score(
+                        query,
+                        self._tool_name(item),
+                        str((item.get("function") or {}).get("description") or ""),
+                    ),
+                    item,
+                )
+                for item in deferred
+            ),
+            key=lambda pair: pair[0],
+            reverse=True,
+        )
+        matches = [item for score, item in ranked if score >= 5][:limit]
+        if not matches:
+            return _json(
+                {
+                    "loaded": [],
+                    "tools": [],
+                    "hint": "nothing deferred matched that wording. try a different word, or pick from the names below.",
+                    "deferred": sorted(self.DEFERRED_TOOLS),
+                }
+            )
+
+        names = [self._tool_name(item) for item in matches]
+        ctx.loaded_tools.update(names)
+        return _json(
+            {
+                "loaded": names,
+                "tools": [
+                    {
+                        "name": self._tool_name(item),
+                        "description": (item.get("function") or {}).get("description", ""),
+                        "parameters": (item.get("function") or {}).get("parameters", {}),
+                    }
+                    for item in matches
+                ],
+                "note": "these tools are now callable in this turn. call them directly.",
+            }
+        )
+
     async def _tool_get_weather(self, args: dict[str, Any], ctx: ToolContext) -> str:
         loc_setting = ctx.db.kv_get("config:weather_location") if ctx.db else None
         location = (args.get("location") or loc_setting or self.settings.weather_default_location or "").strip()

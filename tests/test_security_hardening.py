@@ -29,7 +29,12 @@ def _ctx(**overrides) -> ToolContext:
 def test_guest_tool_schema_excludes_owner_tools():
     box = Toolbox(MagicMock())
     guest = {item["function"]["name"] for item in box.definitions_for(is_owner=False)}
-    owner = {item["function"]["name"] for item in box.definitions_for(is_owner=True)}
+    # The full catalog is what an owner can reach; only the core slice is sent
+    # every round, and the rest is loaded with find_tools.
+    owner = {item["function"]["name"] for item in box.definitions}
+    owner_core = {
+        item["function"]["name"] for item in box.definitions_for(is_owner=True)
+    }
 
     assert "roll_dice" in guest
     assert "get_weather" in guest
@@ -37,6 +42,8 @@ def test_guest_tool_schema_excludes_owner_tools():
     for name in ("sandbox", "run_code", "browser", "github_info", "github_write", "api_request"):
         assert name not in guest
         assert name in owner
+        assert name not in owner_core
+    assert "find_tools" in owner_core
     assert len(guest) < len(owner)
     # The filtered list is cached rather than rebuilt for every completion.
     assert box.definitions_for(is_owner=False) is box.definitions_for(is_owner=False)

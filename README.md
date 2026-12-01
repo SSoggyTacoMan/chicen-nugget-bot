@@ -25,6 +25,7 @@ if something feels off, `/nugget doctor` is the first stop. it checks scopes, to
 - headless chromium for pages that need javascript, clicking or forms
 - optional api tokens for vercel, cloudflare, notion, linear, sentry, resend, openai and anthropic
 - separate bot, boi and code models, with fallbacks and runtime switching
+- lazy tool loading: only everyday tools are sent on every round; `find_tools` loads the domain-specific ones (sandbox, browser, GitHub writes, Google, media, MCP) when a task needs them
 - posting in the owner's name, either as a customized bot message or from their real account
 - jev, a small classifier that decides whether an unaddressed message deserves a reply
 - images, charts, powerpoint decks, recaps and polls
@@ -394,6 +395,10 @@ DMs used to be one endless conversation. Now each DM chat is its own thread, roo
 
 ## tools
 
+the tool list is lazy. every completion round gets the everyday tools (chat, Slack search, memory, reminders, weather, web reads, small tasks), while domain-specific or destructive ones stay in a deferred catalog. when a task needs one, the model calls `find_tools("merge a pull request")`; the matching schemas come back and become callable in the same turn. this keeps the per-round context around 17 KB instead of 48 KB, and makes adding new tools cheaper.
+
+the split lives in `Toolbox.DEFERRED_TOOLS` (`bot/ai/tools.py`). new tools are always-on by default, so a half-built feature is never hidden by accident; add the name to the deferred set only when it is domain-specific or expensive to describe. guests and secret chats keep their existing allowlists and never see `find_tools`.
+
 | group | tools |
 |---|---|
 | web | `search_web`, `fetch_url`, `http_status`, `hacker_news`, `ocr_document`, `browser` |
@@ -405,6 +410,7 @@ DMs used to be one endless conversation. Now each DM chat is its own thread, roo
 | memory | `remember`, `recall`, `forget`, `search_memory`, `manage_tasks`, `remind`, `timer`, `alarm`, `list_reminders`, `cancel_reminder` |
 | media | `generate_image`, `speak`, `make_chart`, `make_deck`, `export_emoji` |
 | misc | `get_weather`, `public_holidays`, `roll_dice`, `dog_fact`, `taco_recipe`, `urban_dict` (dm only), `nugget_fact` |
+| meta | `find_tools` (loads any deferred tool for this turn) |
 
 owner and admin checks happen in code against the real slack sender. the prompt can't grant permissions on its own. tools whose integration isn't connected are omitted from the model's tool list entirely.
 
