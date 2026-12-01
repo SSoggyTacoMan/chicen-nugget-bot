@@ -10,6 +10,7 @@ from typing import Any
 
 from bot import ambient
 from bot.ai.limits import user_retry_after
+from bot.ai.turns import run_turn
 from bot.features import dm_chats
 from bot.features.followup import (
     BOI_RE,
@@ -18,6 +19,7 @@ from bot.features.followup import (
     looks_like_followup,
 )
 from bot.features.proactive import is_quiet_now, note_proactive, proactive_available
+from bot.features.progress import ProgressReporter, progress_enabled
 from bot.runtime import runtime
 from bot.slack_api import (
     channel_info,
@@ -358,22 +360,45 @@ async def on_reaction_added(event: dict[str, Any], client) -> None:
         secret is not None
         and getattr(runtime.settings, "secret_chat_discreet", True)
     )
+    progress = ProgressReporter(
+        client,
+        channel,
+        root_ts,
+        enabled=secret is None and progress_enabled(runtime.settings, runtime.db, "reaction"),
+    )
+    progress.start()
     try:
-        async with runtime.lock(conversation):
-            answer = await runtime.agent.reply(
-                conversation=conversation,
-                user_id=user_id,
-                text=prompt[:6000],
-                channel_id=channel,
-                thread_ts=root_ts,
-                is_dm=is_dm,
-                trigger="reaction",
-                client=client,
-                secret=secret,
-                public_veto=not is_dm,
-                safety_review=not is_dm,
-                message_ts=ts,
-            )
+        try:
+            async with runtime.lock(conversation):
+                answer = await run_turn(
+                    conversation,
+                    runtime.agent.reply(
+                        conversation=conversation,
+                        user_id=user_id,
+                        text=prompt[:6000],
+                        channel_id=channel,
+                        thread_ts=root_ts,
+                        is_dm=is_dm,
+                        trigger="reaction",
+                        client=client,
+                        secret=secret,
+                        public_veto=not is_dm,
+                        safety_review=not is_dm,
+                        message_ts=ts,
+                        progress=progress,
+                    ),
+                    user_id=user_id,
+                    channel_id=channel,
+                    thread_ts=root_ts,
+                )
+        except asyncio.CancelledError:
+            logger.info("reaction turn cancelled in %s", conversation)
+            if secret is None:
+                try:
+                    await post(client, channel, "_stopped._", thread_ts=root_ts)
+                except Exception:  # noqa: BLE001
+                    pass
+            return
         if not answer or answer.strip() in {"[NO_REPLY]", "NO_REPLY"}:
             return
         sent = await _post_chunks(
@@ -390,6 +415,8 @@ async def on_reaction_added(event: dict[str, Any], client) -> None:
             runtime.db.mark_thread(channel, root_ts, owner="bot")
     except Exception:
         logger.exception("reaction agent turn failed")
+    finally:
+        await progress.finish()
 
 
 async def _reaction_message(
@@ -525,24 +552,54 @@ async def _handle_dm(event: dict[str, Any], client) -> None:
         await post_ephemeral(client, event["channel"], user_id, nudge)
     if message_ts:
         await react(client, event["channel"], message_ts, "eyes")
+    progress = ProgressReporter(
+        client,
+        event["channel"],
+        reply_thread_ts,
+        enabled=secret is None and progress_enabled(settings, runtime.db, "dm"),
+    )
+    progress.start()
     try:
-        async with runtime.lock(conversation):
-            try:
-                answer = await runtime.agent.reply(
-                    conversation=conversation,
-                    user_id=user_id,
-                    text=text,
-                    channel_id=event.get("channel"),
-                    thread_ts=reply_thread_ts,
-                    is_dm=True,
-                    trigger="dm",
-                    images=images,
-                    secret=secret,
-                    message_ts=message_ts,
-                )
-            except Exception:
-                logger.exception("dm agent turn failed")
-                answer = "something broke on my side. check my logs?"
+        try:
+            async with runtime.lock(conversation):
+                try:
+                    answer = await run_turn(
+                        conversation,
+                        runtime.agent.reply(
+                            conversation=conversation,
+                            user_id=user_id,
+                            text=text,
+                            channel_id=event.get("channel"),
+                            thread_ts=reply_thread_ts,
+                            is_dm=True,
+                            trigger="dm",
+                            images=images,
+                            secret=secret,
+                            message_ts=message_ts,
+                            progress=progress,
+                        ),
+                        user_id=user_id,
+                        channel_id=event.get("channel") or "",
+                        thread_ts=reply_thread_ts,
+                    )
+                except asyncio.CancelledError:
+                    logger.info("dm turn cancelled in %s", conversation)
+                    if secret is None:
+                        try:
+                            await post(
+                                client,
+                                event["channel"],
+                                "_stopped._",
+                                thread_ts=reply_thread_ts,
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
+                    return
+                except Exception:
+                    logger.exception("dm agent turn failed")
+                    answer = "something broke on my side. check my logs?"
+        finally:
+            await progress.finish()
         if not answer or answer.strip() in {"[NO_REPLY]", "NO_REPLY"}:
             return
         sent = await _post_chunks(
@@ -1020,25 +1077,47 @@ async def _handle_channel(
 
     if message_ts and trigger in {"mention", "mpim_mention", "named", "thread_followup"}:
         await react(client, channel, message_ts, "eyes")
+    progress = ProgressReporter(
+        client,
+        channel,
+        reply_thread_ts,
+        enabled=progress_enabled(settings, runtime.db, trigger),
+    )
+    progress.start()
     posted = False
     try:
-        async with runtime.lock(conversation):
-            answer = await runtime.agent.reply(
-                conversation=conversation,
-                user_id=user_id,
-                text=text,
-                channel_id=channel,
-                thread_ts=reply_thread_ts,
-                is_dm=False,
-                is_mpim=event.get("channel_type") == "mpim",
-                trigger=trigger,
-                jev=jev,
-                images=images,
-                context=context,
-                public_veto=event.get("channel_type") == "channel",
-                safety_review=True,
-                message_ts=message_ts,
-            )
+        try:
+            async with runtime.lock(conversation):
+                answer = await run_turn(
+                    conversation,
+                    runtime.agent.reply(
+                        conversation=conversation,
+                        user_id=user_id,
+                        text=text,
+                        channel_id=channel,
+                        thread_ts=reply_thread_ts,
+                        is_dm=False,
+                        is_mpim=event.get("channel_type") == "mpim",
+                        trigger=trigger,
+                        jev=jev,
+                        images=images,
+                        context=context,
+                        public_veto=event.get("channel_type") == "channel",
+                        safety_review=True,
+                        message_ts=message_ts,
+                        progress=progress,
+                    ),
+                    user_id=user_id,
+                    channel_id=channel,
+                    thread_ts=reply_thread_ts,
+                )
+        except asyncio.CancelledError:
+            logger.info("channel turn cancelled in %s", conversation)
+            try:
+                await post(client, channel, "_stopped._", thread_ts=reply_thread_ts)
+            except Exception:  # noqa: BLE001 - the notice is best effort
+                pass
+            return False
         if not answer or answer.strip() in {"[NO_REPLY]", "NO_REPLY"}:
             return False
         await _post_chunks(client, channel, answer, thread_ts=reply_thread_ts)
@@ -1054,6 +1133,7 @@ async def _handle_channel(
         )
         posted = True
     finally:
+        await progress.finish()
         if message_ts and trigger in {"mention", "mpim_mention", "named", "thread_followup"}:
             await unreact(client, channel, message_ts, "eyes")
     return posted

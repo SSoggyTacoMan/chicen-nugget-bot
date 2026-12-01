@@ -373,6 +373,7 @@ class Agent:
         client: AsyncWebClient | None = None,
         secret: Any | None = None,
         message_ts: str | None = None,
+        progress: Any | None = None,
     ) -> str:
         """Run one agent turn (with tools) and persist both sides of it."""
         if not self.settings.ai_enabled:
@@ -648,6 +649,7 @@ class Agent:
                 }
                 messages.append(payload)
                 for call in tool_calls:
+                    await self._progress_step(progress, call.function.name)
                     try:
                         args = json.loads(call.function.arguments or "{}")
                     except json.JSONDecodeError:
@@ -664,6 +666,7 @@ class Agent:
                     code_mode = True
 
             if stalled or not answer:
+                await self._progress_step(progress, "final_answer")
                 answer = await self._final_answer(
                     messages,
                     user_id=user_id,
@@ -727,6 +730,17 @@ class Agent:
         }:
             return "hmm, i blanked. try again?"
         return ""
+
+    async def _progress_step(self, progress: Any | None, tool_name: str) -> None:
+        """Best-effort status update; never let presentation break a turn."""
+        if progress is None:
+            return
+        try:
+            from bot.features.progress import progress_label
+
+            await progress.step(progress_label(tool_name))
+        except Exception:  # noqa: BLE001 - progress is not part of the answer
+            logger.debug("progress update failed", exc_info=True)
 
     def _visible_tool_names(
         self,

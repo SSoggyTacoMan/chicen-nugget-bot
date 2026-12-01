@@ -1,0 +1,122 @@
+import asyncio
+
+import pytest
+
+from bot.ai.turns import TurnRegistry, registry, run_turn
+
+
+def test_registry_cancel_respects_the_owner():
+    async def main():
+        registry.reset()
+        started = asyncio.Event()
+
+        async def work():
+            started.set()
+            await asyncio.Event().wait()
+
+        task = asyncio.create_task(work())
+        await started.wait()
+        registry.register(
+            "ch:C1:1.2",
+            task,
+            user_id="U1",
+            channel_id="C1",
+            thread_ts="1.2",
+        )
+        assert registry.get("ch:C1:1.2") is not None
+        assert registry.cancel_conversation("ch:C1:1.2", user_id="U2") is False
+        assert task.cancelled() is False
+        assert registry.cancel_conversation("ch:C1:1.2", user_id="U1") is True
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert registry.get("ch:C1:1.2") is None
+        registry.reset()
+
+    asyncio.run(main())
+
+
+def test_registry_admin_can_cancel_anyone():
+    async def main():
+        registry.reset()
+        started = asyncio.Event()
+
+        async def work():
+            started.set()
+            await asyncio.Event().wait()
+
+        task = asyncio.create_task(work())
+        await started.wait()
+        registry.register(
+            "ch:C1:9.9",
+            task,
+            user_id="U1",
+            channel_id="C1",
+            thread_ts="9.9",
+        )
+        assert registry.cancel_for(
+            channel_id="C1", thread_ts=None, user_id="U_ADMIN", is_admin=True
+        ) == 1
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        registry.reset()
+
+    asyncio.run(main())
+
+
+def test_registry_dm_scan_only_hits_the_caller():
+    async def main():
+        registry.reset()
+        started = asyncio.Event()
+
+        async def work():
+            started.set()
+            await asyncio.Event().wait()
+
+        mine = asyncio.create_task(work())
+        theirs = asyncio.create_task(work())
+        await started.wait()
+        registry.register(
+            "dm:U1", mine, user_id="U1", channel_id="D1", thread_ts=None
+        )
+        registry.register(
+            "dm:U2", theirs, user_id="U2", channel_id="D2", thread_ts=None
+        )
+        assert registry.cancel_for(
+            channel_id="D1", thread_ts=None, user_id="U1"
+        ) == 1
+        with pytest.raises(asyncio.CancelledError):
+            await mine
+        assert theirs.cancelled() is False
+        theirs.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await theirs
+        registry.reset()
+
+    asyncio.run(main())
+
+
+def test_run_turn_unregisters_when_done():
+    async def main():
+        registry.reset()
+
+        async def answer():
+            return "hello"
+
+        result = await run_turn(
+            "dm:U1",
+            answer(),
+            user_id="U1",
+            channel_id="D1",
+            thread_ts=None,
+        )
+        assert result == "hello"
+        assert registry.get("dm:U1") is None
+        assert registry.all() == []
+
+    asyncio.run(main())
+
+
+def test_registry_bounds_to_one_turn_per_conversation():
+    reg = TurnRegistry()
+    assert reg.all() == []
+    reg.reset()

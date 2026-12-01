@@ -1,0 +1,60 @@
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+from bot.features.progress import (
+    ProgressReporter,
+    progress_enabled,
+    progress_label,
+)
+
+
+def test_progress_labels_are_human():
+    assert progress_label("search_slack") == "searching Slack"
+    assert progress_label("fetch_url") == "reading a page"
+    assert progress_label("mcp__github__list_issues") == "calling a connected tool"
+    assert progress_label("what_is_this") == "working on it"
+
+
+def test_progress_disabled_for_ambient_and_setting():
+    db = MagicMock()
+    db.kv_get.return_value = None
+    assert progress_enabled(MagicMock(), db, "mention") is True
+    assert progress_enabled(MagicMock(), db, "ambient") is False
+    db.kv_get.return_value = "false"
+    assert progress_enabled(MagicMock(), db, "dm") is False
+    db.kv_get.return_value = "true"
+    assert progress_enabled(MagicMock(), db, "dm") is True
+
+
+def test_reporter_posts_updates_and_deletes():
+    async def main():
+        client = AsyncMock()
+        client.chat_postMessage.return_value = SimpleNamespace(data={"ts": "9.1"})
+        reporter = ProgressReporter(client, "C1", "1.2", delay=0)
+        reporter.start()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        await reporter.step("searching Slack")
+        await reporter.finish()
+
+        client.chat_postMessage.assert_awaited_once()
+        client.chat_update.assert_awaited_once()
+        client.chat_delete.assert_awaited_once()
+        assert "searching Slack" in client.chat_update.await_args.kwargs["text"]
+
+    asyncio.run(main())
+
+
+def test_disabled_reporter_never_touches_slack():
+    async def main():
+        client = AsyncMock()
+        reporter = ProgressReporter(client, "C1", None, delay=0, enabled=False)
+        reporter.start()
+        await reporter.step("searching")
+        await reporter.finish()
+        client.chat_postMessage.assert_not_awaited()
+        client.chat_update.assert_not_awaited()
+        client.chat_delete.assert_not_awaited()
+
+    asyncio.run(main())

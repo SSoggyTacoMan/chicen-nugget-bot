@@ -33,6 +33,7 @@ if something feels off, `/nugget doctor` is the first stop. it checks scopes, to
 - timers, alarms, reminders, tasks and durable notes for boi and the bot
 - post-huddle summaries from slack ai notes
 - ordered fallback models on any OpenAI- or Anthropic-compatible endpoint when the main provider is unavailable, with per-model tool calling
+- `/nugget stop` cancels the reply that is running in this thread, and slow turns show one temporary status line instead of silence
 - `/nugget mute` stops every reply to you until you unmute. a message starting with `# ` is ignored, always, as a one-message opt-out
 
 ## how it fits
@@ -509,6 +510,15 @@ message shortcuts: **explain this** and **summarize thread**. both answer in the
 - `thread_permalink` returns a shareable link. `send_dm` forwards the tldr and link to someone.
 - knobs: `THREAD_SUMMARY_MAX_MESSAGES` (default 2000), `THREAD_SUMMARY_CHUNK_CHARS` (default 14000, the slice size for compression and deep scans) and `AI_THREAD_SUMMARY_CHANNELS` (empty = owner/admin only; comma ids or `*` for members). admins still need `ADMIN_PRIVATE_ACCESS` outside those channels.
 
+## turn control
+
+a model turn can take a while when it is reading a long thread or running code. two small things keep that from feeling broken:
+
+- `/nugget stop` cancels the turn running in this thread. the conversation lock is released, the temporary status message is removed, and the bot posts a one-line `_stopped._` in the thread. admins can stop any turn in the channel; everyone else can only stop their own. the same registry covers mentions, DMs, reactions and message shortcuts (`bot/ai/turns.py`).
+- a slow turn posts one italic status line after 3 seconds and edits it in place as tools run ("searching Slack", "reading a page", "running code"), then deletes it when the answer lands. fast turns never create it. ambient and thread-follow-up turns stay silent. turn it off with `/nugget config progress_messages false`.
+
+nothing is cancelled on restart because there is nothing left to cancel; a stopped turn is not retried automatically.
+
 ## the jev gate
 
 a bot that replies to everything is noise. jev is a typed classifier, not another chat model. for an unaddressed message it answers seven questions in one pass:
@@ -573,6 +583,7 @@ everything lives under `/nugget`. `/nugget help` is the full list.
 | `/nugget` | random nugget fact | anyone |
 | `/nugget help` | command list | anyone |
 | `/nugget ping` | bot and slack api latency | anyone |
+| `/nugget stop` | cancel the turn running in this thread | anyone |
 | `/nugget id` | ids and flags for this channel | anyone |
 | `/nugget access` | open the tier-2 request modal | anyone |
 | `/nugget reminder <when> <text>` | create a reminder | anyone |
@@ -745,6 +756,7 @@ bot/
   user_gateway.py          user websocket, typing, dedup
   ai/
     agent.py               prompt, history, tool loop, model routing
+    turns.py               active-turn registry and cancellation
     memory.py              embeddings and semantic memory
     tools.py               tool registry and implementations
     sandbox.py             workspaces and background jobs
@@ -753,6 +765,8 @@ bot/
   features/
     agent.py               mention, dm, thread, reaction and group dm handling
     shortcuts.py           message shortcuts
+    progress.py            one editable status message for slow turns
+    stop.py                /nugget stop
     scheduler.py           reminders, digest, recaps
     watchers.py            github ci watcher
     retention.py           storage cleanup

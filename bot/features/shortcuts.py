@@ -7,7 +7,9 @@ import logging
 from typing import Any
 
 from bot.ai.limits import user_retry_after
+from bot.ai.turns import run_turn
 from bot.features import dm_chats
+from bot.features.progress import ProgressReporter, progress_enabled
 from bot.runtime import runtime
 from bot.slack_api import message_text, post
 from bot.utils.text import (
@@ -80,22 +82,45 @@ async def _run_shortcut(
         secret is not None
         and getattr(runtime.settings, "secret_chat_discreet", True)
     )
+    progress = ProgressReporter(
+        client,
+        channel,
+        root_ts,
+        enabled=secret is None and progress_enabled(runtime.settings, runtime.db, "shortcut"),
+    )
+    progress.start()
     try:
-        async with runtime.lock(conversation):
-            answer = await runtime.agent.reply(
-                conversation=conversation,
-                user_id=user_id,
-                text=(prefix + text)[:6000],
-                channel_id=channel,
-                thread_ts=root_ts,
-                is_dm=is_dm,
-                trigger="shortcut",
-                client=client,
-                secret=secret,
-                public_veto=not is_dm,
-                safety_review=not is_dm,
-                message_ts=ts,
-            )
+        try:
+            async with runtime.lock(conversation):
+                answer = await run_turn(
+                    conversation,
+                    runtime.agent.reply(
+                        conversation=conversation,
+                        user_id=user_id,
+                        text=(prefix + text)[:6000],
+                        channel_id=channel,
+                        thread_ts=root_ts,
+                        is_dm=is_dm,
+                        trigger="shortcut",
+                        client=client,
+                        secret=secret,
+                        public_veto=not is_dm,
+                        safety_review=not is_dm,
+                        message_ts=ts,
+                        progress=progress,
+                    ),
+                    user_id=user_id,
+                    channel_id=channel,
+                    thread_ts=root_ts,
+                )
+        except asyncio.CancelledError:
+            logger.info("shortcut turn cancelled in %s", conversation)
+            if secret is None:
+                try:
+                    await post(client, channel, "_stopped._", thread_ts=root_ts)
+                except Exception:  # noqa: BLE001
+                    pass
+            return
         if not answer or answer.strip() in {"[NO_REPLY]", "NO_REPLY"}:
             return
         max_fragments, delay = chunk_options(runtime.settings)
@@ -123,3 +148,5 @@ async def _run_shortcut(
             runtime.db.mark_thread(channel, root_ts, owner="bot")
     except Exception:
         logger.exception("message shortcut failed")
+    finally:
+        await progress.finish()

@@ -59,6 +59,7 @@ from bot.features.nuggets import cmd_nugget
 from bot.features.polls import cmd_poll, cmd_pollclose
 from bot.features.recaps import cmd_recap
 from bot.features.setup import cmd_setup
+from bot.features.stop import cmd_stop
 from bot.features.welcomer import cmd_pinggroup
 from bot.slack_api import post_ephemeral
 
@@ -135,6 +136,8 @@ SUBCOMMANDS: dict[str, Handler] = {
     "exportemoji": cmd_emoji,
     "emoji_export": cmd_emoji,
     "emoji-export": cmd_emoji,
+    "stop": cmd_stop,
+    "cancelrun": cmd_stop,
     "mute": cmd_mute,
     "optout": cmd_mute,
     "unmute": cmd_unmute,

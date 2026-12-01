@@ -35,7 +35,7 @@ this MIT repo.
 
 | phase | feature | status |
 |---|---|---|
-| 1 | turn control and progress | planned |
+| 1 | turn control and progress | done |
 | 2 | lazy tools (`find_tools`) | planned |
 | 3 | feedback and `/nugget quality` | planned |
 | 4 | delegated research and code exploration | planned |
