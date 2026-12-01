@@ -55,6 +55,7 @@ from bot.features.dm_chats import (
 )
 from bot.features.doctor import cmd_doctor
 from bot.features.feedback import cmd_quality
+from bot.features.help import cmd_faq, cmd_helpchannel
 from bot.features.huddles import cmd_huddle
 from bot.features.nuggets import cmd_nugget
 from bot.features.polls import cmd_poll, cmd_pollclose
@@ -139,6 +140,9 @@ SUBCOMMANDS: dict[str, Handler] = {
     "emoji-export": cmd_emoji,
     "stop": cmd_stop,
     "quality": cmd_quality,
+    "faq": cmd_faq,
+    "helpchannel": cmd_helpchannel,
+    "helpchannels": cmd_helpchannel,
     "ratings": cmd_quality,
     "feedback": cmd_quality,
     "cancelrun": cmd_stop,

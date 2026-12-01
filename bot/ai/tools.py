@@ -35,7 +35,7 @@ from urllib.parse import quote, urlencode, urlparse
 import httpx
 from slack_sdk.web.async_client import AsyncWebClient
 
-from bot import ambient, emoji_export, image_access, integrations
+from bot import ambient, emoji_export, image_access, integrations, slack_canvas
 from bot.ai import images, tts
 from bot.ai.browser import BrowserError, BrowserManager
 from bot.ai.gate import Gate
@@ -449,7 +449,8 @@ _TOOL_ALIASES: dict[str, tuple[str, ...]] = {
     "mail": ("gmail", "check_emails"),
     "inbox": ("gmail", "check_emails"),
     "drive": ("google_drive",),
-    "document": ("google_drive", "ocr_document"),
+    "document": ("google_drive", "ocr_document", "canvas_read"),
+    "canvas": ("canvas_read", "canvas_create", "canvas_edit", "canvas_sections", "canvas_list"),
     "pdf": ("ocr_document",),
     "ocr": ("ocr_document",),
     "browser": ("browser",),
@@ -500,6 +501,7 @@ _TOOL_ALIASES: dict[str, tuple[str, ...]] = {
     "setup": ("integration_setup",),
     "connect": ("integration_setup",),
     "api": ("api_request",),
+    "faq": ("faq_lookup",),
 }
 
 _TOOL_STOP_WORDS = {
@@ -692,6 +694,7 @@ class Toolbox:
             "taco_recipe",
             "urban_dict",
             "manage_tasks",
+            "faq_lookup",
         }
     )
 
@@ -709,6 +712,11 @@ class Toolbox:
     DEFERRED_TOOLS: frozenset[str] = frozenset(
         {
             "manage_channel",
+            "canvas_read",
+            "canvas_create",
+            "canvas_edit",
+            "canvas_sections",
+            "canvas_list",
             "slack_activity",
             "google_calendar",
             "gmail",
@@ -872,6 +880,72 @@ class Toolbox:
             }
 
         tools = [
+            tool(
+                "faq_lookup",
+                "Search the workspace FAQ for question/answer entries relevant to a query. Use it before saying a policy or process is unknown.",
+                {
+                    "query": {"type": "string", "description": "What the person is asking about."},
+                    "limit": {"type": "integer", "description": "How many entries, 1-10. Default 5."},
+                },
+                ["query"],
+            ),
+            tool(
+                "canvas_read",
+                "Read a Slack canvas by id and return its plain text. Use canvas_list or canvas_sections to find the id/section first.",
+                {
+                    "canvas_id": {"type": "string", "description": "Canvas/file id, like F0123ABCD."},
+                },
+                ["canvas_id"],
+            ),
+            tool(
+                "canvas_list",
+                "List Slack canvases, optionally in one channel.",
+                {
+                    "channel": {"type": "string", "description": "Channel id or #name. Omit for all visible canvases."},
+                    "limit": {"type": "integer", "description": "How many to return, 1-100. Default 30."},
+                },
+                [],
+            ),
+            tool(
+                "canvas_create",
+                "Create a standalone Slack canvas, optionally shared into a channel, or create a channel's Canvas tab. "
+                "Canvas mentions use ![](@U123) and ![](#C123), not <@U123>.",
+                {
+                    "mode": {"type": "string", "enum": ["standalone", "channel"], "description": "standalone (default) or the channel Canvas tab."},
+                    "title": {"type": "string", "description": "Canvas title."},
+                    "markdown": {"type": "string", "description": "Initial content as markdown."},
+                    "channel": {"type": "string", "description": "Channel id or #name to share into / create the tab in."},
+                },
+                [],
+            ),
+            tool(
+                "canvas_edit",
+                "Edit a Slack canvas with ordered changes: insert at start/end/before/after a section, replace, or delete. "
+                "Use canvas_sections first to find section ids. This asks for approval.",
+                {
+                    "canvas_id": {"type": "string", "description": "Canvas/file id."},
+                    "changes": {
+                        "type": "array",
+                        "description": "Ordered change objects, each with operation and document_content or section_id.",
+                        "items": {"type": "object"},
+                    },
+                },
+                ["canvas_id", "changes"],
+            ),
+            tool(
+                "canvas_sections",
+                "Find section ids in a Slack canvas by heading type and/or contained text. Use before canvas_edit.",
+                {
+                    "canvas_id": {"type": "string", "description": "Canvas/file id."},
+                    "section_types": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": ["any_header", "h1", "h2", "h3"]},
+                        "description": "Heading types to match.",
+                    },
+                    "contains_text": {"type": "string", "description": "Text to look for."},
+                },
+                ["canvas_id"],
+            ),
             tool(
                 "delegate",
                 "Hand a multi-step research or codebase question to a separate read-only helper. "
@@ -2163,6 +2237,132 @@ class Toolbox:
             return _error(f"tool failed: {exc}")
 
     # ------------------------------------------------------------------ tools
+    def _canvas_token(self, ctx: ToolContext) -> str:
+        token = str(getattr(ctx.settings, "slack_bot_token", "") or "")
+        if not token:
+            token = str(getattr(ctx.bot_client, "token", "") or "")
+        return token
+
+    async def _tool_faq_lookup(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        query = str(args.get("query") or "").strip()
+        if not query:
+            return _error("query is required")
+        try:
+            limit = max(1, min(10, int(args.get("limit") or 5)))
+        except (TypeError, ValueError):
+            limit = 5
+        entries = ctx.db.search_faq(query, limit=limit)
+        if not entries:
+            return _json(
+                {
+                    "entries": [],
+                    "hint": "no FAQ entry matched. a human should answer, or add one with /nugget faq add.",
+                }
+            )
+        return _json(
+            {
+                "entries": [
+                    {
+                        "id": row["id"],
+                        "question": row["question"],
+                        "answer": row["answer"],
+                    }
+                    for row in entries
+                ]
+            }
+        )
+
+    async def _tool_canvas_read(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can read canvases")
+        canvas_id = str(args.get("canvas_id") or "").strip()
+        if not canvas_id:
+            return _error("canvas_id is required")
+        try:
+            data = await slack_canvas.read_canvas(
+                ctx.client, canvas_id, token=self._canvas_token(ctx)
+            )
+        except slack_canvas.CanvasError as exc:
+            return _error(str(exc))
+        return _json(
+            {
+                "canvas_id": data["id"],
+                "title": data.get("title", ""),
+                "text": data.get("text", "")[:MAX_TOOL_RESULT],
+            }
+        )
+
+    async def _tool_canvas_list(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can list canvases")
+        raw = str(args.get("channel") or "").strip()
+        channel_id = (await self._resolve_channel(ctx, raw)) if raw else None
+        try:
+            limit = max(1, min(100, int(args.get("limit") or 30)))
+        except (TypeError, ValueError):
+            limit = 30
+        try:
+            files = await slack_canvas.list_canvases(
+                ctx.client, channel_id=channel_id, limit=limit
+            )
+        except slack_canvas.CanvasError as exc:
+            return _error(str(exc))
+        return _json(files)
+
+    async def _tool_canvas_create(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can create canvases")
+        mode = str(args.get("mode") or "standalone").strip().lower()
+        if mode not in {"standalone", "channel"}:
+            return _error("mode must be standalone or channel")
+        raw = str(args.get("channel") or "").strip()
+        channel_id = (await self._resolve_channel(ctx, raw)) if raw else ctx.channel_id
+        try:
+            data = await slack_canvas.create_canvas(
+                ctx.client,
+                title=str(args.get("title") or "").strip() or None,
+                markdown=str(args.get("markdown") or "").strip() or None,
+                mode=mode,
+                channel_id=channel_id,
+            )
+        except slack_canvas.CanvasError as exc:
+            return _error(str(exc))
+        return _json(data)
+
+    async def _tool_canvas_edit(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can edit canvases")
+        canvas_id = str(args.get("canvas_id") or "").strip()
+        changes = args.get("changes")
+        if not canvas_id or not isinstance(changes, list) or not changes:
+            return _error("canvas_id and a non-empty changes list are required")
+        try:
+            await slack_canvas.edit_canvas(ctx.client, canvas_id, changes)
+        except slack_canvas.CanvasError as exc:
+            return _error(str(exc))
+        return _json({"edited": canvas_id, "changes": len(changes)})
+
+    async def _tool_canvas_sections(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can inspect canvases")
+        canvas_id = str(args.get("canvas_id") or "").strip()
+        if not canvas_id:
+            return _error("canvas_id is required")
+        types = args.get("section_types")
+        contains = str(args.get("contains_text") or "").strip()
+        criteria: dict[str, Any] = {}
+        if isinstance(types, list) and types:
+            criteria["section_types"] = [str(item) for item in types]
+        if contains:
+            criteria["contains_text"] = contains
+        if not criteria:
+            return _error("section_types or contains_text is required")
+        try:
+            sections = await slack_canvas.lookup_sections(ctx.client, canvas_id, criteria)
+        except slack_canvas.CanvasError as exc:
+            return _error(str(exc))
+        return _json({"canvas_id": canvas_id, "sections": sections})
+
     async def _tool_delegate(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if ctx.delegate_depth >= 1:
             return _error("a subagent cannot delegate again")

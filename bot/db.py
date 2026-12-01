@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sqlite3
 import struct
 import threading
@@ -204,6 +205,23 @@ CREATE TABLE IF NOT EXISTS pending_actions (
 );
 CREATE INDEX IF NOT EXISTS idx_pending_actions_status
     ON pending_actions (status, expires_at);
+
+CREATE TABLE IF NOT EXISTS faq_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    question TEXT NOT NULL,
+    answer TEXT NOT NULL,
+    section_id TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS help_channels (
+    channel_id TEXT PRIMARY KEY,
+    mode TEXT NOT NULL DEFAULT 'ask',
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS feedback (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1271,6 +1289,81 @@ class Database:
             "DELETE FROM dm_secret_threads WHERE created_at < ?",
             (cutoff,),
         )
+
+    # -------------------------------------------------------------------- faq
+    def add_faq(
+        self,
+        question: str,
+        answer: str,
+        *,
+        section_id: str = "",
+        created_by: str = "",
+    ) -> int:
+        return self._write(
+            "INSERT INTO faq_entries (question, answer, section_id, created_by, created_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (question.strip(), answer.strip(), section_id or "", created_by or "", iso()),
+        )
+
+    def list_faq(self, limit: int = 200) -> list[dict[str, Any]]:
+        return self._all(
+            "SELECT * FROM faq_entries ORDER BY id LIMIT ?", (max(1, limit),)
+        )
+
+    def faq_entry(self, faq_id: int) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM faq_entries WHERE id = ?", (faq_id,))
+
+    def delete_faq(self, faq_id: int) -> bool:
+        return self._execute("DELETE FROM faq_entries WHERE id = ?", (faq_id,)) > 0
+
+    def clear_faq(self) -> int:
+        return self._execute("DELETE FROM faq_entries")
+
+    def search_faq(self, query: str, limit: int = 5) -> list[dict[str, Any]]:
+        words = {
+            word
+            for word in re.findall(r"[a-z0-9]+", (query or "").lower())
+            if len(word) > 2
+        }
+        if not words:
+            return []
+        rows = self.list_faq(500)
+        scored: list[tuple[int, dict[str, Any]]] = []
+        for row in rows:
+            haystack = f"{row.get('question', '')} {row.get('answer', '')}".lower()
+            score = sum(1 for word in words if word in haystack)
+            if score:
+                scored.append((score, row))
+        scored.sort(key=lambda item: item[0], reverse=True)
+        return [row for _score, row in scored[: max(1, limit)]]
+
+    # --------------------------------------------------------- help channels
+    def add_help_channel(
+        self, channel_id: str, mode: str = "ask", created_by: str = ""
+    ) -> None:
+        self._write(
+            "INSERT INTO help_channels (channel_id, mode, created_by, created_at) "
+            "VALUES (?, ?, ?, ?) ON CONFLICT(channel_id) DO UPDATE SET "
+            "mode = excluded.mode",
+            (channel_id, mode or "ask", created_by or "", iso()),
+        )
+
+    def remove_help_channel(self, channel_id: str) -> bool:
+        return (
+            self._execute("DELETE FROM help_channels WHERE channel_id = ?", (channel_id,))
+            > 0
+        )
+
+    def list_help_channels(self) -> list[dict[str, Any]]:
+        return self._all("SELECT * FROM help_channels ORDER BY channel_id")
+
+    def help_channel(self, channel_id: str) -> dict[str, Any] | None:
+        return self._one(
+            "SELECT * FROM help_channels WHERE channel_id = ?", (channel_id,)
+        )
+
+    def is_help_channel(self, channel_id: str) -> bool:
+        return self.help_channel(channel_id) is not None
 
     # --------------------------------------------------------- pending actions
     def create_pending_action(

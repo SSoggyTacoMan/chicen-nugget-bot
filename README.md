@@ -29,6 +29,8 @@ if something feels off, `/nugget doctor` is the first stop. it checks scopes, to
 - answer feedback: 👍/👎 reactions on a bot reply are stored with the model, tools, latency and cost that produced it, and `/nugget quality` reports the last 7 days
 - delegated helpers: `delegate` runs a separate read-only research or code-exploration loop and returns a compact brief instead of filling the main thread with every lookup
 - approval cards: destructive tool calls (GitHub writes, non-GET API requests, memory deletion, sandbox deletion, config changes) stop at an Approve/Deny card that only the requester or owner can click
+- help-channel first pass: an opt-in channel offers the asker a beta AI answer grounded in the FAQ and the thread, with citations and a human-still-confirms label; the bot never answers or resolves on its own
+- Slack canvases and a workspace FAQ: read/create/edit canvases, and import a canvas's question/answer pairs into `/nugget faq`
 - posting in the owner's name, either as a customized bot message or from their real account
 - jev, a small classifier that decides whether an unaddressed message deserves a reply
 - images, charts, powerpoint decks, recaps and polls
@@ -415,7 +417,8 @@ the split lives in `Toolbox.DEFERRED_TOOLS` (`bot/ai/tools.py`). new tools are a
 | memory | `remember`, `recall`, `forget`, `search_memory`, `manage_tasks`, `remind`, `timer`, `alarm`, `list_reminders`, `cancel_reminder` |
 | media | `generate_image`, `speak`, `make_chart`, `make_deck`, `export_emoji` |
 | misc | `get_weather`, `public_holidays`, `roll_dice`, `dog_fact`, `taco_recipe`, `urban_dict` (dm only), `nugget_fact` |
-| meta | `find_tools` (loads any deferred tool for this turn), `delegate` (read-only helper), `submit_feedback` |
+| canvas | `canvas_read`, `canvas_list`, `canvas_create`, `canvas_edit`, `canvas_sections` |
+| meta | `find_tools` (loads any deferred tool for this turn), `delegate` (read-only helper), `submit_feedback`, `faq_lookup` |
 
 owner and admin checks happen in code against the real slack sender. the prompt can't grant permissions on its own. tools whose integration isn't connected are omitted from the model's tool list entirely.
 
@@ -536,6 +539,23 @@ a tool call that changes something outside the sandbox does not run on the model
 
 the gated set is GitHub writes, non-GET/HEAD/OPTIONS `api_request`, `forget`, sandbox deletion, `bot_config` sets/resets, image-access changes and channel leave/create. reads, searches and normal chat tools never ask. the model gets a `pending_approval` tool result and is told to say the card is waiting, not that the action happened. approval rows live in SQLite, so a restart cannot turn a pending action into a surprise.
 
+## help channels and the FAQ
+
+a help channel is opt-in. `/nugget helpchannel add #help` stores it; `/nugget helpchannel remove #help` turns it off. `mode=ask` (the default) means the bot never answers a question by itself. On a new top-level question it posts an ephemeral card to the asker only: "get an AI first pass". The asker can start it, a bystander cannot.
+
+the first pass is grounded in two things: the thread as it exists at that moment, and the top FAQ entries that match the question. It gets a short prompt with hard rules: at most three sentences, no outside facts for policies/prices/dates, no invented channels or links, no "resolved", no closing the thread. The answer is labelled beta, gets 👍/👎 reactions and an "Ask AI again" button, and is stored for `/nugget quality`. If the thread has not changed since the last pass, it says so instead of re-answering.
+
+the FAQ lives in SQLite, not in the prompt:
+
+```text
+/nugget faq add How do I verify? | Use Hack Club Auth.
+/nugget faq list
+/nugget faq remove 3
+/nugget faq import F0123ABCD
+```
+
+`import` reads a canvas, pulls question/answer pairs out of top-level bullets with nested answers or headings followed by paragraphs, and replaces the table. Canvas reading uses `files.info` and the private download URL. Creating and editing canvases need Slack's `canvases:read` and `canvases:write` scopes, which are in the manifest now; reinstall the app after adding them. `faq_lookup` is a normal model tool too, so ordinary chats can use the same table.
+
 ## answer quality
 
 a rating is a reaction, not another bot message: 👍 (or `+1`) and 👎 (or `-1`) on an answer from either identity are written to the `feedback` table. the row keeps the model, tool names, latency and estimated spend that produced the answer, so a rating is attributable after the fact. the first rating per person per message wins space; changing the reaction updates it.
@@ -610,6 +630,8 @@ everything lives under `/nugget`. `/nugget help` is the full list.
 | `/nugget ping` | bot and slack api latency | anyone |
 | `/nugget stop` | cancel the turn running in this thread | anyone |
 | `/nugget quality [7d]` | answer ratings, latency, spend and top tools | admin |
+| `/nugget faq [list|add|remove|import]` | manage the FAQ used by help-channel first passes | admin |
+| `/nugget helpchannel [list|add|remove]` | opt a channel into the asker-triggered AI first pass | admin |
 | `/nugget id` | ids and flags for this channel | anyone |
 | `/nugget access` | open the tier-2 request modal | anyone |
 | `/nugget reminder <when> <text>` | create a reminder | anyone |
@@ -779,6 +801,7 @@ bot/
   emoji_export.py          custom emoji lookup, png rendering and private delivery
   handlers.py              socket mode event registration
   slack_api.py             post, react, upload, retries
+  slack_canvas.py          canvas read/write and FAQ-canvas parsing
   user_gateway.py          user websocket, typing, dedup
   ai/
     agent.py               prompt, history, tool loop, model routing
@@ -796,6 +819,7 @@ bot/
     stop.py                /nugget stop
     feedback.py            ratings, model reports and /nugget quality
     approvals.py           approval cards for destructive tool calls
+    help.py                FAQ commands, help channels and the AI first pass
     scheduler.py           reminders, digest, recaps
     watchers.py            github ci watcher
     retention.py           storage cleanup

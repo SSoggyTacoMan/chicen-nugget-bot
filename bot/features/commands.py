@@ -48,6 +48,8 @@ HELP = """*{bot}: everything lives under `/nugget`*
 • `/nugget ping` - check I'm alive
 • `/nugget stop` - cancel the reply I'm working on in this thread
 • `/nugget quality [7d]` - admin: answer ratings, latency, spend and top tools
+• `/nugget faq [list|add|remove|import]` - admin: the FAQ used for help-channel first passes
+• `/nugget helpchannel [list|add|remove]` - admin: enable the AI first pass in a help channel
 • `/nugget id` - show channel/user ids
 • `/nugget whois @someone`
 

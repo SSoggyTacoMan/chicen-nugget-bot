@@ -7,6 +7,7 @@ from bot.features import (
     agent,
     approvals,
     dm_chats,
+    help as help_feature,
     polls,
     recaps,
     router,
@@ -27,6 +28,7 @@ def register(app) -> None:
     welcomer.register(app)
     access.register(app)
     approvals.register(app)
+    help_feature.register(app)
     polls.register(app)
     threads.register(app)
     recaps.register(app)

@@ -976,6 +976,12 @@ async def _maybe_ambient(event: dict[str, Any], client) -> None:
 
     if not channel or not user_id or not text:
         return
+    from bot.features.help import is_help_channel
+
+    if is_help_channel(runtime.db, channel):
+        # The help flow owns top-level questions; it offers a first pass only
+        # when the asker asks for one. Ambient replies would double up.
+        return
     if runtime.db is not None and runtime.db.is_opted_out(user_id):
         return
     if runtime.agent is None or runtime.gate is None or not settings.ai_enabled:

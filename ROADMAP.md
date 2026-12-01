@@ -40,7 +40,7 @@ this MIT repo.
 | 3 | feedback and `/nugget quality` | done |
 | 4 | delegated research and code exploration | done |
 | 5 | approval cards for destructive tools | done |
-| 6 | canvas tools, FAQ and help-channel first pass | planned |
+| 6 | canvas tools, FAQ and help-channel first pass | done |
 | 7 | snippets (`?name`) | planned |
 | 8 | on-demand skills | planned |
 | 9 | channel anchors with approvals | planned |
