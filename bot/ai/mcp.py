@@ -33,6 +33,10 @@ class MCPError(RuntimeError):
     """An MCP server failed in a way worth showing to the owner."""
 
 
+class MCPSessionError(MCPError):
+    """The server forgot or rejected the session, so one reinitialize is safe."""
+
+
 def normalize_name(raw: str) -> str:
     name = (raw or "").strip().lower().replace(" ", "-")
     return name if _NAME.match(name) else ""
@@ -112,6 +116,10 @@ async def _post(
             response = await http.post(url, json=payload, headers=headers)
     except (httpx.HTTPError, ValueError) as exc:
         raise MCPError(f"could not reach the MCP server: {exc}") from exc
+    if response.status_code in {404, 410}:
+        raise MCPSessionError(
+            f"the MCP session expired (HTTP {response.status_code}); reinitializing."
+        )
     if response.status_code >= 400:
         raise MCPError(f"the MCP server returned HTTP {response.status_code}.")
     if len(response.content) > MAX_BODY:
@@ -171,7 +179,7 @@ async def list_tools(url: str, token: str) -> list[dict[str, Any]]:
             {"jsonrpc": "2.0", "id": _next_id, "method": "tools/list", "params": {}},
             session=_session_for(url),
         )
-    except MCPError:
+    except MCPSessionError:
         # A stale session should cost one reinitialize, not a broken server.
         _sessions.pop(url, None)
         await initialize(url, token)
@@ -225,7 +233,8 @@ async def call_tool(
             },
             session=_session_for(url),
         )
-    except MCPError:
+    except MCPSessionError:
+        # Never retry a tool error: a mutating call may have already run.
         _sessions.pop(url, None)
         await initialize(url, token)
         _next_id += 1
@@ -259,6 +268,7 @@ async def check_host(url: str) -> None:
 
 __all__ = [
     "MCPError",
+    "MCPSessionError",
     "call_tool",
     "check_host",
     "initialize",

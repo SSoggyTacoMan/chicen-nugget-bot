@@ -936,7 +936,7 @@ don't run debug logging on a shared host. tool arguments and reply text can end 
 
 ## credits
 
-this bot is a remix, not an invention. two projects shaped it a lot, and both are worth a look:
+this bot is a remix, not an invention. these projects shaped it a lot, and all are worth a look:
 
 - **[noodle](https://github.com/MatthiasLubbertsen/noodle)** by **Matthias Lubbertsen** — the biggest inspiration. the jev reply gate (`bot/ai/gate.py`, `bot/ai/jev.py`), semantic/embedding memory (`bot/ai/memory.py`, `bot/db.py`), long-reply paragraph chunking (`bot/utils/text.py`), the `flaron` directory lookup and exa web search/fetch fallback (`bot/ai/tools.py`), the `run_code` tool surface, quiet hours plus the proactive daily cap, the `# ` ignore prefix, and the "own slack account with a typing indicator" idea (`bot/user_gateway.py`) all started there. some of it was adapted, some reimplemented for a python/bolt-async stack.
 - **[novabot-slack](https://github.com/aelithron/novabot-slack)** by **aelithron** — the daily recap flow (public recap → private recap, with a heads-up before it) in `bot/features/recaps.py`, the tier-2 private-channel request flow in `bot/features/access.py`, and the usergroup ping helpers (don't thread on a ping; post a safe 🧵 anchor) in `bot/features/threads.py` are adapted from it.
