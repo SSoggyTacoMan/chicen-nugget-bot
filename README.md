@@ -33,6 +33,7 @@ if something feels off, `/nugget doctor` is the first stop. it checks scopes, to
 - Slack canvases and a workspace FAQ: read/create/edit canvases, and import a canvas's question/answer pairs into `/nugget faq`
 - snippets: `/nugget snippet add welcome hey {user}, welcome!` gives staff a `?welcome` canned reply, with use counts and no deploy
 - on-demand playbooks: long procedures (GitHub, sandboxes, deploy, media) live in `prompts/skills/` and are loaded with `skill_search`/`skill_read` instead of sitting in every prompt
+- channel anchors: a pinned guide that is reposted when a busy channel buries it, with text changes gated behind two admin approvals
 - posting in the owner's name, either as a customized bot message or from their real account
 - jev, a small classifier that decides whether an unaddressed message deserves a reply
 - images, charts, powerpoint decks, recaps and polls
@@ -543,6 +544,12 @@ a tool call that changes something outside the sandbox does not run on the model
 
 the gated set is GitHub writes, non-GET/HEAD/OPTIONS `api_request`, `forget`, sandbox deletion, `bot_config` sets/resets, image-access changes and channel leave/create. reads, searches and normal chat tools never ask. the model gets a `pending_approval` tool result and is told to say the card is waiting, not that the action happened. approval rows live in SQLite, so a restart cannot turn a pending action into a surprise.
 
+## channel anchors
+
+some channels need a short guide that is always the last thing people see. `/nugget anchor propose #channel <text>` creates a proposal; the proposer counts as the first approval, and the default is two admins (`config:anchor_approvals`). a second admin approves with the card or `/nugget anchor approve <id>`, and only then is the new copy posted. proposals expire after 21 days by default (`config:anchor_proposal_expiry_days`).
+
+reposts are triggered by real top-level human messages, coalesced per channel and rate-limited to one per minute. the new anchor is posted and pinned before the old one is unpinned and deleted, so a failure never leaves the channel without a guide. joins, leaves, topic changes and bot messages never trigger a repost. `/nugget anchor off #channel` removes the pinned copy but keeps the text; `/nugget anchor repost #channel` forces one; `/nugget anchor remove #channel` forgets it.
+
 ## playbooks
 
 the always-loaded persona is deliberately not a manual. detailed procedures live in `prompts/skills/*.md` with a name and description in front matter:
@@ -654,6 +661,7 @@ everything lives under `/nugget`. `/nugget help` is the full list.
 | `/nugget faq [list|add|remove|import]` | manage the FAQ used by help-channel first passes | admin |
 | `/nugget helpchannel [list|add|remove]` | opt a channel into the asker-triggered AI first pass | admin |
 | `/nugget snippet [list|add|remove]` | canned replies, triggered with `?name` | staff |
+| `/nugget anchor [status|propose|approve|deny|on|off|repost|remove]` | pinned channel guide with approvals | admin |
 | `/nugget id` | ids and flags for this channel | anyone |
 | `/nugget access` | open the tier-2 request modal | anyone |
 | `/nugget reminder <when> <text>` | create a reminder | anyone |
@@ -843,6 +851,7 @@ bot/
     approvals.py           approval cards for destructive tool calls
     help.py                FAQ commands, help channels and the AI first pass
     snippets.py            `?name` canned replies
+    anchors.py             pinned channel guides with approvals
     skills.py              on-demand playbooks from prompts/skills
     scheduler.py           reminders, digest, recaps
     watchers.py            github ci watcher

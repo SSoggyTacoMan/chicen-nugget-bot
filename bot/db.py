@@ -216,6 +216,39 @@ CREATE TABLE IF NOT EXISTS faq_entries (
     updated_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS anchors (
+    channel_id TEXT PRIMARY KEY,
+    text TEXT NOT NULL DEFAULT '',
+    message_ts TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    updated_by TEXT NOT NULL DEFAULT '',
+    updated_at TEXT,
+    posted_at REAL
+);
+
+CREATE TABLE IF NOT EXISTS anchor_proposals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel_id TEXT NOT NULL,
+    text TEXT NOT NULL,
+    proposed_by TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL,
+    expires_at TEXT,
+    decided_at TEXT,
+    decided_by TEXT,
+    message_channel TEXT,
+    message_ts TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_anchor_proposals_status
+    ON anchor_proposals (channel_id, status);
+
+CREATE TABLE IF NOT EXISTS anchor_approvals (
+    proposal_id INTEGER NOT NULL,
+    user_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (proposal_id, user_id)
+);
+
 CREATE TABLE IF NOT EXISTS snippets (
     name TEXT PRIMARY KEY,
     body TEXT NOT NULL,
@@ -1345,6 +1378,127 @@ class Database:
                 scored.append((score, row))
         scored.sort(key=lambda item: item[0], reverse=True)
         return [row for _score, row in scored[: max(1, limit)]]
+
+    # ---------------------------------------------------------------- anchors
+    def anchor(self, channel_id: str) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM anchors WHERE channel_id = ?", (channel_id,))
+
+    def anchors(self) -> list[dict[str, Any]]:
+        return self._all("SELECT * FROM anchors ORDER BY channel_id")
+
+    def upsert_anchor(
+        self,
+        channel_id: str,
+        text: str,
+        *,
+        message_ts: str | None = None,
+        enabled: bool = True,
+        updated_by: str = "",
+    ) -> None:
+        self._write(
+            "INSERT INTO anchors (channel_id, text, message_ts, enabled, updated_by, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(channel_id) DO UPDATE SET "
+            "text = excluded.text, enabled = excluded.enabled, "
+            "updated_by = excluded.updated_by, updated_at = excluded.updated_at, "
+            "message_ts = COALESCE(excluded.message_ts, anchors.message_ts)",
+            (channel_id, text, message_ts, 1 if enabled else 0, updated_by or "", iso()),
+        )
+
+    def set_anchor_message(self, channel_id: str, message_ts: str) -> None:
+        self._write(
+            "UPDATE anchors SET message_ts = ?, posted_at = ? WHERE channel_id = ?",
+            (message_ts, utcnow().timestamp(), channel_id),
+        )
+
+    def set_anchor_posted_at(self, channel_id: str) -> None:
+        self._write(
+            "UPDATE anchors SET posted_at = ? WHERE channel_id = ?",
+            (utcnow().timestamp(), channel_id),
+        )
+
+    def set_anchor_enabled(self, channel_id: str, enabled: bool) -> None:
+        self._write(
+            "UPDATE anchors SET enabled = ? WHERE channel_id = ?",
+            (1 if enabled else 0, channel_id),
+        )
+
+    def delete_anchor(self, channel_id: str) -> bool:
+        self._execute(
+            "DELETE FROM anchor_approvals WHERE proposal_id IN "
+            "(SELECT id FROM anchor_proposals WHERE channel_id = ?)",
+            (channel_id,),
+        )
+        self._execute("DELETE FROM anchor_proposals WHERE channel_id = ?", (channel_id,))
+        return self._execute("DELETE FROM anchors WHERE channel_id = ?", (channel_id,)) > 0
+
+    def create_anchor_proposal(
+        self,
+        channel_id: str,
+        text: str,
+        proposed_by: str,
+        expires_at: str | None,
+    ) -> int:
+        return self._write(
+            "INSERT INTO anchor_proposals (channel_id, text, proposed_by, status, "
+            "created_at, expires_at) VALUES (?, ?, ?, 'pending', ?, ?)",
+            (channel_id, text, proposed_by, iso(), expires_at),
+        )
+
+    def anchor_proposal(self, proposal_id: int) -> dict[str, Any] | None:
+        return self._one(
+            "SELECT * FROM anchor_proposals WHERE id = ?", (proposal_id,)
+        )
+
+    def pending_anchor_proposal(self, channel_id: str) -> dict[str, Any] | None:
+        return self._one(
+            "SELECT * FROM anchor_proposals WHERE channel_id = ? AND status = 'pending' "
+            "ORDER BY id DESC LIMIT 1",
+            (channel_id,),
+        )
+
+    def approve_anchor_proposal(self, proposal_id: int, user_id: str) -> bool:
+        return (
+            self._execute(
+                "INSERT INTO anchor_approvals (proposal_id, user_id, created_at) "
+                "VALUES (?, ?, ?) ON CONFLICT(proposal_id, user_id) DO NOTHING",
+                (proposal_id, user_id, iso()),
+            )
+            > 0
+        )
+
+    def anchor_approval_count(self, proposal_id: int) -> int:
+        row = self._one(
+            "SELECT COUNT(*) AS n FROM anchor_approvals WHERE proposal_id = ?",
+            (proposal_id,),
+        )
+        return int(row["n"]) if row else 0
+
+    def anchor_approvers(self, proposal_id: int) -> list[str]:
+        return [
+            row["user_id"]
+            for row in self._all(
+                "SELECT user_id FROM anchor_approvals WHERE proposal_id = ? "
+                "ORDER BY created_at",
+                (proposal_id,),
+            )
+        ]
+
+    def set_anchor_proposal_message(
+        self, proposal_id: int, channel_id: str, message_ts: str
+    ) -> None:
+        self._write(
+            "UPDATE anchor_proposals SET message_channel = ?, message_ts = ? WHERE id = ?",
+            (channel_id, message_ts, proposal_id),
+        )
+
+    def decide_anchor_proposal(
+        self, proposal_id: int, status: str, decided_by: str = ""
+    ) -> None:
+        self._write(
+            "UPDATE anchor_proposals SET status = ?, decided_at = ?, decided_by = ? "
+            "WHERE id = ? AND status = 'pending'",
+            (status, iso(), decided_by or "", proposal_id),
+        )
 
     # --------------------------------------------------------------- snippets
     def add_snippet(self, name: str, body: str, created_by: str = "") -> None:

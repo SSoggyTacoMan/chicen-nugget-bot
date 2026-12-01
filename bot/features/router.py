@@ -15,6 +15,7 @@ import re
 from collections.abc import Awaitable, Callable
 
 from bot.features.access import cmd_access, cmd_accesspanel, cmd_pending
+from bot.features.anchors import cmd_anchor
 from bot.features.ai_commands import (
     cmd_ask,
     cmd_forget,
@@ -142,6 +143,8 @@ SUBCOMMANDS: dict[str, Handler] = {
     "stop": cmd_stop,
     "quality": cmd_quality,
     "faq": cmd_faq,
+    "anchor": cmd_anchor,
+    "anchors": cmd_anchor,
     "snippet": cmd_snippet,
     "snippets": cmd_snippet,
     "macro": cmd_snippet,

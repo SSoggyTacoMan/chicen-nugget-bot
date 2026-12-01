@@ -6438,6 +6438,8 @@ class Toolbox:
             "autojoin": "auto_join_channels",
         "approval_timeout": "approval_timeout_minutes",
         "progress": "progress_messages",
+        "anchor_approvals": "anchor_approvals",
+        "anchor_expiry": "anchor_proposal_expiry_days",
         }
         key = key_aliases.get(raw_key, raw_key)
         known_keys = [
@@ -6508,6 +6510,8 @@ class Toolbox:
             "auto_join_channels",
         "approval_timeout_minutes",
         "progress_messages",
+        "anchor_approvals",
+        "anchor_proposal_expiry_days",
             "google_access_token",
             "google_refresh_token",
             "google_client_id",

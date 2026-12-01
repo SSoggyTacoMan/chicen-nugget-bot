@@ -43,7 +43,7 @@ this MIT repo.
 | 6 | canvas tools, FAQ and help-channel first pass | done |
 | 7 | snippets (`?name`) | done |
 | 8 | on-demand skills | done |
-| 9 | channel anchors with approvals | planned |
+| 9 | channel anchors with approvals | done |
 | 10 | App Home | planned |
 | 11 | MCP servers | planned |
 | 12 | opt-in native streaming | planned |

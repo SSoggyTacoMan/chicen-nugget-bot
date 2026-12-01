@@ -51,6 +51,7 @@ HELP = """*{bot}: everything lives under `/nugget`*
 • `/nugget faq [list|add|remove|import]` - admin: the FAQ used for help-channel first passes
 • `/nugget helpchannel [list|add|remove]` - admin: enable the AI first pass in a help channel
 • `/nugget snippet [list|add|remove]` - staff: canned replies, triggered with `?name`
+• `/nugget anchor [status|propose|approve|deny|on|off|repost|remove]` - admin: pinned channel guide with approvals
 • `/nugget id` - show channel/user ids
 • `/nugget whois @someone`
 
@@ -700,6 +701,8 @@ async def cmd_config(ack, command, client) -> None:
         "autojoin": "auto_join_channels",
         "approval_timeout": "approval_timeout_minutes",
         "progress": "progress_messages",
+        "anchor_approvals": "anchor_approvals",
+        "anchor_expiry": "anchor_proposal_expiry_days",
         "welcomer": "welcomer",
     }
     known_keys = [
@@ -770,6 +773,8 @@ async def cmd_config(ack, command, client) -> None:
         "auto_join_channels",
         "approval_timeout_minutes",
         "progress_messages",
+        "anchor_approvals",
+        "anchor_proposal_expiry_days",
         "google_access_token",
         "google_refresh_token",
         "google_client_id",
