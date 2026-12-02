@@ -16,7 +16,7 @@ from bot import integrations
 from bot.ai import images as image_settings
 from bot.ai import tts
 from bot.ai.budget import Budget, BudgetExceeded, estimate_tokens, utc_day
-from bot.ai.gate import Gate
+from bot.ai.gate import SAFETY_CHECK_DOWN, Gate
 from bot.ai.llm import (
     PROVIDER_OPENAI,
     ChatClient,
@@ -812,7 +812,15 @@ class Agent:
             gate = getattr(runtime, "gate", None)
             if gate is None:
                 gate = Gate(self.settings, budget=self.budget)
-            if not await gate.review_public(answer, user_id=user_id):
+            verdict = await gate.review(answer, user_id=user_id)
+            if not verdict.allowed:
+                if verdict.unavailable:
+                    logger.info("conduct veto: safety check down, held a public reply")
+                    # Someone asked; tell them why instead of going silent.
+                    # Unprompted turns just stay quiet.
+                    if trigger in {"ambient", "thread_followup"}:
+                        return ""
+                    return SAFETY_CHECK_DOWN
                 logger.info("conduct veto: suppressed an unsafe public reply")
                 return ""
         if public_veto and answer and PRIVATE_DETAIL_RE.search(answer):

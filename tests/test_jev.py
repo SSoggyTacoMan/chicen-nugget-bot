@@ -121,7 +121,7 @@ def test_billing_error_pauses_jev(monkeypatch):
     assert asyncio.run(jev.ask(state="s", questions={})) is None
     assert len(calls) == 1
 
-    clock.now += 901
+    clock.now += 301
     assert jev.paused_reason == ""
     asyncio.run(jev.ask(state="s", questions={}))
     assert len(calls) == 2
@@ -146,5 +146,44 @@ def test_server_error_does_not_pause(monkeypatch):
     jev = Jev(_jev_settings(), clock=_Clock())
     asyncio.run(jev.ask(state="s", questions={}))
     asyncio.run(jev.ask(state="s", questions={}))
+    assert jev.paused_reason == ""
+    assert len(calls) == 2
+
+
+def test_jev_resumes_by_itself_after_the_pause(monkeypatch):
+    import asyncio
+
+    import httpx
+
+    responses = [
+        httpx.Response(402, text="no credits"),
+        httpx.Response(200, json={"answers": {"safe": {"type": "noul", "noul": 0.9}}}),
+    ]
+    calls = []
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            calls.append(url)
+            response = responses.pop(0)
+            response.request = httpx.Request("POST", url)
+            return response
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+    clock = _Clock()
+    jev = Jev(_jev_settings(), clock=clock)
+    assert asyncio.run(jev.ask(state="s", questions={})) is None
+    assert jev.paused_reason
+    clock.now += 301
+    result = asyncio.run(jev.ask(state="s", questions={}))
+    assert result is not None and result.answers["safe"].noul == 0.9
     assert jev.paused_reason == ""
     assert len(calls) == 2

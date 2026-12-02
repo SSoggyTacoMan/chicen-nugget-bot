@@ -283,9 +283,30 @@ def test_review_public_allows_safe_output():
     assert _review("shipped it, nice work", 0.95) is True
 
 
-def test_review_public_allows_when_jev_is_down():
+def test_review_public_holds_text_when_jev_is_down():
     gate = Gate(settings(), jev=FakeJev(None))
-    assert asyncio.run(gate.review_public("hello")) is True
+    assert asyncio.run(gate.review_public("hello")) is False
+    verdict = asyncio.run(gate.review("hello"))
+    assert verdict.allowed is False
+    assert verdict.unavailable is True
+
+
+def test_review_holds_text_when_jev_gives_no_verdict():
+    gate = Gate(settings(), jev=FakeJev({}))
+    verdict = asyncio.run(gate.review("hello"))
+    assert (verdict.allowed, verdict.unavailable) == (False, True)
+
+
+def test_review_unsafe_is_not_reported_as_unavailable():
+    safe = Answer(type="noul", noul=0.1, confidence=0.1)
+    gate = Gate(settings(), jev=FakeJev({"safe": safe}))
+    verdict = asyncio.run(gate.review("a cruel insult"))
+    assert (verdict.allowed, verdict.unavailable) == (False, False)
+
+
+def test_review_still_allows_when_operator_disabled_the_gate():
+    gate = Gate(settings(ai_gate_enabled=False), jev=FakeJev(None))
+    assert asyncio.run(gate.review("hello")).allowed is True
 
 
 def test_review_public_rejects_empty_without_a_call():

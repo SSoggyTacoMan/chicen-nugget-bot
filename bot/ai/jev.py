@@ -106,11 +106,14 @@ def parse_answers(payload: dict[str, Any] | None) -> dict[str, Answer]:
 # Statuses that will not fix themselves in the next few seconds. Calling Jev
 # again on every message just adds error rows to the Hack Club AI dashboard.
 # 402 is "the TypeSafe org behind hacai has no credits", 401/403 a bad key.
+# The pause is short on purpose: while Jev is out, public replies are held
+# (the safety review fails closed), so the first call after the pause is the
+# probe that brings everything back without anyone touching the bot.
 _COOLDOWN_SECONDS: dict[int, float] = {
     400: 3600.0,  # unknown model / bad request: a config problem
-    401: 900.0,
-    402: 900.0,
-    403: 900.0,
+    401: 300.0,
+    402: 300.0,
+    403: 300.0,
     404: 3600.0,
 }
 _RATE_LIMIT_DEFAULT = 60.0
@@ -134,6 +137,7 @@ class Jev:
         self._clock = clock
         self._paused_until = 0.0
         self._pause_reason = ""
+        self._tripped = False
 
     @property
     def paused_reason(self) -> str:
@@ -146,6 +150,7 @@ class Jev:
             return
         self._paused_until = self._clock() + seconds
         self._pause_reason = f"jev returned {status}: {detail[:160]}"
+        self._tripped = True
         logger.warning(
             "%s; skipping jev for %.0fs (gate fails closed meanwhile)",
             self._pause_reason,
@@ -194,6 +199,12 @@ class Jev:
                     )
                 return None
             payload = response.json()
+            if self._tripped:
+                self._tripped = False
+                self._pause_reason = ""
+                logger.warning(
+                    "jev answered again; the gate and public safety review are back"
+                )
             usage = payload.get("usage") or {}
             return JevResult(
                 answers=parse_answers(payload),

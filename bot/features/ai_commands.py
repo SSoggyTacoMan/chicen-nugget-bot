@@ -15,7 +15,7 @@ import httpx
 from bot import image_access
 from bot.ai import images as image_settings
 from bot.ai import tts
-from bot.ai.gate import Gate
+from bot.ai.gate import IMAGE_CHECK_DOWN, SAFETY_CHECK_DOWN, Gate, SafetyVerdict
 from bot.ai.limits import user_retry_after
 from bot.runtime import runtime
 from bot.slack_api import error_code, post, post_ephemeral
@@ -81,16 +81,26 @@ async def cmd_ask(ack, command, client) -> None:
     await _post_answer(client, channel, user, question, answer)
 
 
-async def _public_allowed(text: str, user: str) -> bool:
+async def _public_verdict(text: str, user: str) -> SafetyVerdict:
     """Screen generated text before it is posted in a shared channel."""
     gate = runtime.gate or Gate(runtime.settings, budget=getattr(runtime, "budget", None))
-    return await gate.review_public(text, user_id=user)
+    return await gate.review(text, user_id=user)
 
 
 async def _post_answer(client, channel: str, user: str, question: str, answer: str) -> None:
-    if not channel.startswith("D") and not await _public_allowed(answer, user):
+    verdict = (
+        SafetyVerdict(allowed=True)
+        if channel.startswith("D")
+        else await _public_verdict(answer, user)
+    )
+    if not verdict.allowed:
         await post_ephemeral(
-            client, channel, user, "i can't post that answer here. try rephrasing?"
+            client,
+            channel,
+            user,
+            SAFETY_CHECK_DOWN
+            if verdict.unavailable
+            else "i can't post that answer here. try rephrasing?",
         )
         return
     max_fragments, delay = chunk_options(runtime.settings)
@@ -160,9 +170,15 @@ async def cmd_summarize(ack, command, client) -> None:
         user_id=user,
     )
     header = f":newspaper: *catch-up for <#{channel}>* - last {len(transcript)} messages"
-    if not await _public_allowed(summary, user):
+    verdict = await _public_verdict(summary, user)
+    if not verdict.allowed:
         await post_ephemeral(
-            client, channel, user, "that catch-up isn't something i should post here."
+            client,
+            channel,
+            user,
+            SAFETY_CHECK_DOWN
+            if verdict.unavailable
+            else "that catch-up isn't something i should post here.",
         )
         return
     max_fragments, delay = chunk_options(runtime.settings)
@@ -306,12 +322,15 @@ async def cmd_imagine(ack, command, client) -> None:
         )
         return
     gate = runtime.gate or Gate(settings, budget=getattr(runtime, "budget", None))
-    if not await gate.review_public(prompt, user_id=user):
+    verdict = await gate.review(prompt, user_id=user)
+    if not verdict.allowed:
         await post_ephemeral(
             client,
             channel,
             user,
-            "i can't make that one. image prompts have to stay sfw and respectful.",
+            IMAGE_CHECK_DOWN
+            if verdict.unavailable
+            else "i can't make that one. image prompts have to stay sfw and respectful.",
         )
         return
     retry = user_retry_after(user)
@@ -402,9 +421,18 @@ async def cmd_speak(ack, command, client) -> None:
         return
 
     clipped = tts.clip_text(text, cfg.max_chars)
-    if not channel.startswith("D") and not await _public_allowed(clipped, user):
-        await post_ephemeral(client, channel, user, "i can't say that here. try different words.")
-        return
+    if not channel.startswith("D"):
+        verdict = await _public_verdict(clipped, user)
+        if not verdict.allowed:
+            await post_ephemeral(
+                client,
+                channel,
+                user,
+                SAFETY_CHECK_DOWN
+                if verdict.unavailable
+                else "i can't say that here. try different words.",
+            )
+            return
     await post_ephemeral(client, channel, user, ":microphone: recording…")
     try:
         audio, _, extension = await tts.synthesize(clipped, settings, db=runtime.db)
