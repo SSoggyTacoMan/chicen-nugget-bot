@@ -59,3 +59,92 @@ def test_endpoint_defaults_to_gateway_path():
 def test_endpoint_can_be_overridden():
     settings = SimpleNamespace(ai_jev_url="https://example.com/jev/", ai_base_url="ignored")
     assert Jev(settings).url == "https://example.com/jev"
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _jev_settings():
+    return SimpleNamespace(
+        ai_jev_url="https://jev.test/systemone",
+        ai_base_url="ignored",
+        ai_gate_model="jev-latest",
+        ai_api_key="test-key",
+        ai_gate_timeout=1.0,
+    )
+
+
+def _patch_post(monkeypatch, status, text="", headers=None):
+    import httpx
+
+    calls = []
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            calls.append(url)
+            return httpx.Response(
+                status, text=text, headers=response_headers,
+                request=httpx.Request("POST", url),
+            )
+
+    response_headers = headers or {}
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+    return calls
+
+
+def test_billing_error_pauses_jev(monkeypatch):
+    import asyncio
+
+    calls = _patch_post(monkeypatch, 402, '{"detail":{"error_type":"billing_error"}}')
+    clock = _Clock()
+    jev = Jev(_jev_settings(), clock=clock)
+
+    assert asyncio.run(jev.ask(state="s", questions={})) is None
+    assert len(calls) == 1
+    assert "402" in jev.paused_reason
+
+    # Paused: no network call at all.
+    assert asyncio.run(jev.ask(state="s", questions={})) is None
+    assert len(calls) == 1
+
+    clock.now += 901
+    assert jev.paused_reason == ""
+    asyncio.run(jev.ask(state="s", questions={}))
+    assert len(calls) == 2
+
+
+def test_rate_limit_uses_retry_after(monkeypatch):
+    import asyncio
+
+    _patch_post(monkeypatch, 429, "slow down", headers={"retry-after": "5"})
+    clock = _Clock()
+    jev = Jev(_jev_settings(), clock=clock)
+    asyncio.run(jev.ask(state="s", questions={}))
+    assert jev.paused_reason
+    clock.now += 6
+    assert jev.paused_reason == ""
+
+
+def test_server_error_does_not_pause(monkeypatch):
+    import asyncio
+
+    calls = _patch_post(monkeypatch, 503, "upstream down")
+    jev = Jev(_jev_settings(), clock=_Clock())
+    asyncio.run(jev.ask(state="s", questions={}))
+    asyncio.run(jev.ask(state="s", questions={}))
+    assert jev.paused_reason == ""
+    assert len(calls) == 2

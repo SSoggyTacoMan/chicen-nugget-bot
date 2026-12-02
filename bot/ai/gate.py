@@ -195,6 +195,9 @@ class Gate:
                 result = None
             if result is not None:
                 break
+            if getattr(self.jev, "paused_reason", ""):
+                # Billing/auth errors won't clear in 300ms; don't retry.
+                break
             if attempt == 1:
                 await asyncio.sleep(0.3)
 

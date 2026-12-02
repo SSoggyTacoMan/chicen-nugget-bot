@@ -445,3 +445,77 @@ def test_fallback_provider_parses_model_tool_policy(tmp_path):
     provider = fallback_provider(settings, db)
     assert provider is not None
     assert provider.supports_tools_for("other") is True
+
+
+def test_redact_error_strips_key_shaped_text():
+    from bot.ai.agent import redact_error
+
+    raw = (
+        "Error code: 401 - invalid key " + "sk" + "-or-v1-abcdef1234567890abcdef "
+        "Authorization: Bearer hunter2secret `x`\n next line"
+    )
+    out = redact_error(raw)
+    assert "sk-or-v1" not in out
+    assert "hunter2secret" not in out
+    assert "`" not in out
+    assert "\n" not in out
+    assert "401" in out
+    assert len(redact_error("x" * 10 + " y" * 300)) <= 200
+
+
+def _failing_fallback_agent(tmp_path, *, owner=True):
+    settings = MagicMock()
+    settings.bot_name = "nugget"
+    settings.ai_enabled = True
+    settings.ai_api_key = "test-key"
+    settings.ai_base_url = "https://ai.hackclub.com/proxy/v1"
+    settings.ai_model = "test-model"
+    settings.ai_fallback_model = ""
+    settings.ai_assistant_model = "assistant-model"
+    settings.ai_assistant_fallback_model = ""
+    settings.ai_gate_model = "test-gate"
+    settings.ai_max_context_chars = 1000
+    settings.ai_history_limit = 5
+    settings.owner_user_id = "U_OWNER" if owner else "U_SOMEONE_ELSE"
+    settings.repo_url = "https://github.com/repo"
+    settings.thread_summary_allowed.return_value = False
+    settings.is_admin.return_value = False
+    settings.is_moderator.return_value = False
+    db = Database(str(tmp_path / "quota.db"))
+    db.init()
+    agent = Agent(settings, db, client=AsyncMock(), user_client=None, bot_user_id="U_BOT")
+    agent._chat = AsyncMock(
+        side_effect=QuotaExhausted(
+            "Spending limit reached",
+            "Error code: 429 - free model rate limited, key " + "sk" + "-or-v1-abcdef1234567890abcd",
+            kind="daily",
+        )
+    )
+    return agent
+
+
+def _quota_reply(agent):
+    return asyncio.run(
+        agent.reply(
+            conversation="dm:U_OWNER",
+            user_id="U_OWNER",
+            text="hi",
+            channel_id="D1",
+            thread_ts=None,
+            is_dm=True,
+        )
+    )
+
+
+def test_owner_sees_why_the_fallback_failed(tmp_path):
+    answer = _quota_reply(_failing_fallback_agent(tmp_path))
+    assert "also failed" in answer
+    assert "fallback said:" in answer
+    assert "429" in answer
+    assert "sk-or-v1" not in answer
+
+
+def test_non_owner_does_not_see_fallback_details(tmp_path):
+    answer = _quota_reply(_failing_fallback_agent(tmp_path, owner=False))
+    assert "also failed" in answer
+    assert "fallback said:" not in answer

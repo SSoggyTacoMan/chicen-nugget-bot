@@ -799,3 +799,93 @@ def test_user_gateway_records_leave_me_alone(tmp_path):
             runtime.db, runtime.agent, runtime.settings = old_db, old_agent, old_settings
 
     asyncio.run(run())
+
+
+def _dm_settings():
+    mock_settings = MagicMock()
+    mock_settings.owner_user_id = "U_OWNER"
+    mock_settings.is_admin.return_value = False
+    mock_settings.ai_enabled = True
+    mock_settings.ai_allowed.return_value = True
+    return mock_settings
+
+
+class _AlreadyReacted(Exception):
+    def __init__(self):
+        super().__init__("already_reacted")
+        self.response = {"ok": False, "error": "already_reacted"}
+
+
+def test_user_gateway_skips_message_claimed_by_another_process():
+    """A second boi process with the same token must not answer again."""
+
+    async def run():
+        mock_client = AsyncMock()
+        mock_client.reactions_add.side_effect = _AlreadyReacted()
+        gw = UserGateway(token="xoxc-test", cookie="xoxd-test", user_id="U_ALT", user_client=mock_client)
+        mock_agent = AsyncMock()
+        mock_agent.reply = AsyncMock(return_value="hi")
+        old_agent, old_settings = runtime.agent, runtime.settings
+        runtime.agent = mock_agent
+        runtime.settings = _dm_settings()
+        try:
+            with patch("bot.user_gateway.fetch_slack_images", AsyncMock(return_value=[])):
+                await gw._handle_event(
+                    {"type": "message", "channel": "D_TEST", "user": "U_OWNER", "text": "hey", "ts": "200.000"}
+                )
+            mock_agent.reply.assert_not_called()
+            mock_client.chat_postMessage.assert_not_called()
+        finally:
+            runtime.agent, runtime.settings = old_agent, old_settings
+
+    asyncio.run(run())
+
+
+def test_user_gateway_claims_then_releases_around_reply():
+    async def run():
+        mock_client = AsyncMock()
+        gw = UserGateway(token="xoxc-test", cookie="xoxd-test", user_id="U_ALT", user_client=mock_client)
+        mock_agent = AsyncMock()
+        mock_agent.reply = AsyncMock(return_value="hi")
+        old_agent, old_settings = runtime.agent, runtime.settings
+        runtime.agent = mock_agent
+        runtime.settings = _dm_settings()
+        try:
+            with patch("bot.user_gateway.fetch_slack_images", AsyncMock(return_value=[])):
+                await gw._handle_event(
+                    {"type": "message", "channel": "D_TEST", "user": "U_OWNER", "text": "hey", "ts": "201.000"}
+                )
+            mock_client.reactions_add.assert_awaited_once_with(channel="D_TEST", timestamp="201.000", name="eyes")
+            mock_agent.reply.assert_called_once()
+            mock_client.chat_postMessage.assert_called_once()
+            mock_client.reactions_remove.assert_awaited_once_with(channel="D_TEST", timestamp="201.000", name="eyes")
+        finally:
+            runtime.agent, runtime.settings = old_agent, old_settings
+
+    asyncio.run(run())
+
+
+def test_user_gateway_claim_failure_still_replies():
+    """A missing reactions scope must not silence boi."""
+
+    async def run():
+        mock_client = AsyncMock()
+        err = Exception("missing_scope")
+        err.response = {"ok": False, "error": "missing_scope"}
+        mock_client.reactions_add.side_effect = err
+        gw = UserGateway(token="xoxc-test", cookie="xoxd-test", user_id="U_ALT", user_client=mock_client)
+        mock_agent = AsyncMock()
+        mock_agent.reply = AsyncMock(return_value="hi")
+        old_agent, old_settings = runtime.agent, runtime.settings
+        runtime.agent = mock_agent
+        runtime.settings = _dm_settings()
+        try:
+            with patch("bot.user_gateway.fetch_slack_images", AsyncMock(return_value=[])):
+                await gw._handle_event(
+                    {"type": "message", "channel": "D_TEST", "user": "U_OWNER", "text": "hey", "ts": "202.000"}
+                )
+            mock_agent.reply.assert_called_once()
+        finally:
+            runtime.agent, runtime.settings = old_agent, old_settings
+
+    asyncio.run(run())

@@ -2107,7 +2107,8 @@ def test_agent_active_identity_injection(tmp_path):
 
     async def fake_chat(messages, *args, **kwargs):
         for m in messages:
-            if m.get("role") == "system":
+            # The per-turn note follows the main prompt; this test is about the prompt.
+            if m.get("role") == "system" and not str(m["content"]).startswith("turn note"):
                 captured_system_messages.append(m["content"])
         choice = MagicMock()
         choice.message.content = "pong"
@@ -2324,7 +2325,7 @@ def test_forget_tool_and_memory_injection(tmp_path):
 
         async def fake_chat(messages, *args, **kwargs):
             for m in messages:
-                if m.get("role") == "system":
+                if m.get("role") == "system" and not str(m["content"]).startswith("turn note"):
                     captured_prompts.append(m["content"])
             res = MagicMock()
             choice = MagicMock()

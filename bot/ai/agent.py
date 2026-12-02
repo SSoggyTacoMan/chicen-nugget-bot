@@ -24,6 +24,8 @@ from bot.ai.llm import (
     is_hackclub_ai,
     is_transient_error,
     make_chat_client,
+    wants_prompt_cache,
+    with_prompt_cache,
 )
 from bot.ai.memory import MemoryIndex
 from bot.ai.providers import FallbackProvider, fallback_provider, main_provider
@@ -150,6 +152,58 @@ PRIVATE_DETAIL_RE = re.compile(
     r"|\bsetup\s+(?:github|email|slack|google|apis|welcome|fallback|voice|images)\b",
     re.IGNORECASE,
 )
+
+
+VOLATILE_KEYS = ("{now}", "{jev}")
+TURN_NOTE_POINTER = "see the turn note right after these instructions"
+TURN_NOTE = (
+    "turn note (values that change every message):\n"
+    "- current time: {now}\n"
+    "- jev's read on the message: {jev}"
+)
+
+
+def _log_prompt_cache(model: str, usage: Any, prompt_tokens: int) -> None:
+    """Log cache reads/writes so it's visible whether the gateway honours them.
+
+    OpenRouter-style gateways report ``prompt_tokens_details.cached_tokens``
+    (read) and ``cache_write_tokens`` (written). Absent fields mean the
+    gateway either dropped the breakpoints or doesn't report them.
+    """
+    if not wants_prompt_cache(model):
+        return
+    details = getattr(usage, "prompt_tokens_details", None)
+    if isinstance(details, dict):
+        read, written = details.get("cached_tokens"), details.get("cache_write_tokens")
+    else:
+        read = getattr(details, "cached_tokens", None)
+        written = getattr(details, "cache_write_tokens", None)
+    logger.info(
+        "prompt cache %s: read=%s written=%s of %s input tokens",
+        model,
+        read if read is not None else "n/a",
+        written if written is not None else "n/a",
+        prompt_tokens,
+    )
+
+
+_SECRETISH = re.compile(
+    r"(?:sk|pk|rk|xox[a-z]|ghp|gho|hcai)[-_][A-Za-z0-9_-]{8,}"
+    r"|Bearer\s+\S+"
+    r"|[A-Za-z0-9_-]{32,}",
+    re.IGNORECASE,
+)
+
+
+def redact_error(text: str, limit: int = 200) -> str:
+    """One short line of a provider error, with anything key-shaped removed.
+
+    Provider errors sometimes echo the request (URL, headers, a key prefix), so
+    this runs before an error reaches Slack or the log.
+    """
+    line = " ".join(str(text or "").split()).replace("`", "'")
+    line = _SECRETISH.sub("[redacted]", line)
+    return line if len(line) <= limit else line[: limit - 1] + "…"
 
 
 class QuotaExhausted(RuntimeError):
@@ -498,8 +552,14 @@ class Agent:
             "{repo_url}": self.settings.repo_url,
         }
 
+        # Values that change every turn go in a short note after the big
+        # prompt instead of inside it, so the prompt itself is byte-identical
+        # between turns and a provider can serve it from its prompt cache.
+        stable_values = {**values, **{key: TURN_NOTE_POINTER for key in VOLATILE_KEYS}}
+        turn_note = render_prompt(TURN_NOTE, values)
+
         def render(template: str) -> str:
-            return render_prompt(template, values)
+            return render_prompt(template, stable_values)
 
         core_system = render(self.system_template)
         include_ops = include_ops_manual(
@@ -515,7 +575,10 @@ class Agent:
         system = render(template)
         logger.debug("prompt mode: %s", "core+ops" if include_ops else "core")
 
-        messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": system},
+            {"role": "system", "content": turn_note},
+        ]
         if secret is not None:
             from bot.features.dm_chats import SECRET_SYSTEM
 
@@ -716,6 +779,14 @@ class Agent:
             answer = self._friendly_error(
                 exc, model=self._models_for(is_user_identity, code=code_mode)[0]
             )
+            fallback_detail = getattr(exc, "fallback", None)
+            if (
+                isinstance(exc, QuotaExhausted)
+                and fallback_detail
+                and (ctx.is_owner or ctx.is_admin)
+            ):
+                # The owner is the one who can fix the fallback; tell them why.
+                answer += f"\nfallback said: `{redact_error(fallback_detail)}`"
 
         if meta is not None:
             spent_after = (
@@ -1171,6 +1242,9 @@ class Agent:
                         }
                     )
                     provider_kwargs["messages"] = provider_messages
+                provider_kwargs["messages"] = with_prompt_cache(
+                    provider_kwargs["messages"], model
+                )
 
                 try:
                     response = await client.chat.completions.create(
@@ -1219,6 +1293,11 @@ class Agent:
                     last_error = exc
                     if provider_name == "fallback":
                         fallback_error = exc
+                        logger.warning(
+                            "fallback model %s failed: %s",
+                            model,
+                            redact_error(str(exc)),
+                        )
                     kind = (
                         classify_quota_error(exc) if tracks_hcai else ""
                     )
@@ -1268,6 +1347,7 @@ class Agent:
         if usage is not None and getattr(usage, "prompt_tokens", None) is not None:
             prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
             completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
+            _log_prompt_cache(model, usage, prompt_tokens)
         else:
             prompt_tokens = estimate_tokens(
                 "".join(str(item.get("content") or "") for item in messages)
