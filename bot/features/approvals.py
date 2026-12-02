@@ -56,6 +56,12 @@ def approval_reason(
     if name == "mcp_call":
         reason = _mcp_reason(args, ctx)
         return reason or None
+    if name == "freedom":
+        return (
+            f"{action or 'change'} a focus session"
+            if action in {"start_session", "end_session", "delete_schedule"}
+            else None
+        )
     if name == "github_write":
         return action or "github write"
     if name == "api_request":
@@ -110,6 +116,8 @@ def _summary(name: str, args: dict[str, Any]) -> str:
         return f"edit canvas {args.get('canvas_id') or ''}".strip()
     if name == "mcp_call":
         return f"call {args.get('server') or 'mcp'}.{args.get('tool') or 'tool'}"
+    if name == "freedom":
+        return f"{args.get('action') or 'freedom'} {args.get('id') or ''}".strip()
     if name == "sandbox":
         return f"delete sandbox {args.get('name') or ''}".strip()
     if name == "bot_config":

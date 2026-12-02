@@ -48,6 +48,8 @@ HELP = """*{bot}: everything lives under `/nugget`*
 • `/nugget ping` - check I'm alive
 • `/nugget stop` - cancel the reply I'm working on in this thread
 • `/nugget messages [today|yesterday|YYYY-MM-DD]` - owner: your message count and 14-day average
+• `/nugget morning` / `/nugget wrapup` / `/nugget sky` - owner: preview the optional DMs
+• `/nugget game [tictactoe|connect4|move N|status|quit]` - owner: games in a DM
 • `/nugget quality [7d]` - admin: answer ratings, latency, spend and top tools
 • `/nugget faq [list|add|remove|clear|import]` - admin: the FAQ used for help-channel first passes
 • `/nugget helpchannel [list|add|remove]` - admin: enable the help first pass (`ask` or `suggest`)
@@ -80,6 +82,7 @@ HELP = """*{bot}: everything lives under `/nugget`*
 • `/nugget cancel <id>`
 • `/nugget schedule <#channel> <when> <text>` - admin scheduled message
 • `/nugget recap` - admin: post the daily recap prompt now
+• `/nugget journal [today|yesterday|YYYY-MM-DD|7d]` - owner: your stored recap journal
 
 *ai / media*
 • `/nugget ask <question>` - one-shot ai answer
@@ -707,6 +710,10 @@ async def cmd_config(ack, command, client) -> None:
         "anchor_approvals": "anchor_approvals",
         "anchor_expiry": "anchor_proposal_expiry_days",
         "stream": "stream_replies",
+        "wrap_up": "wrapup",
+        "wrapup_time": "wrapup_time",
+        "morning_time": "morning_time",
+        "sky_time": "sky_time",
         "welcomer": "welcomer",
     }
     known_keys = [
@@ -780,6 +787,13 @@ async def cmd_config(ack, command, client) -> None:
         "anchor_approvals",
         "anchor_proposal_expiry_days",
         "stream_replies",
+        "wrapup",
+        "wrapup_time",
+        "morning",
+        "morning_time",
+        "sky",
+        "sky_time",
+        "holiday_country",
         "google_access_token",
         "google_refresh_token",
         "google_client_id",
@@ -801,7 +815,7 @@ async def cmd_config(ack, command, client) -> None:
         for k in known_keys:
             val = runtime.db.kv_get(f"config:{k}") if runtime.db else None
             if val is not None and k in secret_keys:
-                status = f"`{val[:4]}...{val[-4:]}`" if len(val) > 8 else "`****`"
+                status = integrations.mask_secret(val)
             elif val is not None:
                 status = f"`{val}`"
             else:
@@ -852,7 +866,7 @@ async def cmd_config(ack, command, client) -> None:
             return
         val = runtime.db.kv_get(f"config:{key}") if runtime.db else None
         if val is not None and key in integrations.SECRET_CONFIG_KEYS:
-            status = f"`{val[:4]}...{val[-4:]}`" if len(val) > 8 else "`****`"
+            status = integrations.mask_secret(val)
         else:
             status = f"`{val}`" if val is not None else "_(default)_"
         await _say(client, command, f"• *{key}*: {status}", ephemeral=True)

@@ -115,6 +115,7 @@ async def average_per_day(
     end_day: date | None = None,
     user_id: str | None = None,
     client=None,
+    fill: bool = True,
 ) -> tuple[float | None, int]:
     """Average over full days before `end_day` (default today). Returns (avg, n)."""
     days = max(1, min(MAX_DAYS, int(days or DEFAULT_DAYS)))
@@ -122,6 +123,11 @@ async def average_per_day(
     values: list[int] = []
     for offset in range(days):
         day = end - timedelta(days=offset)
+        if not fill and runtime.db is not None and user_id:
+            cached = runtime.db.message_count(user_id, day.isoformat())
+            if cached is not None:
+                values.append(cached)
+            continue
         count = await messages_sent_cached(day, user_id=user_id, client=client)
         if count >= 0:
             values.append(count)

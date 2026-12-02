@@ -20,7 +20,6 @@ import os
 import random
 import re
 import shlex
-import signal
 import sys
 import tempfile
 import time
@@ -35,7 +34,7 @@ from urllib.parse import quote, urlencode, urlparse
 import httpx
 from slack_sdk.web.async_client import AsyncWebClient
 
-from bot import ambient, emoji_export, image_access, integrations, message_stats, slack_canvas
+from bot import almanac, ambient, emoji_export, freedom, games, image_access, integrations, lastfm, message_stats, slack_canvas
 from bot.ai import images, tts
 from bot.ai.browser import BrowserError, BrowserManager
 from bot.ai.gate import Gate
@@ -79,6 +78,7 @@ from bot.slack_api import (
     user_info,
 )
 from bot.utils import dice
+from bot.utils.proc import communicate_capped
 from bot.utils.text import disarm_broadcasts, extract_id, format_mrkdwn
 from bot.utils.timeparse import format_when, parse_when
 from bot.utils.tz import tzinfo
@@ -502,6 +502,16 @@ _TOOL_ALIASES: dict[str, tuple[str, ...]] = {
     "connect": ("integration_setup",),
     "api": ("api_request",),
     "mcp": ("mcp_list", "mcp_call"),
+    "music": ("now_playing", "music_stats"),
+    "listening": ("now_playing", "music_stats"),
+    "lastfm": ("now_playing", "music_stats"),
+    "almanac": ("on_this_day",),
+    "history": ("on_this_day",),
+    "game": ("play_game",),
+    "tictactoe": ("play_game",),
+    "connect4": ("play_game",),
+    "focus": ("freedom",),
+    "freedom": ("freedom",),
     "model context protocol": ("mcp_list", "mcp_call"),
     "faq": ("faq_lookup",),
     "snippet": ("get_snippet", "list_snippets"),
@@ -712,6 +722,10 @@ class Toolbox:
         {"search_web", "fetch_url", "get_weather", "roll_dice", "nugget_fact"}
     )
 
+    # Deferred tools a non-owner may run when a per-channel policy grants them.
+    # Keep this in sync with the extras ``Agent.reply`` builds.
+    GUEST_EXTRA_TOOLS: frozenset[str] = frozenset({"summarize_thread"})
+
     # Tools that are not sent on every round. They still exist and still have
     # schemas; ``find_tools`` loads the matching few into the turn. The split is
     # deliberately conservative: everyday chat/search/reminder tools stay
@@ -764,6 +778,11 @@ class Toolbox:
             "get_snippet",
             "mcp_list",
             "mcp_call",
+            "now_playing",
+            "music_stats",
+            "on_this_day",
+            "play_game",
+            "freedom",
         }
     )
 
@@ -892,6 +911,59 @@ class Toolbox:
             }
 
         tools = [
+            tool(
+                "freedom",
+                "Optional freedom.to focus sessions via the owner's self-hosted API. Lists devices/sessions/schedules and starts or ends sessions only on the FREEDOM_DEVICE_NAMES allowlist. Never targets every device.",
+                {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list_devices", "list_sessions", "list_schedules", "start_session", "end_session", "delete_schedule"],
+                        "description": "What to do.",
+                    },
+                    "duration_minutes": {"type": "integer", "description": "Session length, 1-480."},
+                    "devices": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Device names or ids from list_devices. Omit for all allowlisted devices.",
+                    },
+                    "id": {"type": "integer", "description": "Session or schedule id to end/delete."},
+                },
+                ["action"],
+            ),
+            tool(
+                "play_game",
+                "Play tic-tac-toe or Connect 4 in the owner's DM. The engine owns the rules and the bot's move; this tool only starts, moves, shows or clears the game.",
+                {
+                    "action": {"type": "string", "enum": ["new", "move", "status", "quit"], "description": "Default status."},
+                    "game": {"type": "string", "enum": ["tictactoe", "connect4"], "description": "Game for action=new. Default tictactoe."},
+                    "move": {"type": "integer", "description": "Square 1-9 for tic-tac-toe, column 1-7 for Connect 4."},
+                },
+                [],
+            ),
+            tool(
+                "now_playing",
+                "What the owner is listening to right now, or what they last played, via Last.fm. Optional; explains when it is not configured.",
+                {},
+                [],
+            ),
+            tool(
+                "music_stats",
+                "The owner's top artists, tracks or albums on Last.fm over a period. Optional.",
+                {
+                    "kind": {"type": "string", "enum": ["artists", "tracks", "albums"], "description": "Default artists."},
+                    "period": {"type": "string", "enum": ["7day", "1month", "3month", "6month", "12month", "overall"], "description": "Default 7day."},
+                    "limit": {"type": "integer", "description": "How many, 1-20. Default 10."},
+                },
+                [],
+            ),
+            tool(
+                "on_this_day",
+                "What happened on this date in history, from Wikipedia's on-this-day feed.",
+                {
+                    "date": {"type": "string", "description": "Optional MM-DD; defaults to today."},
+                },
+                [],
+            ),
             tool(
                 "mcp_list",
                 "List the owner's connected MCP servers and their tools. Use before mcp_call to find the exact server and tool name.",
@@ -2302,6 +2374,13 @@ class Toolbox:
             args = {}
         if getattr(ctx, "ephemeral", False) and name not in self.secret_tool_names():
             return _error("that tool isn't available in a secret chat")
+        # A non-owner caller may only run the small guest set, whatever the model
+        # was told. The schema already hides the rest, but prompt injection can
+        # name a tool directly and not every handler is a permission check.
+        if not (ctx.is_owner or ctx.is_admin) and not getattr(ctx, "approval_token", ""):
+            guest_allowed = self.GUEST_TOOLS | {"summarize_thread"}
+            if name not in guest_allowed:
+                return _error("only the owner/admin can use that tool")
         if not getattr(ctx, "approval_token", ""):
             try:
                 from bot.features.approvals import maybe_require_approval
@@ -2608,6 +2687,8 @@ class Toolbox:
         return _json({"canvas_id": canvas_id, "sections": sections})
 
     async def _tool_delegate(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can delegate work")
         if ctx.delegate_depth >= 1:
             return _error("a subagent cannot delegate again")
         kind = str(args.get("kind") or "").strip().lower()
@@ -2709,6 +2790,121 @@ class Toolbox:
                 "note": "these tools are now callable in this turn. call them directly.",
             }
         )
+
+    async def _tool_freedom(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_private(ctx):
+            return _private_denied("manage focus sessions")
+        if not freedom.configured():
+            return _error("freedom isn't configured (FREEDOM_API_BASE / FREEDOM_API_KEY).")
+        action = str(args.get("action") or "").strip().lower()
+        if action == "list_devices":
+            mine, error = await freedom.mine_devices()
+            if error:
+                return _error(error)
+            return _json(
+                [
+                    {"id": device_id, "name": device.get("name")}
+                    for device_id, device in (mine or {}).items()
+                ]
+            )
+        if action in {"list_sessions", "list_schedules"}:
+            mine, error = await freedom.mine_devices()
+            if error:
+                return _error(error)
+            ids = set((mine or {}).keys())
+            data = await (freedom.sessions() if action == "list_sessions" else freedom.schedules())
+            if data is None:
+                return _error("freedom request failed.")
+            keys = ("active", "upcoming") if action == "list_sessions" else ("schedules",)
+            return _json(freedom.my_items(data, keys, ids))
+        if action == "start_session":
+            mine, error = await freedom.mine_devices()
+            if error:
+                return _error(error)
+            device_ids = freedom.resolve_device_ids(args.get("devices") or [], mine or {})
+            if isinstance(device_ids, str):
+                return _error(device_ids)
+            try:
+                duration = max(1, min(480, int(args.get("duration_minutes") or 30)))
+            except (TypeError, ValueError):
+                duration = 30
+            data = await freedom.start_session(duration, device_ids)
+            if data is None:
+                return _error("freedom request failed.")
+            return _json(data)
+        if action in {"end_session", "delete_schedule"}:
+            try:
+                item_id = int(args.get("id") or 0)
+            except (TypeError, ValueError):
+                return _error("id is required")
+            mine, error = await freedom.mine_devices()
+            if error:
+                return _error(error)
+            ids = set((mine or {}).keys())
+            data = await (freedom.sessions() if action == "end_session" else freedom.schedules())
+            keys = ("active", "upcoming") if action == "end_session" else ("schedules",)
+            allowed_items = freedom.my_items(data, keys, ids)
+            if not any(int(item.get("id") or 0) == item_id for item in allowed_items):
+                return _error("that id is not on the owner's allowlisted devices.")
+            result = await (
+                freedom.end_session(item_id) if action == "end_session" else freedom.delete_schedule(item_id)
+            )
+            return _json(result if result is not None else {"error": "request failed"})
+        return _error("unknown freedom action")
+
+    async def _tool_play_game(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_private(ctx):
+            return _private_denied("play a game")
+        if not ctx.is_dm:
+            return _error("games are DM-only")
+        action = str(args.get("action") or "status").lower().strip()
+        user = ctx.user_id
+        if action == "new":
+            return games.new_game(user, str(args.get("game") or "tictactoe"))
+        if action == "move":
+            try:
+                number = int(args.get("move") or 0)
+            except (TypeError, ValueError):
+                return _error("move must be a number")
+            return games.move(user, number)
+        if action == "quit":
+            return games.quit_game(user)
+        return games.status(user)
+
+    async def _tool_now_playing(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_private(ctx):
+            return _private_denied("check listening stats")
+        return await lastfm.now_playing()
+
+    async def _tool_music_stats(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_private(ctx):
+            return _private_denied("check listening stats")
+        kind = str(args.get("kind") or "artists").lower().strip()
+        period = str(args.get("period") or "7day").strip()
+        try:
+            limit = max(1, min(20, int(args.get("limit") or 10)))
+        except (TypeError, ValueError):
+            limit = 10
+        lines = await lastfm.top(kind, period, limit)
+        if lines is None:
+            return _error(
+                "last.fm isn't configured or the lookup failed (LASTFM_API_KEY / LASTFM_USER)."
+            )
+        return "\n".join(f"• {line}" for line in lines) or "no scrobbles found."
+
+    async def _tool_on_this_day(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        raw = str(args.get("date") or "").strip()
+        month = day = None
+        if raw:
+            try:
+                month_str, day_str = raw.split("-", 1)
+                month, day = int(month_str), int(day_str)
+            except (ValueError, AttributeError):
+                return _error("date must be MM-DD")
+        events = await almanac.on_this_day(month, day)
+        if not events:
+            return _error("could not fetch on-this-day events.")
+        return "\n".join(f"• {event['year']}: {event['text']}" for event in events)
 
     async def _tool_message_stats(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_private(ctx):
@@ -3145,15 +3341,24 @@ class Toolbox:
         query = str(args.get("query") or "").strip()
         if not query:
             return _error("query is required")
+        # Private channels the bot is a member of are not workspace directory
+        # data: a guest must not be able to enumerate their names or topics.
+        can_see_private = _need_owner(ctx)
         channel_id = extract_id(query, "#")
         if channel_id:
             info = await channel_info(ctx.client, channel_id)
+            if info and not can_see_private and info.get("is_private"):
+                return _error("no channel with that id")
             return _json(self._channel_summary(info)) if info else _error("no channel with that id")
         needle = query.lstrip("#").lower()
         matches = [
             self._channel_summary(channel)
             for channel in await all_channels(ctx.bot_client or ctx.client)
-            if needle in str(channel.get("name", "")).lower() or needle == str(channel.get("id", "")).lower()
+            if (can_see_private or not channel.get("is_private"))
+            and (
+                needle in str(channel.get("name", "")).lower()
+                or needle == str(channel.get("id", "")).lower()
+            )
         ]
         if not matches:
             return "no channels matched that."
@@ -5849,23 +6054,20 @@ class Toolbox:
                 cwd=tempfile.gettempdir(),
                 start_new_session=True,
             )
-            stdout_bytes, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=5.0)
-            stdout = stdout_bytes.decode(errors="replace").strip()
-            stderr = stderr_bytes.decode(errors="replace").strip()
+            captured = await communicate_capped(
+                proc, timeout=5.0, max_bytes=64_000, kill_group=True
+            )
+            stdout = captured.stdout.decode(errors="replace").strip()
+            stderr = captured.stderr.decode(errors="replace").strip()
+            if captured.timed_out:
+                return _error("code execution timed out after 5.0 seconds")
             if proc.returncode != 0:
                 err_msg = stderr or stdout or f"exited with code {proc.returncode}"
                 return f"execution failed (exit {proc.returncode}):\n{err_msg}"[:MAX_TOOL_RESULT]
             output = stdout or "(finished with no output)"
+            if captured.truncated:
+                output += "\n…(output truncated)"
             return output[:MAX_TOOL_RESULT]
-        except TimeoutError:
-            try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-            except (OSError, ProcessLookupError):
-                try:
-                    proc.kill()
-                except ProcessLookupError:
-                    pass
-            return _error("code execution timed out after 5.0 seconds")
         except Exception as exc:  # noqa: BLE001
             return _error(f"execution failed: {exc}")
 
@@ -6018,18 +6220,15 @@ class Toolbox:
                     "GIT_CONFIG_NOSYSTEM": "1",
                 },
             )
-            _, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-        except TimeoutError:
-            try:
-                proc.kill()
-                await proc.wait()
-            except Exception:  # noqa: BLE001, S110
-                pass
-            return f"git clone timed out after {int(timeout)}s"
+            captured = await communicate_capped(
+                proc, timeout=timeout, max_bytes=64_000, kill_group=False
+            )
         except Exception as exc:  # noqa: BLE001
             return f"failed to run git clone: {exc}"
+        if captured.timed_out:
+            return f"git clone timed out after {int(timeout)}s"
         if proc.returncode != 0:
-            return stderr.decode(errors="replace").strip() or f"git clone exited with code {proc.returncode}"
+            return captured.stderr.decode(errors="replace").strip() or f"git clone exited with code {proc.returncode}"
         return ""
 
     async def _tool_clone_repo(self, args: dict[str, Any], ctx: ToolContext) -> str:
@@ -6219,6 +6418,7 @@ class Toolbox:
                         "stdout": result.stdout[:3000],
                         "stderr": result.stderr[:3000],
                         "timed_out": result.timed_out,
+                        "truncated": result.truncated,
                         "cwd": result.cwd,
                     }
                 )
@@ -6579,11 +6779,15 @@ class Toolbox:
             "sandbox_days": "sandbox_ttl_days",
             "min_free_gb": "storage_min_free_gb",
             "autojoin": "auto_join_channels",
-        "approval_timeout": "approval_timeout_minutes",
-        "progress": "progress_messages",
-        "anchor_approvals": "anchor_approvals",
-        "anchor_expiry": "anchor_proposal_expiry_days",
-        "stream": "stream_replies",
+            "approval_timeout": "approval_timeout_minutes",
+            "progress": "progress_messages",
+            "anchor_approvals": "anchor_approvals",
+            "anchor_expiry": "anchor_proposal_expiry_days",
+            "stream": "stream_replies",
+            "wrap_up": "wrapup",
+            "wrapup_time": "wrapup_time",
+            "morning_time": "morning_time",
+            "sky_time": "sky_time",
         }
         key = key_aliases.get(raw_key, raw_key)
         known_keys = [
@@ -6652,11 +6856,18 @@ class Toolbox:
             "sandbox_ttl_days",
             "storage_min_free_gb",
             "auto_join_channels",
-        "approval_timeout_minutes",
-        "progress_messages",
-        "anchor_approvals",
-        "anchor_proposal_expiry_days",
-        "stream_replies",
+            "approval_timeout_minutes",
+            "progress_messages",
+            "anchor_approvals",
+            "anchor_proposal_expiry_days",
+            "stream_replies",
+            "wrapup",
+            "wrapup_time",
+            "morning",
+            "morning_time",
+            "sky",
+            "sky_time",
+            "holiday_country",
             "google_access_token",
             "google_refresh_token",
             "google_client_id",
@@ -6679,7 +6890,7 @@ class Toolbox:
             for k in known_keys:
                 db_val = ctx.db.kv_get(f"config:{k}")
                 if db_val is not None and k in secret_keys:
-                    status = f"`{db_val[:4]}...{db_val[-4:]}`" if len(db_val) > 8 else "`****`"
+                    status = integrations.mask_secret(db_val)
                 elif db_val is not None:
                     status = f"`{db_val}`"
                 else:
@@ -6747,7 +6958,7 @@ class Toolbox:
             if db_val is None:
                 return f"setting *{key}* is not set (using default)."
             if key in secret_keys:
-                masked = f"`{db_val[:4]}...{db_val[-4:]}`" if len(db_val) > 8 else "`****`"
+                masked = integrations.mask_secret(db_val)
                 return f"setting *{key}* is currently {masked}."
             return f"setting *{key}* is currently `{db_val}`."
 

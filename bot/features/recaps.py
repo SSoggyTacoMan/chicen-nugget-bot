@@ -8,10 +8,12 @@ opens a second private recap in a private channel.
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from typing import Any
 
+from bot import message_stats
 from bot.runtime import runtime
-from bot.slack_api import error_code, post, post_ephemeral, react, unreact, update
+from bot.slack_api import error_code, message_text, post, post_ephemeral, react, unreact, update
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +132,7 @@ async def on_public_done(ack, body, client) -> None:
         return
     try:
         await _finish(client, body, channel, ts, "daily recap")
+        await _store_recap(client, channel, ts, "public")
         permalink = await _recap_permalink(client, channel, ts)
         text = (
             f":sparkles: <{permalink}|your recap> is done now!"
@@ -155,6 +158,7 @@ async def on_private_done(ack, body, client) -> None:
         return
     try:
         await _finish(client, body, channel, ts, "private recap")
+        await _store_recap(client, channel, ts, "private")
         permalink = await _recap_permalink(client, channel, ts)
         text = (
             f":sparkles: <{permalink}|your private recap> is done now!"
@@ -195,6 +199,44 @@ async def cmd_recap(ack, command, client) -> None:
         )
 
 
+async def cmd_journal(ack, command, client) -> None:
+    await ack()
+    owner = runtime.settings.owner_user_id
+    user_id = command.get("user_id") or ""
+    channel_id = command.get("channel_id") or user_id
+    if user_id != owner:
+        await post_ephemeral(client, channel_id, user_id, "only the owner can read the recap journal.")
+        return
+    db = runtime.db
+    if db is None:
+        await post_ephemeral(client, channel_id, user_id, "the database isn't ready.")
+        return
+    text = (command.get("text") or "").strip().lower()
+    if text in {"7d", "week", "last7"}:
+        rows = db.recap_entries(
+            owner, since=(message_stats.today() - timedelta(days=6)).isoformat()
+        )
+    else:
+        day = message_stats.parse_day(text)
+        if day is None:
+            await post_ephemeral(
+                client,
+                channel_id,
+                user_id,
+                "use `/nugget journal [today|yesterday|YYYY-MM-DD|7d]`.",
+            )
+            return
+        rows = db.recap_entries(owner, day=day.isoformat())
+    if not rows:
+        await post_ephemeral(client, channel_id, user_id, "no recap entries for that range.")
+        return
+    lines = []
+    for row in rows[:12]:
+        body = " ".join((row.get("text") or "").split())[:1000]
+        lines.append(f"*{row['day']}* · {row.get('kind') or 'recap'}\n{body}")
+    await post_ephemeral(client, channel_id, user_id, "\n\n".join(lines)[:3900])
+
+
 async def _owner_only(body: dict[str, Any], client) -> bool:
     user = (body.get("user") or {}).get("id")
     if user and user == runtime.settings.owner_user_id:
@@ -220,24 +262,51 @@ async def _finish(client, body: dict[str, Any], channel: str, ts: str, text: str
     await react(client, channel, ts, "sparkles")
 
 
-async def _recap_permalink(client, channel: str, ts: str) -> str | None:
+async def _recap_reply(client, channel: str, ts: str) -> dict[str, Any] | None:
     owner = runtime.settings.owner_user_id
-    target = ts
     try:
         response = await client.conversations_replies(channel=channel, ts=ts)
         messages = response.get("messages") or []
-        reply = next(
-            (
-                message
-                for message in reversed(messages)
-                if message.get("user") == owner
-                and message.get("ts")
-                and message.get("ts") != ts
-            ),
-            None,
-        )
-        if reply:
-            target = reply["ts"]
+    except Exception as exc:  # noqa: BLE001
+        logger.info("could not read recap replies: %s", error_code(exc))
+        return None
+    return next(
+        (
+            message
+            for message in reversed(messages)
+            if message.get("user") == owner
+            and message.get("ts")
+            and message.get("ts") != ts
+        ),
+        None,
+    )
+
+
+async def _store_recap(client, channel: str, ts: str, kind: str) -> None:
+    db = runtime.db
+    owner = runtime.settings.owner_user_id
+    if db is None or not owner:
+        return
+    reply = await _recap_reply(client, channel, ts)
+    if not reply:
+        return
+    text = message_text(reply).strip()
+    if not text:
+        return
+    db.add_recap_entry(
+        user_id=owner,
+        day=message_stats.day_for_ts(ts).isoformat(),
+        text=text,
+        kind=kind,
+        channel_id=channel,
+        message_ts=str(reply.get("ts") or ""),
+    )
+
+
+async def _recap_permalink(client, channel: str, ts: str) -> str | None:
+    reply = await _recap_reply(client, channel, ts)
+    target = str(reply["ts"]) if reply and reply.get("ts") else ts
+    try:
         response = await client.chat_getPermalink(channel=channel, message_ts=target)
         return response.get("permalink")
     except Exception as exc:  # noqa: BLE001
@@ -262,4 +331,10 @@ async def _tell(body: dict[str, Any], client, text: str) -> None:
         await post_ephemeral(client, channel, user, text)
 
 
-__all__ = ["register", "post_public_prompt", "post_private_prompt", "recap_channel_id"]
+__all__ = [
+    "cmd_journal",
+    "post_private_prompt",
+    "post_public_prompt",
+    "recap_channel_id",
+    "register",
+]

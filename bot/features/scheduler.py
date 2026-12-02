@@ -7,7 +7,7 @@ import logging
 from contextlib import suppress
 from datetime import datetime
 
-from bot.features import recaps, retention, watchers
+from bot.features import morning, recaps, retention, sky, watchers, wrapup
 from bot.features.stats import build_digest
 from bot.reminders import create_reminder, dm_target
 from bot.runtime import runtime
@@ -42,6 +42,7 @@ async def _loop() -> None:
     _ensure_recap_jobs()
     while True:
         try:
+            _ensure_optional_jobs()
             await _tick()
             await watchers.tick()
             await retention.tick()
@@ -152,6 +153,81 @@ def _ensure_recap_jobs() -> None:
         logger.info("daily recap reminder scheduled for %s", reminder_time)
 
 
+def _truthy(value: str | None) -> bool:
+    return str(value or "").strip().lower() in {"1", "true", "on", "yes"}
+
+
+def _valid_hhmm(value: str) -> bool:
+    try:
+        datetime.strptime(value, "%H:%M")
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
+def _ensure_optional_job(
+    *,
+    kind: str,
+    enabled_key: str,
+    time_key: str,
+    default_time: str,
+    label: str,
+) -> None:
+    db = runtime.db
+    settings = runtime.settings
+    if db is None or not settings.owner_user_id:
+        return
+    if not _truthy(db.kv_get(f"config:{enabled_key}")) or not _personal_updates_on():
+        if db.find_recurring(kind, settings.owner_user_id):
+            db.cancel_reminders_by_kind(kind)
+        return
+    if db.find_recurring(kind, settings.owner_user_id):
+        return
+    when = str(db.kv_get(f"config:{time_key}") or default_time).strip()
+    if not _valid_hhmm(when):
+        logger.warning("invalid %s time %r", kind, when)
+        return
+    parsed = parse_when(f"daily {when} {label}", tz=tzinfo())
+    if not parsed:
+        return
+    reminder = create_reminder(
+        db,
+        settings,
+        user_id=settings.owner_user_id,
+        target=dm_target(settings.owner_user_id),
+        parsed=parsed,
+        text=label,
+        tz=tzinfo(),
+        kind=kind,
+    )
+    if reminder:
+        logger.info("%s scheduled for %s", kind, when)
+
+
+def _ensure_optional_jobs() -> None:
+    _ensure_optional_job(
+        kind="wrapup",
+        enabled_key="wrapup",
+        time_key="wrapup_time",
+        default_time="22:00",
+        label="end-of-day wrap-up",
+    )
+    _ensure_optional_job(
+        kind="morning",
+        enabled_key="morning",
+        time_key="morning_time",
+        default_time="08:00",
+        label="morning DM",
+    )
+    _ensure_optional_job(
+        kind="sky",
+        enabled_key="sky",
+        time_key="sky_time",
+        default_time="20:00",
+        label="sky check",
+    )
+
+
 def _shift_hhmm(value: str, delta_minutes: int) -> str:
     try:
         hour, minute = (int(part) for part in value.split(":", 1))
@@ -195,7 +271,34 @@ async def _deliver(reminder: dict) -> None:
         if not _personal_updates_on():
             logger.info("skipped recap_reminder: personal updates disabled")
             return
-    if reminder.get("kind") == "digest":
+    if reminder.get("kind") in {"wrapup", "morning", "sky"}:
+        if not _personal_updates_on():
+            logger.info("skipped %s: personal updates disabled", reminder.get("kind"))
+            return
+        enabled_key = {
+            "wrapup": "wrapup",
+            "morning": "morning",
+            "sky": "sky",
+        }[reminder.get("kind")]
+        if runtime.db is not None and not _truthy(
+            runtime.db.kv_get(f"config:{enabled_key}")
+        ):
+            logger.info("skipped %s: disabled via config", reminder.get("kind"))
+            return
+        try:
+            if reminder.get("kind") == "wrapup":
+                text = await wrapup.build_wrapup()
+            elif reminder.get("kind") == "morning":
+                text = await morning.build_morning()
+            else:
+                text = await sky.build_sky()
+        except Exception:  # noqa: BLE001
+            logger.exception("%s build failed", reminder.get("kind"))
+            return
+        if not text:
+            logger.info("skipped %s: nothing to say", reminder.get("kind"))
+            return
+    elif reminder.get("kind") == "digest":
         if runtime.db and runtime.db.kv_get("config:daily_digest") == "false":
             logger.info("skipped digest: daily digest disabled via config")
             return

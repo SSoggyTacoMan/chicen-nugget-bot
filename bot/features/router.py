@@ -56,15 +56,19 @@ from bot.features.dm_chats import (
 )
 from bot.features.doctor import cmd_doctor
 from bot.features.feedback import cmd_quality
+from bot.features.games import cmd_game
 from bot.features.help import cmd_faq, cmd_helpchannel
 from bot.features.home import cmd_home
 from bot.features.mcp import cmd_mcp
 from bot.features.message_stats import cmd_messages
+from bot.features.morning import cmd_morning
+from bot.features.sky import cmd_sky
+from bot.features.wrapup import cmd_wrapup
 from bot.features.snippets import cmd_snippet
 from bot.features.huddles import cmd_huddle
 from bot.features.nuggets import cmd_nugget
 from bot.features.polls import cmd_poll, cmd_pollclose
-from bot.features.recaps import cmd_recap
+from bot.features.recaps import cmd_journal, cmd_recap
 from bot.features.setup import cmd_setup
 from bot.features.stop import cmd_stop
 from bot.features.welcomer import cmd_pinggroup
@@ -104,6 +108,8 @@ SUBCOMMANDS: dict[str, Handler] = {
     "budget": cmd_budget,
     "digest": cmd_digest,
     "recap": cmd_recap,
+    "journal": cmd_journal,
+    "journals": cmd_journal,
     "config": cmd_config,
     "settings": cmd_config,
     "setup": cmd_setup,
@@ -150,6 +156,12 @@ SUBCOMMANDS: dict[str, Handler] = {
     "home": cmd_home,
     "mcp": cmd_mcp,
     "messages": cmd_messages,
+    "game": cmd_game,
+    "games": cmd_game,
+    "morning": cmd_morning,
+    "sky": cmd_sky,
+    "wrapup": cmd_wrapup,
+    "wrap": cmd_wrapup,
     "messagestats": cmd_messages,
     "chatty": cmd_messages,
     "app": cmd_home,

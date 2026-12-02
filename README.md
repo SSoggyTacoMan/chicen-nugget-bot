@@ -36,6 +36,7 @@ if something feels off, `/nugget doctor` is the first stop. it checks scopes, to
 - channel anchors: a pinned guide that is reposted when a busy channel buries it, with text changes gated behind two admin approvals
 - App Home: a live status tab with models, spend, workspace counts, quality, your tasks/reminders, help channels, anchors, snippets and a stop button
 - message stats: `/nugget messages` and the `message_stats` tool count the owner's Slack messages (total only) with a cached 14-day average; recap completion adds the day's count
+- optional morning/wrap-up/sky DMs; Last.fm tools; an almanac; DM games; freedom focus sessions; and a recap journal (`/nugget journal`)
 - MCP servers: the owner can connect HTTPS MCP endpoints, cache their tool list, and let the model call read-only tools directly while mutating tools go through the approval card
 - opt-in native streaming: owner/admin threads can stream tool progress and the final answer into Slack, with a normal-post fallback if the stream expires
 - posting in the owner's name, either as a customized bot message or from their real account
@@ -428,6 +429,7 @@ the split lives in `Toolbox.DEFERRED_TOOLS` (`bot/ai/tools.py`). new tools are a
 | replies | `list_snippets`, `get_snippet`, `faq_lookup` |
 | playbooks | `skill_search`, `skill_read` |
 | meta | `find_tools` (loads any deferred tool for this turn), `delegate` (read-only helper), `submit_feedback`, `faq_lookup`, `message_stats`, `mcp_list`, `mcp_call` |
+| personal | `now_playing`, `music_stats`, `on_this_day`, `play_game`, `freedom` |
 
 owner and admin checks happen in code against the real slack sender. the prompt can't grant permissions on its own. tools whose integration isn't connected are omitted from the model's tool list entirely.
 
@@ -559,6 +561,45 @@ streaming uses `chat:write`; the start/stop calls pass the workspace and user id
 MCP is owner-only and opt-in. `/nugget mcp add demo https://example.com/mcp [token]` validates an HTTPS endpoint and blocks private/reserved hosts, stores the bearer token in the encrypted kv store (`config:mcp_token:<id>`), and calls `initialize` + `tools/list` to cache the tool list. add a server without a token anywhere; a token itself is only accepted in a DM. `initialize` + `tools/list` are retried once only on an expired session, never after a tool error, so a mutating call cannot run twice. `/nugget mcp list` shows status and the last error; `/nugget mcp tools demo` shows the cached tools; `refresh`, `enable`, `disable`, `token`, and `remove` round it out.
 
 the model sees `mcp_list` and `mcp_call` (deferred, so `find_tools("mcp")` loads them). `mcp_list` returns server, tool, description and a read-only flag. `mcp_call` executes a read-only tool directly; a tool without `readOnlyHint: true` goes through the same Approve/Deny card as other destructive actions. every request has a 25s timeout, a 1MB body cap and the same SSRF filter as the browser and API tools. tokens never appear in the server row, logs or command output.
+
+## optional extras (noodle-inspired)
+
+all of these are off until you turn them on. previews are owner-only.
+
+### morning, wrap-up and sky DMs
+
+```text
+/nugget config morning on
+/nugget config morning_time 08:00
+/nugget config wrapup on
+/nugget config wrapup_time 22:00
+/nugget config sky on
+/nugget config sky_time 20:00
+/nugget config holiday_country NL
+/nugget morning      # preview now
+/nugget wrapup       # preview now
+/nugget sky          # preview now
+```
+
+- **morning** combines a Wikipedia named day, today's public holiday, the weather and one Hacker News headline. the model writes one or two sentences; with AI off it posts the facts.
+- **wrap-up** combines today's message count, the 14-day average, today's GitHub commits, open tasks and Last.fm scrobbles when configured.
+- **sky** checks NOAA's live Kp index for aurora and a small meteor-shower calendar, skips overcast nights, and includes sunset/cloud cover. it only sends when there is actually something to see.
+
+### Last.fm
+
+set `LASTFM_API_KEY` (from last.fm/api) and `LASTFM_USER`. `now_playing` shows the current/last track, `music_stats` returns top artists/tracks/albums, and the wrap-up adds scrobble count. both tools are owner/private and deferred.
+
+### freedom.to
+
+set `FREEDOM_API_BASE`, `FREEDOM_API_KEY` and a comma-separated `FREEDOM_DEVICE_NAMES`. the `freedom` tool lists devices/sessions/schedules and starts/ends sessions only on that allowlist; it never targets every device. start/end/delete go through the approval card.
+
+### games and almanac
+
+`/nugget game tictactoe` or `/nugget game connect4` starts a DM game; `/nugget game move 5` plays; `/nugget game status` redraws; `/nugget game quit` clears it. `play_game` is the model tool. `on_this_day` returns Wikipedia's historical events for today or `MM-DD`.
+
+### recap journal
+
+when a public or private recap is marked done, the owner's reply is stored in `recap_entries`, filed under the evening the recap is about (05:00 cutoff). `/nugget journal [today|yesterday|YYYY-MM-DD|7d]` reads it back. this is the full late-recap attribution, not just the message count.
 
 ## message stats
 
@@ -694,6 +735,9 @@ everything lives under `/nugget`. `/nugget help` is the full list.
 | `/nugget anchor [status|propose|approve|deny|on|off|repost|remove]` | pinned channel guide with approvals | admin |
 | `/nugget home` | refresh the App Home tab | anyone |
 | `/nugget messages [today|yesterday|YYYY-MM-DD]` | your message count and 14-day average | owner |
+| `/nugget morning` / `/nugget wrapup` / `/nugget sky` | preview the optional DMs | owner |
+| `/nugget journal [today|yesterday|YYYY-MM-DD|7d]` | stored recap replies, filed under the evening they are about | owner |
+| `/nugget game [tictactoe|connect4|move N|status|quit]` | play a DM game against the bot | owner |
 | `/nugget mcp [list|add|token|refresh|tools|enable|disable|remove]` | connect MCP servers | owner |
 | `/nugget id` | ids and flags for this channel | anyone |
 | `/nugget access` | open the tier-2 request modal | anyone |
@@ -827,7 +871,7 @@ these are guardrails, not a substitute for moderation. a classifier can miss thi
 
 ## data and security
 
-- storage: one sqlite file at `data/bot.db`. conversation history, notes, reminders, polls, access requests, runtime settings, semantic memory vectors, dm chat titles and secret-chat markers, conduct opt-outs, feedback, FAQ entries, snippets, anchors, approval cards, MCP server metadata (tokens are encrypted in the kv store), cached message counts, and a key/value store. secret-chat message content is never written here.
+- storage: one sqlite file at `data/bot.db`. conversation history, notes, reminders, polls, access requests, runtime settings, semantic memory vectors, dm chat titles and secret-chat markers, conduct opt-outs, feedback, FAQ entries, snippets, anchors, approval cards, MCP server metadata (tokens are encrypted in the kv store), cached message counts, the recap journal, DM game state, and a key/value store. secret-chat message content is never written here.
 - retention: history is per conversation and trimmed to `AI_HISTORY_LIMIT` turns. `/nugget forget` wipes the active chat (or `all` DM chats), including semantic vectors. delete `data/bot.db` to reset everything.
 - logs: stdout plus rotating files in `logs/`. tool arguments and reply text can show up in debug logs.
 - secrets: integration tokens go through slack modals. the one exception is an MCP bearer token, which is accepted only in a DM and stored encrypted; never paste any other token into chat. if you do, rotate it.
@@ -863,7 +907,7 @@ new features are additive, but two Slack manifest changes need a reinstall:
 - `canvases:read` and `canvases:write` for canvas tools and FAQ import
 - the Home tab enabled (`features.app_home.home_tab_enabled`) plus the `app_home_opened` and `reaction_removed` bot events (Home tab and clearing a rating when a reaction is removed)
 
-after updating the manifest, reinstall the app and refresh `SLACK_BOT_TOKEN` if Slack issues a new one. the database creates the new tables on startup (`feedback`, `faq_entries`, `help_channels`, `snippets`, `anchors`, `anchor_proposals`, `anchor_approvals`, `pending_actions`, `mcp_servers`, `message_counts`); there is no migration command.
+after updating the manifest, reinstall the app and refresh `SLACK_BOT_TOKEN` if Slack issues a new one. the database creates the new tables on startup (`feedback`, `faq_entries`, `help_channels`, `snippets`, `anchors`, `anchor_proposals`, `anchor_approvals`, `pending_actions`, `mcp_servers`, `message_counts`, `recap_entries`, `games`); there is no migration command.
 
 optional runtime settings, all through `/nugget config`:
 
@@ -891,6 +935,11 @@ bot/
   slack_canvas.py          canvas read/write and FAQ-canvas parsing
   slack_stream.py          opt-in native streaming with fallback
   message_stats.py         message counts, cache and daily average
+  almanac.py               Wikipedia on-this-day and named days
+  games.py                 tic-tac-toe and Connect 4 engines
+  lastfm.py                optional now-playing and listening stats
+  weather.py               open-meteo helper
+  freedom.py               optional freedom.to client
   user_gateway.py          user websocket, typing, dedup
   ai/
     agent.py               prompt, history, tool loop, model routing
@@ -916,6 +965,10 @@ bot/
     home.py                App Home status builder and buttons
     mcp.py                 /nugget mcp commands
     message_stats.py       /nugget messages
+    morning.py             optional morning DM
+    wrapup.py              optional end-of-day DM
+    sky.py                 optional aurora/meteor check
+    games.py               /nugget game
     scheduler.py           reminders, digest, recaps
     watchers.py            github ci watcher
     retention.py           storage cleanup

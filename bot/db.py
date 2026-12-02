@@ -216,6 +216,26 @@ CREATE TABLE IF NOT EXISTS faq_entries (
     updated_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS games (
+    user_id TEXT PRIMARY KEY,
+    game TEXT NOT NULL,
+    state TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS recap_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'public',
+    channel_id TEXT NOT NULL DEFAULT '',
+    message_ts TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (channel_id, message_ts)
+);
+CREATE INDEX IF NOT EXISTS idx_recap_entries_day ON recap_entries (user_id, day);
+
 CREATE TABLE IF NOT EXISTS message_counts (
     user_id TEXT NOT NULL,
     day TEXT NOT NULL,
@@ -1398,6 +1418,60 @@ class Database:
                 scored.append((score, row))
         scored.sort(key=lambda item: item[0], reverse=True)
         return [row for _score, row in scored[: max(1, limit)]]
+
+    # ------------------------------------------------------------------ games
+    def set_game(self, user_id: str, game: str, state: str) -> None:
+        self._write(
+            "INSERT INTO games (user_id, game, state, updated_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET game = excluded.game, "
+            "state = excluded.state, updated_at = excluded.updated_at",
+            (user_id, game, state, iso()),
+        )
+
+    def game(self, user_id: str) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM games WHERE user_id = ?", (user_id,))
+
+    def clear_game(self, user_id: str) -> bool:
+        return self._execute("DELETE FROM games WHERE user_id = ?", (user_id,)) > 0
+
+    # --------------------------------------------------------- recap journal
+    def add_recap_entry(
+        self,
+        *,
+        user_id: str,
+        day: str,
+        text: str,
+        kind: str = "public",
+        channel_id: str = "",
+        message_ts: str = "",
+    ) -> int:
+        return self._write(
+            "INSERT INTO recap_entries (user_id, day, kind, channel_id, message_ts, "
+            "text, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(channel_id, message_ts) DO NOTHING",
+            (user_id, day, kind, channel_id, message_ts, text[:8000], iso()),
+        )
+
+    def recap_entries(
+        self, user_id: str, *, day: str | None = None, since: str | None = None
+    ) -> list[dict[str, Any]]:
+        if day is not None:
+            return self._all(
+                "SELECT * FROM recap_entries WHERE user_id = ? AND day = ? "
+                "ORDER BY id",
+                (user_id, day),
+            )
+        if since is not None:
+            return self._all(
+                "SELECT * FROM recap_entries WHERE user_id = ? AND day >= ? "
+                "ORDER BY day, id",
+                (user_id, since),
+            )
+        return self._all(
+            "SELECT * FROM recap_entries WHERE user_id = ? ORDER BY day DESC, id DESC "
+            "LIMIT 100",
+            (user_id,),
+        )
 
     # --------------------------------------------------------- message counts
     def set_message_count(self, user_id: str, day: str, count: int) -> None:

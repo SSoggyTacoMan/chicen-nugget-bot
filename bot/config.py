@@ -257,6 +257,11 @@ class Settings:
 
     # github API (optional token raises the rate limit and enables notifications)
     github_token: str | None = None
+    lastfm_api_key: str | None = None
+    lastfm_user: str | None = None
+    freedom_api_base: str | None = None
+    freedom_api_key: str | None = None
+    freedom_device_names: frozenset[str] = frozenset()
 
     # mac companion link
     mac_bridge_url: str | None = None
@@ -602,6 +607,11 @@ def load_settings() -> Settings:
         )
         or "http://localhost:9876/oauth2callback",
         github_token=_str("GITHUB_TOKEN") or None,
+        lastfm_api_key=_str("LASTFM_API_KEY") or None,
+        lastfm_user=_str("LASTFM_USER") or None,
+        freedom_api_base=_str("FREEDOM_API_BASE") or None,
+        freedom_api_key=_str("FREEDOM_API_KEY") or None,
+        freedom_device_names=frozenset(_list("FREEDOM_DEVICE_NAMES")),
         mac_bridge_url=_str("MAC_BRIDGE_URL") or None,
         mac_bridge_token=_str("MAC_BRIDGE_TOKEN") or None,
     )

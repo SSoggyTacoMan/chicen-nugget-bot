@@ -49,6 +49,7 @@ this MIT repo.
 | 12 | opt-in native streaming | done |
 | 13 | documentation and release pass | done |
 | 14 | message stats (noodle) | done |
+| 15 | optional noodle extras | done |
 
 ## phase 1: turn control and progress
 
@@ -355,6 +356,34 @@ message content. it also makes the daily recap land better.
 - today is live and past days are cached;
 - the 14-day average excludes the partial current day;
 - no message text is stored or shown.
+
+## phase 15: optional noodle extras
+
+**why.** the rest of noodle's good small ideas are opt-in rituals and personal
+utilities: a morning DM, an end-of-day wrap-up, the full late-recap journal,
+Last.fm, freedom focus sessions, games, and an almanac.
+
+**build.**
+
+- scheduler jobs for `morning`, `wrapup` and `sky`, off by default and configured
+  with `/nugget config`; each can be previewed now;
+- morning: named day, holiday, weather, one headline;
+- wrap-up: messages, commits, tasks, Last.fm scrobbles;
+- sky: NOAA Kp aurora, meteor peaks, cloud/sunset check;
+- recap journal table and `/nugget journal`, filed with the 05:00 cutoff;
+- Last.fm now-playing/top tools with env credentials;
+- almanac (`on_this_day`);
+- tic-tac-toe and Connect 4 in DMs, with persisted state;
+- freedom list/start/end on a device allowlist, behind the approval card;
+- message count in App Home.
+
+**done when.**
+
+- every extra is off until enabled, and previews work without enabling the job;
+- missing credentials disable the tool instead of breaking a turn;
+- freedom cannot target an unlisted device;
+- the recap journal is attributed to the evening the recap is about;
+- no extra reads message bodies.
 
 ## verification for every phase
 

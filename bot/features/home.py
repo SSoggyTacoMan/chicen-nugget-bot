@@ -7,6 +7,7 @@ import os
 from typing import Any
 
 from bot.ai.budget import utc_day
+from bot import message_stats
 from bot.ai.turns import registry
 from bot.features.feedback import format_quality
 from bot.features.stats import format_uptime
@@ -108,7 +109,9 @@ def _db_size(db: Any) -> str:
     return f"{size / 1024:.0f} KB"
 
 
-def build_home(db: Any, settings: Any, user_id: str) -> list[dict[str, Any]]:
+def build_home(
+    db: Any, settings: Any, user_id: str, *, message_line: str = ""
+) -> list[dict[str, Any]]:
     """Pure-ish Block Kit builder, so the Home tab is unit-testable."""
     blocks: list[dict[str, Any]] = [
         {
@@ -128,6 +131,11 @@ def build_home(db: Any, settings: Any, user_id: str) -> list[dict[str, Any]]:
         {"type": "section", "text": {"type": "mrkdwn", "text": "*spend*\n" + _usage_line(db, settings)}},
         {"type": "section", "text": {"type": "mrkdwn", "text": "*workspace*\n" + _counts_line(db)}},
         {"type": "section", "text": {"type": "mrkdwn", "text": "*you*\n" + _personal_lines(db, user_id)}},
+        *(
+            [{"type": "section", "text": {"type": "mrkdwn", "text": "*messages*\n" + message_line}}]
+            if message_line
+            else []
+        ),
         {"type": "section", "text": {"type": "mrkdwn", "text": "*quality · 7 days*\n" + _quality_lines(db)}},
         {"type": "section", "text": {"type": "mrkdwn", "text": "*surfaces*\n" + _feature_lines(db)}},
         {"type": "divider"},
@@ -160,11 +168,36 @@ def build_home(db: Any, settings: Any, user_id: str) -> list[dict[str, Any]]:
     return blocks[:50]
 
 
+async def _message_line() -> str:
+    owner = getattr(runtime.settings, "owner_user_id", "")
+    if not owner:
+        return ""
+    try:
+        count = await message_stats.messages_sent_cached(message_stats.today())
+        avg, samples = await message_stats.average_per_day(14, user_id=owner, fill=False)
+    except Exception:  # noqa: BLE001 - the Home tab still works without this
+        return ""
+    if count < 0:
+        return "• couldn't count today's messages."
+    line = f"• today: *{count}*"
+    if avg is not None and samples:
+        line += f" · cached {samples}-day average: *{avg:.0f}/day*"
+    return line
+
+
 async def publish_home(client: Any, user_id: str) -> None:
     try:
         await client.views_publish(
             user_id=user_id,
-            view={"type": "home", "blocks": build_home(runtime.db, runtime.settings, user_id)},
+            view={
+                "type": "home",
+                "blocks": build_home(
+                    runtime.db,
+                    runtime.settings,
+                    user_id,
+                    message_line=await _message_line(),
+                ),
+            },
         )
     except Exception:  # noqa: BLE001 - App Home is optional
         logger.warning("could not publish App Home for %s", user_id, exc_info=True)
