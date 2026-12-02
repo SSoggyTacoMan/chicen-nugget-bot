@@ -48,6 +48,34 @@ def test_home_builds_a_bounded_status_tab(tmp_path):
     assert "1 anchors" in text
 
 
+def test_guest_home_hides_operator_stats(tmp_path):
+    from bot.features.home import build_guest_home
+
+    db = _db(tmp_path)
+    db.add_task("U1", "ship it")
+    settings = MagicMock()
+    settings.bot_name = "nugget"
+    settings.owner_user_id = "U_OWNER"
+    settings.is_admin.return_value = False
+    settings.private_access.return_value = False
+    blocks = build_guest_home(db, settings, "U1")
+    text = "\n".join(
+        str(block.get("text", {}).get("text", ""))
+        for block in blocks
+        if block.get("type") == "section"
+    )
+    assert "1 open tasks" in text
+    assert "spend" not in text.lower()
+    assert "quality" not in text.lower()
+    assert "workspace" not in text.lower()
+    assert any(
+        element.get("action_id") == "nugget_home_stop"
+        for block in blocks
+        if block.get("type") == "actions"
+        for element in block.get("elements", [])
+    )
+
+
 def test_home_publishes_on_open(tmp_path):
     async def main():
         db = _db(tmp_path)
@@ -127,5 +155,45 @@ def test_home_stop_cancels_only_the_callers_turns():
             except asyncio.CancelledError:
                 pass
             registry.reset()
+
+    asyncio.run(main())
+
+
+def test_home_hides_operator_stats_from_members(tmp_path):
+    async def main():
+        db = _db(tmp_path)
+        old = (runtime.db, runtime.settings)
+        settings = _settings()
+        settings.owner_user_id = "U_OWNER"
+        settings.is_admin.side_effect = lambda user: user == "U_ADMIN"
+        settings.private_access.side_effect = lambda user: user == "U_OWNER"
+        runtime.db, runtime.settings = db, settings
+        try:
+            client = AsyncMock()
+            await home.publish_home(client, "U_MEMBER")
+            blocks = client.views_publish.await_args.kwargs["view"]["blocks"]
+            text = "\n".join(
+                str(block.get("text", {}).get("text", ""))
+                for block in blocks
+                if block.get("type") in {"section", "header", "context"}
+            )
+            assert "spend" not in text.lower()
+            assert "quality" not in text.lower()
+            assert "workspace" not in text.lower()
+            assert "database" not in text.lower()
+            assert "commands" in text
+
+            client.reset_mock()
+            await home.publish_home(client, "U_ADMIN")
+            blocks = client.views_publish.await_args.kwargs["view"]["blocks"]
+            text = "\n".join(
+                str(block.get("text", {}).get("text", ""))
+                for block in blocks
+                if block.get("type") in {"section", "header", "context"}
+            )
+            assert "spend" in text.lower()
+            assert "quality" in text.lower()
+        finally:
+            runtime.db, runtime.settings = old
 
     asyncio.run(main())

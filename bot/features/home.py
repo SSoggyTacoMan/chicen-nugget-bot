@@ -112,7 +112,7 @@ def _db_size(db: Any) -> str:
 def build_home(
     db: Any, settings: Any, user_id: str, *, message_line: str = ""
 ) -> list[dict[str, Any]]:
-    """Pure-ish Block Kit builder, so the Home tab is unit-testable."""
+    """Pure-ish Block Kit builder for the operator Home tab, unit-testable."""
     blocks: list[dict[str, Any]] = [
         {
             "type": "header",
@@ -168,6 +168,89 @@ def build_home(
     return blocks[:50]
 
 
+def _operator(user_id: str) -> bool:
+    """True when the Home tab may show spend, quality and workspace counts."""
+    settings = runtime.settings
+    if not user_id:
+        return False
+    if user_id == getattr(settings, "owner_user_id", ""):
+        return True
+    is_admin = getattr(settings, "is_admin", None)
+    return bool(is_admin(user_id)) if callable(is_admin) else False
+
+
+def _owner_private(user_id: str) -> bool:
+    """Owner-only stats (message counts) follow ADMIN_PRIVATE_ACCESS."""
+    settings = runtime.settings
+    if not user_id:
+        return False
+    if user_id == getattr(settings, "owner_user_id", ""):
+        return True
+    access = getattr(settings, "private_access", None)
+    return bool(access(user_id)) if callable(access) else False
+
+
+def build_guest_home(db: Any, settings: Any, user_id: str) -> list[dict[str, Any]]:
+    """A minimal Home tab for ordinary members.
+
+    The full tab exposes AI spend, database size, workspace totals and answer
+    quality, which belong to the operator. Everyone still gets their own tasks,
+    reminders and the stop button.
+    """
+    return [
+        {
+            "type": "header",
+            "text": {
+                "type": "plain_text",
+                "text": str(getattr(settings, "bot_name", "chicen nugget")),
+            },
+        },
+        {
+            "type": "context",
+            "elements": [
+                {"type": "mrkdwn", "text": f"home for <@{user_id}>" if user_id else "home"}
+            ],
+        },
+        {
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": "*you*\n" + _personal_lines(db, user_id)},
+        },
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": (
+                    "*commands*\n"
+                    "• `/nugget help` shows everything\n"
+                    "• `/nugget todo` lists your tasks\n"
+                    "• `/nugget reminders` lists your reminders\n"
+                    "• `/nugget mute` stops replies to you"
+                ),
+            },
+        },
+        {
+            "type": "actions",
+            "elements": [
+                {
+                    "type": "button",
+                    "action_id": "nugget_home_stop",
+                    "text": {"type": "plain_text", "text": "Stop my turns"},
+                    "style": "danger",
+                }
+            ],
+        },
+        {
+            "type": "context",
+            "elements": [
+                {
+                    "type": "mrkdwn",
+                    "text": "spend, quality and workspace stats are visible to the owner",
+                }
+            ],
+        },
+    ]
+
+
 async def _message_line() -> str:
     owner = getattr(runtime.settings, "owner_user_id", "")
     if not owner:
@@ -187,16 +270,23 @@ async def _message_line() -> str:
 
 async def publish_home(client: Any, user_id: str) -> None:
     try:
+        operator = _operator(user_id)
+        message_line = await _message_line() if _owner_private(user_id) else ""
+        blocks = (
+            build_home(
+                runtime.db,
+                runtime.settings,
+                user_id,
+                message_line=message_line,
+            )
+            if operator
+            else build_guest_home(runtime.db, runtime.settings, user_id)
+        )
         await client.views_publish(
             user_id=user_id,
             view={
                 "type": "home",
-                "blocks": build_home(
-                    runtime.db,
-                    runtime.settings,
-                    user_id,
-                    message_line=await _message_line(),
-                ),
+                "blocks": blocks,
             },
         )
     except Exception:  # noqa: BLE001 - App Home is optional
@@ -261,6 +351,7 @@ def register(app) -> None:
 
 
 __all__ = [
+    "build_guest_home",
     "build_home",
     "cmd_home",
     "on_app_home_opened",

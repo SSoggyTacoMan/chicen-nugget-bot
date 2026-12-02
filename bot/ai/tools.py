@@ -2378,7 +2378,7 @@ class Toolbox:
         # was told. The schema already hides the rest, but prompt injection can
         # name a tool directly and not every handler is a permission check.
         if not (ctx.is_owner or ctx.is_admin) and not getattr(ctx, "approval_token", ""):
-            guest_allowed = self.GUEST_TOOLS | {"summarize_thread"}
+            guest_allowed = self.GUEST_TOOLS | self.GUEST_EXTRA_TOOLS
             if name not in guest_allowed:
                 return _error("only the owner/admin can use that tool")
         if not getattr(ctx, "approval_token", ""):
