@@ -270,3 +270,85 @@ def test_api_request_writes_need_confirmation():
             assert Client.calls == ["DELETE"]
 
     asyncio.run(run())
+
+
+def test_guest_turns_cannot_reach_unguarded_tools():
+    """The schema hides owner tools, but execute() must enforce it too.
+
+    A prompt injection can name a tool the model was never offered. Every
+    handler is not a permission check (``delegate`` was one), so the registry
+    refuses the call before dispatch.
+    """
+    box = Toolbox(MagicMock())
+    guest = _ctx()
+
+    async def check():
+        for name in ("delegate", "sandbox", "github_write", "bot_config"):
+            out = await box.execute(name, {}, guest)
+            assert "owner" in out, name
+        # The guest set still works.
+        out = await box.execute("roll_dice", {"notation": "d6"}, guest)
+        assert "owner" not in out.lower()
+
+    asyncio.run(check())
+
+
+def test_admins_keep_deferred_tool_access():
+    box = Toolbox(MagicMock())
+    admin = _ctx(is_admin=True)
+    out = asyncio.run(box.execute("sandbox", {"action": "list"}, admin))
+    assert "owner/admin" not in out
+
+
+def test_secret_values_are_never_echoed_in_chat():
+    from bot.integrations import mask_secret
+
+    assert mask_secret("ghp_1234567890abcdef") == "`********` (set, 20 chars)"
+    assert mask_secret("") == "`********` (not set)"
+
+    box = Toolbox(MagicMock())
+    db = MagicMock()
+    db.kv_get.side_effect = lambda key: (
+        "ghp_1234567890abcdef" if key == "config:github_token" else None
+    )
+    ctx = _ctx(db=db, is_owner=True, is_admin=True)
+
+    async def run():
+        listed = await box.execute("bot_config", {"action": "list"}, ctx)
+        one = await box.execute("bot_config", {"action": "get", "key": "github_token"}, ctx)
+        for text in (listed, one):
+            assert "ghp_1234567890abcdef" not in text
+            assert "ghp_" not in text
+            assert "cdef" not in text
+            assert "********" in text
+
+    asyncio.run(run())
+
+
+def test_guests_cannot_enumerate_private_channels():
+    from bot.ai.tools import Toolbox
+
+    box = Toolbox(MagicMock())
+    public = {"id": "C_PUB", "name": "general", "is_private": False}
+    private = {"id": "C_PRIV", "name": "staff-plans", "is_private": True}
+
+    async def run():
+        with patch(
+            "bot.ai.tools.all_channels", new=AsyncMock(return_value=[public, private])
+        ), patch(
+            "bot.ai.tools.channel_info", new=AsyncMock(return_value=private)
+        ):
+            found = await box.execute(
+                "lookup_channel", {"query": "staff"}, _ctx()
+            )
+            assert "staff-plans" not in found
+            assert "no channels matched" in found
+
+            owner = await box.execute(
+                "lookup_channel",
+                {"query": "C_PRIV"},
+                _ctx(is_owner=True, is_admin=True),
+            )
+            assert "staff-plans" in owner
+
+    asyncio.run(run())

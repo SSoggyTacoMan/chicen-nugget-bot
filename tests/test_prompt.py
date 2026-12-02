@@ -142,3 +142,17 @@ def test_prompt_change_clears_stale_history(tmp_path):
     # a new persona clears them
     assert sync_prompt_digest(db, "persona v2") == 1
     assert db.history("dm:U1", 10) == []
+
+
+def test_prompt_values_are_substituted_once():
+    from bot.ai.agent import render_prompt
+
+    values = {
+        "{bot_name}": "chicen nugget",
+        "{memory}": "owner likes rust",
+        "{is_owner}": "yes",
+    }
+    # A channel name that looks like a placeholder must not expand.
+    out = render_prompt("{bot_name} in {location}: {memory}", {**values, "{location}": "{is_owner}"})
+    assert out == "chicen nugget in {is_owner}: owner likes rust"
+    assert render_prompt("{unknown}", values) == "{unknown}"

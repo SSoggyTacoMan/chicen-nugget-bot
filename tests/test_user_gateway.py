@@ -694,3 +694,108 @@ def test_user_gateway_mention_gets_channel_context():
             runtime.settings = old_settings
 
     asyncio.run(run())
+
+
+def _gateway_with_db(tmp_path, name):
+    from bot.db import Database
+
+    db = Database(str(tmp_path / f"{name}.db"))
+    db.init()
+    mock_client = AsyncMock()
+    gw = UserGateway(
+        token="xoxc-test", cookie="xoxd-test", user_id="U_ALT", user_client=mock_client
+    )
+    agent = AsyncMock()
+    agent.reply = AsyncMock(return_value="hello back")
+    return db, mock_client, gw, agent
+
+
+def test_user_gateway_honors_a_standing_optout(tmp_path):
+    async def run():
+        db, client, gw, agent = _gateway_with_db(tmp_path, "gw_muted")
+        db.opt_out("U_OWNER", source="command")
+        old_db, old_agent, old_settings = runtime.db, runtime.agent, runtime.settings
+        runtime.db, runtime.agent = db, agent
+        settings = MagicMock()
+        settings.owner_user_id = "U_OWNER"
+        settings.ai_enabled = True
+        settings.is_admin.return_value = False
+        runtime.settings = settings
+        event = {
+            "type": "message",
+            "channel": "D_TEST",
+            "user": "U_OWNER",
+            "text": "are you there?",
+            "ts": "900.001",
+        }
+        try:
+            with patch("bot.user_gateway.fetch_slack_images", AsyncMock(return_value=[])):
+                await gw._handle_event(event)
+            # Muting must silence boi too: the owner is the person being bothered.
+            agent.reply.assert_not_called()
+            client.chat_postMessage.assert_not_called()
+        finally:
+            runtime.db, runtime.agent, runtime.settings = old_db, old_agent, old_settings
+
+    asyncio.run(run())
+
+
+def test_user_gateway_unmute_restores_replies(tmp_path):
+    async def run():
+        db, client, gw, agent = _gateway_with_db(tmp_path, "gw_unmute")
+        db.opt_out("U_OWNER", source="command")
+        old_db, old_agent, old_settings = runtime.db, runtime.agent, runtime.settings
+        runtime.db, runtime.agent = db, agent
+        settings = MagicMock()
+        settings.owner_user_id = "U_OWNER"
+        settings.ai_enabled = True
+        settings.is_admin.return_value = False
+        runtime.settings = settings
+        event = {
+            "type": "message",
+            "channel": "D_TEST",
+            "user": "U_OWNER",
+            "text": "unmute",
+            "ts": "900.002",
+        }
+        try:
+            with patch("bot.user_gateway.fetch_slack_images", AsyncMock(return_value=[])):
+                await gw._handle_event(event)
+            assert db.is_opted_out("U_OWNER") is False
+            client.chat_postMessage.assert_called_once()
+            assert "back." in client.chat_postMessage.call_args[1]["text"]
+            agent.reply.assert_not_called()
+        finally:
+            runtime.db, runtime.agent, runtime.settings = old_db, old_agent, old_settings
+
+    asyncio.run(run())
+
+
+def test_user_gateway_records_leave_me_alone(tmp_path):
+    async def run():
+        db, client, gw, agent = _gateway_with_db(tmp_path, "gw_leave")
+        old_db, old_agent, old_settings = runtime.db, runtime.agent, runtime.settings
+        runtime.db, runtime.agent = db, agent
+        settings = MagicMock()
+        settings.owner_user_id = "U_OWNER"
+        settings.ai_enabled = True
+        settings.is_admin.return_value = False
+        runtime.settings = settings
+        event = {
+            "type": "message",
+            "channel": "D_TEST",
+            "user": "U_OWNER",
+            "text": "please leave me alone for now",
+            "ts": "900.003",
+        }
+        try:
+            with patch("bot.user_gateway.fetch_slack_images", AsyncMock(return_value=[])):
+                await gw._handle_event(event)
+            assert db.is_opted_out("U_OWNER") is True
+            client.chat_postMessage.assert_called_once()
+            assert "leave you alone" in client.chat_postMessage.call_args[1]["text"]
+            agent.reply.assert_not_called()
+        finally:
+            runtime.db, runtime.agent, runtime.settings = old_db, old_agent, old_settings
+
+    asyncio.run(run())
