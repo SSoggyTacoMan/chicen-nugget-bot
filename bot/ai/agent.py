@@ -783,9 +783,11 @@ class Agent:
             if (
                 isinstance(exc, QuotaExhausted)
                 and fallback_detail
+                and is_dm
                 and (ctx.is_owner or ctx.is_admin)
             ):
-                # The owner is the one who can fix the fallback; tell them why.
+                # The owner is the one who can fix the fallback; tell them why,
+                # but only in a DM: provider errors can name internal endpoints.
                 answer += f"\nfallback said: `{redact_error(fallback_detail)}`"
 
         if meta is not None:

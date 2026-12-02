@@ -519,3 +519,20 @@ def test_non_owner_does_not_see_fallback_details(tmp_path):
     answer = _quota_reply(_failing_fallback_agent(tmp_path, owner=False))
     assert "also failed" in answer
     assert "fallback said:" not in answer
+
+
+def test_owner_in_a_channel_does_not_see_fallback_details(tmp_path):
+    agent = _failing_fallback_agent(tmp_path)
+    agent._location = AsyncMock(return_value="the channel #general")
+    answer = asyncio.run(
+        agent.reply(
+            conversation="ch:C1:1.0",
+            user_id="U_OWNER",
+            text="hi",
+            channel_id="C1",
+            thread_ts="1.0",
+            is_dm=False,
+        )
+    )
+    assert "also failed" in answer
+    assert "fallback said:" not in answer
