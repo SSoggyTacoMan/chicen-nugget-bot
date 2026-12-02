@@ -34,7 +34,7 @@ if something feels off, `/nugget doctor` is the first stop. it checks scopes, to
 - snippets: `/nugget snippet add welcome hey {user}, welcome!` gives staff a `?welcome` canned reply, with use counts and no deploy
 - on-demand playbooks: long procedures (GitHub, sandboxes, deploy, media) live in `prompts/skills/` and are loaded with `skill_search`/`skill_read` instead of sitting in every prompt
 - channel anchors: a pinned guide that is reposted when a busy channel buries it, with text changes gated behind two admin approvals
-- App Home: a live status tab with models, spend, workspace counts, quality, your tasks/reminders, help channels, anchors, snippets and a stop button
+- App Home: a live status tab with models, spend, workspace counts, quality, quick task/reminder add, reminder snooze/cancel, a quiet-mode toggle, instant behavior toggles, setup buttons, and help channel/anchor/snippet counts
 - message stats: `/nugget messages` and the `message_stats` tool count the owner's Slack messages (total only) with a cached 14-day average; recap completion adds the day's count
 - optional morning/wrap-up/sky DMs; Last.fm tools; an almanac; DM games; freedom focus sessions; and a recap journal (`/nugget journal`)
 - MCP servers: the owner can connect HTTPS MCP endpoints, cache their tool list, and let the model call read-only tools directly while mutating tools go through the approval card
@@ -611,9 +611,9 @@ finished days are cached in `message_counts`; the first 14-day call may make up 
 
 ## App Home
 
-the Home tab is a read-only status surface, not another chat. operators see the full view: bot/boi/code models, AI state, uptime, today's spend and caps, your message count, member/message/feedback counts, your open tasks and next reminder, the last 7 days of answer quality, and counts for help channels, FAQ entries, anchors, snippets and MCP servers. ordinary members get a smaller view with their own tasks/reminders and the stop button, because spend and quality are operator data. two buttons matter: **Refresh** republishes it, **Stop my turns** cancels every reply turn that person has running.
+the Home tab is a status surface that can also change the common settings, not another chat. operators see the full view: bot/boi/code models, AI state, uptime, today's spend and caps, your message count, member/message/feedback counts, your open tasks and next reminder, the last 7 days of answer quality, and counts for help channels, FAQ entries, anchors, snippets and MCP servers. the quick toggles check or uncheck daily recaps, thread follow-ups, ambient replies, the welcomer and digest DMs, writing the same `config:` keys as `/nugget setup ai` and republishing immediately. the setup section shows compact Google/GitHub/email/Mac/Boi connection state and opens the same AI, welcome, Google, GitHub, email, voice and image modals as `/nugget setup`; **More setup** DMs the full panel. quick add turns a typed line into a task or a DM reminder (`10m stretch`, `tomorrow 09:00 standup`); pressing Enter submits, and each input has a button too. open tasks are checkboxes scoped to the caller, and each of the next three reminders has an overflow menu for 10m/1h/3h snoozes, tomorrow at 9:00, or cancel. **quiet mode** is the Home version of `/nugget mute`: check it and the bot stops replying to you until you uncheck it. **Refresh** republishes everything, **Stop my turns** cancels every reply turn that person has running. ordinary members get the same personal controls without spend, quality or setup.
 
-the manifest enables the Home tab and subscribes to `app_home_opened` (both are there now); reinstall the app after pulling the manifest. publishing uses `views.publish`; if Slack refuses it, the Home tab logs a warning and the rest of the bot is unaffected. `/nugget home` republishes it from chat.
+the manifest enables the Home tab and subscribes to `app_home_opened` (both are there now); reinstall the app after pulling the manifest. publishing uses `views.publish`; if Slack refuses it, the Home tab logs a warning and the rest of the bot is unaffected. `/nugget home` republishes it from chat. setup buttons reuse the `setup_open_*` handlers, so their admin check still applies even if an old Home view is still on screen; reminder actions and quick add re-check ownership or parse the time server-side.
 
 ## channel anchors
 
@@ -962,7 +962,7 @@ bot/
     help.py                FAQ commands, help channels and the AI first pass
     snippets.py            `?name` canned replies
     anchors.py             pinned channel guides with approvals
-    home.py                App Home status builder and buttons
+    home.py                App Home dashboard, quick add and controls
     mcp.py                 /nugget mcp commands
     message_stats.py       /nugget messages
     morning.py             optional morning DM

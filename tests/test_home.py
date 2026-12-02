@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 from bot.ai.turns import registry
@@ -68,12 +69,98 @@ def test_guest_home_hides_operator_stats(tmp_path):
     assert "spend" not in text.lower()
     assert "quality" not in text.lower()
     assert "workspace" not in text.lower()
-    assert any(
-        element.get("action_id") == "nugget_home_stop"
+    action_ids = {
+        element.get("action_id")
         for block in blocks
         if block.get("type") == "actions"
         for element in block.get("elements", [])
+    }
+    assert "nugget_home_stop" in action_ids
+    assert "nugget_home_tasks" in action_ids
+    assert "nugget_home_behavior" not in action_ids
+
+
+def test_operator_home_offers_toggles_and_setup_shortcuts(tmp_path):
+    db = _db(tmp_path)
+    db.kv_set("config:ambient_ai", "false")
+    blocks = home.build_home(db, _settings(), "U1", can_configure=True)
+
+    elements = [
+        element
+        for block in blocks
+        if block.get("type") == "actions"
+        for element in block.get("elements", [])
+    ]
+    behavior = next(
+        element
+        for element in elements
+        if element.get("action_id") == "nugget_home_behavior"
     )
+    assert {option["value"] for option in behavior["options"]} == {
+        key for key, _ in home.BEHAVIOR_TOGGLES
+    }
+    assert {option["value"] for option in behavior["initial_options"]} == {
+        key for key, _ in home.BEHAVIOR_TOGGLES if key != "ambient_ai"
+    }
+
+    action_ids = {element.get("action_id") for element in elements}
+    assert "setup_open_ai" in action_ids
+    assert "setup_open_google" in action_ids
+    assert "nugget_home_setup_more" in action_ids
+
+    text = "\n".join(
+        str(block.get("text", {}).get("text", ""))
+        for block in blocks
+        if block.get("type") == "section"
+    )
+    assert "quick toggles" in text
+    assert "google: not set" in text
+
+
+def test_guest_home_offers_quick_add_reminder_menu_and_mute(tmp_path):
+    db = _db(tmp_path)
+    db.opt_out("U1")
+    reminder_id = db.add_reminder(
+        "U1",
+        "dm:U1",
+        "standup",
+        datetime.now() + timedelta(hours=1),
+        None,
+    )
+    settings = MagicMock(bot_name="nugget", owner_user_id="U_OWNER")
+    settings.is_admin.return_value = False
+    settings.private_access.return_value = False
+    blocks = home.build_guest_home(db, settings, "U1")
+
+    input_ids = {block.get("block_id") for block in blocks if block.get("type") == "input"}
+    assert input_ids == {home.TASK_INPUT_BLOCK, home.REMIND_INPUT_BLOCK}
+    assert all(
+        block.get("dispatch_action") is True
+        and block["element"].get("dispatch_action_config")
+        == {"trigger_actions_on": ["on_enter_pressed"]}
+        for block in blocks
+        if block.get("type") == "input"
+    )
+
+    overflows = [
+        block["accessory"]
+        for block in blocks
+        if block.get("type") == "section"
+        and (block.get("accessory") or {}).get("action_id") == "nugget_home_reminder"
+    ]
+    assert len(overflows) == 1
+    values = {option["value"] for option in overflows[0]["options"]}
+    assert f"reminder:{reminder_id}:snooze:60" in values
+    assert f"reminder:{reminder_id}:cancel" in values
+
+    mute = next(
+        element
+        for block in blocks
+        if block.get("type") == "actions"
+        for element in block.get("elements", [])
+        if element.get("action_id") == "nugget_home_mute"
+    )
+    assert mute["initial_options"][0]["value"] == "mute"
 
 
 def test_home_publishes_on_open(tmp_path):
@@ -155,6 +242,350 @@ def test_home_stop_cancels_only_the_callers_turns():
             except asyncio.CancelledError:
                 pass
             registry.reset()
+
+    asyncio.run(main())
+
+
+def test_home_behavior_toggles_write_config(tmp_path):
+    async def main():
+        db = _db(tmp_path)
+        old = (runtime.db, runtime.settings)
+        settings = _settings()
+        settings.owner_user_id = "U_OWNER"
+        settings.is_admin.return_value = True
+        runtime.db, runtime.settings = db, settings
+        try:
+            client = AsyncMock()
+            await home.on_home_behavior(
+                AsyncMock(),
+                {
+                    "user": {"id": "U1"},
+                    "actions": [
+                        {
+                            "action_id": "nugget_home_behavior",
+                            "selected_options": [
+                                {"value": "recaps"},
+                                {"value": "welcomer"},
+                            ],
+                        }
+                    ],
+                },
+                client,
+            )
+            assert db.kv_get("config:recaps") == "true"
+            assert db.kv_get("config:welcomer") == "true"
+            assert db.kv_get("config:ambient_ai") == "false"
+            assert db.kv_get("config:thread_followups") == "false"
+            client.views_publish.assert_awaited_once()
+        finally:
+            runtime.db, runtime.settings = old
+
+    asyncio.run(main())
+
+
+def test_home_behavior_toggles_reject_non_admins(tmp_path):
+    async def main():
+        db = _db(tmp_path)
+        old = (runtime.db, runtime.settings)
+        settings = _settings()
+        settings.owner_user_id = "U_OWNER"
+        settings.is_admin.return_value = False
+        runtime.db, runtime.settings = db, settings
+        try:
+            client = AsyncMock()
+            await home.on_home_behavior(
+                AsyncMock(),
+                {
+                    "user": {"id": "U1"},
+                    "actions": [
+                        {
+                            "action_id": "nugget_home_behavior",
+                            "selected_options": [{"value": "recaps"}],
+                        }
+                    ],
+                },
+                client,
+            )
+            assert db.kv_get("config:recaps") is None
+            client.views_publish.assert_not_awaited()
+        finally:
+            runtime.db, runtime.settings = old
+
+    asyncio.run(main())
+
+
+def test_home_more_setup_dms_the_panel(tmp_path):
+    async def main():
+        db = _db(tmp_path)
+        old = (runtime.db, runtime.settings)
+        settings = _settings()
+        settings.owner_user_id = "U_OWNER"
+        settings.is_admin.return_value = True
+        runtime.db, runtime.settings = db, settings
+        try:
+            client = AsyncMock()
+            client.chat_postMessage.return_value = MagicMock(data={"ok": True})
+            await home.on_home_setup_more(
+                AsyncMock(), {"user": {"id": "U1"}}, client
+            )
+            client.chat_postMessage.assert_awaited_once()
+            assert client.chat_postMessage.await_args.kwargs["channel"] == "U1"
+            blocks = client.chat_postMessage.await_args.kwargs["blocks"]
+            assert any(
+                element.get("action_id") == "setup_open_google"
+                for block in blocks
+                if block.get("type") == "actions"
+                for element in block.get("elements", [])
+            )
+        finally:
+            runtime.db, runtime.settings = old
+
+    asyncio.run(main())
+
+
+def test_home_task_checkboxes_complete_only_the_callers_tasks(tmp_path):
+    async def main():
+        db = _db(tmp_path)
+        mine = db.add_task("U1", "ship the home tab")
+        theirs = db.add_task("U2", "someone else's task")
+        old = (runtime.db, runtime.settings)
+        settings = _settings()
+        settings.owner_user_id = "U_OWNER"
+        settings.is_admin.return_value = True
+        runtime.db, runtime.settings = db, settings
+        try:
+            client = AsyncMock()
+            await home.on_home_tasks(
+                AsyncMock(),
+                {
+                    "user": {"id": "U1"},
+                    "actions": [
+                        {
+                            "action_id": "nugget_home_tasks",
+                            "selected_options": [{"value": f"task:{mine}"}],
+                        }
+                    ],
+                },
+                client,
+            )
+            by_id = {task["id"]: task for task in db.list_tasks("U1", show_all=True)}
+            assert by_id[mine]["done"] == 1
+            others = {task["id"]: task for task in db.list_tasks("U2", show_all=True)}
+            assert others[theirs]["done"] == 0
+            client.views_publish.assert_awaited_once()
+        finally:
+            runtime.db, runtime.settings = old
+
+    asyncio.run(main())
+
+
+def test_home_add_task_reads_the_input(tmp_path):
+    async def main():
+        db = _db(tmp_path)
+        old = (runtime.db, runtime.settings)
+        settings = _settings()
+        settings.owner_user_id = "U_OWNER"
+        settings.is_admin.return_value = True
+        runtime.db, runtime.settings = db, settings
+        try:
+            client = AsyncMock()
+            await home.on_home_task_add(
+                AsyncMock(),
+                {
+                    "user": {"id": "U1"},
+                    "actions": [{"action_id": home.TASK_ADD_ACTION}],
+                    "view": {
+                        "state": {
+                            "values": {
+                                home.TASK_INPUT_BLOCK: {
+                                    home.TASK_INPUT_ACTION: {
+                                        "value": "write the home docs"
+                                    }
+                                }
+                            }
+                        }
+                    },
+                },
+                client,
+            )
+            assert [task["title"] for task in db.list_tasks("U1")] == [
+                "write the home docs"
+            ]
+            client.views_publish.assert_awaited_once()
+        finally:
+            runtime.db, runtime.settings = old
+
+    asyncio.run(main())
+
+
+def test_home_remind_add_creates_a_dm_reminder(tmp_path):
+    async def main():
+        db = _db(tmp_path)
+        old = (runtime.db, runtime.settings)
+        settings = _settings()
+        settings.owner_user_id = "U_OWNER"
+        settings.is_admin.return_value = True
+        settings.max_reminders = 20
+        runtime.db, runtime.settings = db, settings
+        try:
+            client = AsyncMock()
+            client.conversations_open.return_value = {"channel": {"id": "D1"}}
+            await home.on_home_remind_add(
+                AsyncMock(),
+                {
+                    "user": {"id": "U1"},
+                    "actions": [{"action_id": home.REMIND_ADD_ACTION}],
+                    "state": {
+                        "values": {
+                            home.REMIND_INPUT_BLOCK: {
+                                home.REMIND_INPUT_ACTION: {
+                                    "value": "10m stretch"
+                                }
+                            }
+                        }
+                    },
+                },
+                client,
+            )
+            rows = db.list_reminders("U1")
+            assert len(rows) == 1
+            assert rows[0]["text"] == "stretch"
+            assert rows[0]["target"] == "dm:U1"
+            client.chat_postEphemeral.assert_awaited_once()
+            client.views_publish.assert_awaited_once()
+        finally:
+            runtime.db, runtime.settings = old
+
+    asyncio.run(main())
+
+
+def test_home_quick_add_enter_submits(tmp_path):
+    async def main():
+        db = _db(tmp_path)
+        old = (runtime.db, runtime.settings)
+        settings = _settings()
+        settings.owner_user_id = "U_OWNER"
+        settings.is_admin.return_value = True
+        settings.max_reminders = 20
+        runtime.db, runtime.settings = db, settings
+        try:
+            client = AsyncMock()
+            client.conversations_open.return_value = {"channel": {"id": "D1"}}
+            await home.on_home_task_add(
+                AsyncMock(),
+                {
+                    "user": {"id": "U1"},
+                    "actions": [
+                        {"action_id": home.TASK_INPUT_ACTION, "value": "from enter"}
+                    ],
+                },
+                client,
+            )
+            assert [task["title"] for task in db.list_tasks("U1")] == ["from enter"]
+
+            await home.on_home_remind_add(
+                AsyncMock(),
+                {
+                    "user": {"id": "U1"},
+                    "actions": [
+                        {"action_id": home.REMIND_INPUT_ACTION, "value": "10m stretch"}
+                    ],
+                },
+                client,
+            )
+            rows = db.list_reminders("U1")
+            assert len(rows) == 1
+            assert rows[0]["text"] == "stretch"
+        finally:
+            runtime.db, runtime.settings = old
+
+    asyncio.run(main())
+
+
+def test_home_reminder_menu_snoozes_and_cancels_own_reminders(tmp_path):
+    async def main():
+        db = _db(tmp_path)
+        mine = db.add_reminder(
+            "U1", "dm:U1", "stretch", datetime.now() + timedelta(hours=1), None
+        )
+        theirs = db.add_reminder(
+            "U2", "dm:U2", "not mine", datetime.now() + timedelta(hours=1), None
+        )
+        before = db.reminder(mine)["next_run"]
+        theirs_before = db.reminder(theirs)["next_run"]
+        old = (runtime.db, runtime.settings)
+        settings = _settings()
+        settings.owner_user_id = "U_OWNER"
+        settings.is_admin.return_value = True
+        runtime.db, runtime.settings = db, settings
+        try:
+            client = AsyncMock()
+
+            async def action(value: str) -> None:
+                await home.on_home_reminder(
+                    AsyncMock(),
+                    {
+                        "user": {"id": "U1"},
+                        "actions": [
+                            {
+                                "action_id": "nugget_home_reminder",
+                                "selected_option": {"value": value},
+                            }
+                        ],
+                    },
+                    client,
+                )
+
+            await action(f"reminder:{mine}:snooze:60")
+            assert db.reminder(mine)["next_run"] > before
+            assert db.reminder(mine)["done"] == 0
+
+            await action(f"reminder:{theirs}:cancel")
+            assert db.reminder(theirs)["done"] == 0
+            assert db.reminder(theirs)["next_run"] == theirs_before
+
+            await action(f"reminder:{mine}:cancel")
+            assert db.reminder(mine)["done"] == 1
+            assert client.views_publish.await_count == 2
+        finally:
+            runtime.db, runtime.settings = old
+
+    asyncio.run(main())
+
+
+def test_home_mute_toggle_sets_and_clears_optout(tmp_path):
+    async def main():
+        db = _db(tmp_path)
+        old = (runtime.db, runtime.settings)
+        settings = _settings()
+        settings.owner_user_id = "U_OWNER"
+        settings.is_admin.return_value = True
+        runtime.db, runtime.settings = db, settings
+        try:
+            client = AsyncMock()
+
+            async def toggle(selected: list[dict[str, str]]) -> None:
+                await home.on_home_mute(
+                    AsyncMock(),
+                    {
+                        "user": {"id": "U1"},
+                        "actions": [
+                            {
+                                "action_id": "nugget_home_mute",
+                                "selected_options": selected,
+                            }
+                        ],
+                    },
+                    client,
+                )
+
+            await toggle([{"value": "mute"}])
+            assert db.is_opted_out("U1") is True
+            await toggle([])
+            assert db.is_opted_out("U1") is False
+            assert client.views_publish.await_count == 2
+        finally:
+            runtime.db, runtime.settings = old
 
     asyncio.run(main())
 
