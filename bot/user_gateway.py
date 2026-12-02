@@ -27,6 +27,8 @@ from bot.runtime import runtime
 from bot.slack_api import fetch_slack_images, message_text, transcribe_slack_audio
 from bot.utils.text import (
     asks_for_silence,
+    asks_to_be_left_alone,
+    asks_to_come_back,
     chat_chunks,
     chunk_options,
     disarm_broadcasts,
@@ -301,6 +303,25 @@ class UserGateway:
             None if (is_dm or is_mpim) and not thread_ts else root_ts
         )
 
+        # A standing opt-out covers every identity, not just the bot app: boi
+        # answering a muted person is still that person being bothered.
+        db = runtime.db
+        if db is not None and db.is_opted_out(sender_id) is True:
+            if not asks_to_come_back(text):
+                return
+            db.opt_in(sender_id)
+            logger.info("opt-out cleared for %s via boi", sender_id)
+            if self.user_client:
+                with suppress(Exception):
+                    await self.user_client.chat_postMessage(
+                        channel=channel,
+                        text="back. i'll stay out of the way unless you ask.",
+                        thread_ts=reply_thread_ts,
+                        unfurl_links=False,
+                        unfurl_media=False,
+                    )
+            return
+
         settings = runtime.settings
         # If bot account was explicitly tagged, let the bot account handle it
         if runtime.bot_user_id and f"<@{runtime.bot_user_id}>" in text:
@@ -362,6 +383,21 @@ class UserGateway:
         if not clean_text and images:
             clean_text = "What is in this image?"
         if not clean_text and not images:
+            return
+        if asks_to_be_left_alone(clean_text):
+            # Mirror the bot app: "leave me alone" is a standing request.
+            if runtime.db is not None:
+                runtime.db.opt_out(sender_id, source="asked")
+                logger.info("standing opt-out recorded for %s via boi", sender_id)
+            if is_dm and self.user_client:
+                with suppress(Exception):
+                    await self.user_client.chat_postMessage(
+                        channel=channel,
+                        text="ok. i'll leave you alone. `/nugget unmute` when you want me back.",
+                        thread_ts=reply_thread_ts,
+                        unfurl_links=False,
+                        unfurl_media=False,
+                    )
             return
         if asks_for_silence(clean_text):
             return

@@ -74,6 +74,18 @@ SECRET_SETUP_TARGET: dict[str, str] = {
 def secret_setup_target(key: str) -> str:
     return SECRET_SETUP_TARGET.get(key, "the relevant integration")
 
+
+def mask_secret(value: str | None) -> str:
+    """A placeholder for a stored credential that reveals no characters.
+
+    Chat history is durable and searchable, so even a token's first and last
+    four characters should never be posted to Slack. Presence and length are
+    enough for the owner to tell that something is saved.
+    """
+    if not value:
+        return "`********` (not set)"
+    return f"`********` (set, {len(value)} chars)"
+
 # Keys cleared by `/nugget setup disconnect <integration>`.
 DISCONNECT_KEYS: dict[str, tuple[str, ...]] = {
     "google": (

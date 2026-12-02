@@ -2559,7 +2559,10 @@ def test_personal_operator_tools(tmp_path):
 
         # 6. config masking for google tokens
         cfg_get = await box.execute("bot_config", {"action": "get", "key": "google_access_token"}, ctx_owner)
-        assert "ya29...3456" in cfg_get
+        assert "********" in cfg_get
+        # No part of the credential may be posted back into Slack history.
+        assert "ya29" not in cfg_get
+        assert "3456" not in cfg_get
         assert "secret" not in cfg_get
 
         # 7. mac_control guest rejected

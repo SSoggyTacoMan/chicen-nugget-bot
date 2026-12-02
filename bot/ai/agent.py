@@ -93,6 +93,11 @@ _STALLED_STATUS_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Prompt values can come from channel names, stored notes or model-written
+# content. Substitute in one pass so a literal `{memory}` inside one of those
+# values is not expanded into another prompt section.
+_PROMPT_PLACEHOLDER_RE = re.compile(r"\{[a-z][a-z0-9_]*\}")
+
 
 def looks_like_pseudo_tool_call(text: str, tool_names: frozenset[str] | set[str]) -> bool:
     """True when the model described or stalled on a tool instead of using it."""
@@ -106,6 +111,18 @@ def looks_like_pseudo_tool_call(text: str, tool_names: frozenset[str] | set[str]
     return any(
         match.group("name").lower() in names
         for match in _PSEUDO_TOOL_RE.finditer(text)
+    )
+
+
+def render_prompt(template: str, values: dict[str, str]) -> str:
+    """Fill ``{placeholders}`` from ``values`` in one pass.
+
+    A value can be a channel name, a stored note or model-written text. Because
+    substitution happens once, a literal ``{memory}`` inside one of those values
+    stays literal instead of pulling in another prompt section.
+    """
+    return _PROMPT_PLACEHOLDER_RE.sub(
+        lambda match: values.get(match.group(0), match.group(0)), template
     )
 
 
@@ -482,9 +499,7 @@ class Agent:
         }
 
         def render(template: str) -> str:
-            for key, value in values.items():
-                template = template.replace(key, value)
-            return template
+            return render_prompt(template, values)
 
         core_system = render(self.system_template)
         include_ops = include_ops_manual(

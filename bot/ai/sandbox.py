@@ -17,12 +17,13 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from bot.utils.proc import communicate_capped
 
 MAX_NAME_LENGTH = 48
 MAX_READ_BYTES = 512_000
@@ -31,6 +32,9 @@ MAX_UPLOAD_BYTES = 20_000_000
 MAX_LIST_ENTRIES = 200
 MAX_SEARCH_MATCHES = 60
 MAX_COMMAND_CHARS = 8_000
+# A command like `yes` can print gigabytes in seconds; keep only a slice so a
+# sandbox job cannot exhaust the bot's memory.
+MAX_EXEC_OUTPUT_BYTES = 256_000
 JOB_TTL_SECONDS = 7 * 24 * 60 * 60
 MAX_JOB_LOG_BYTES = 2_000_000
 
@@ -110,6 +114,7 @@ class ExecResult:
     stderr: str
     timed_out: bool
     cwd: str
+    truncated: bool = False
 
 
 class SandboxManager:
@@ -306,30 +311,21 @@ class SandboxManager:
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
         )
-        timed_out = False
-        try:
-            stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
-        except TimeoutError:
-            timed_out = True
-            try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-            except (OSError, ProcessLookupError):
-                try:
-                    proc.kill()
-                except ProcessLookupError:
-                    pass
-            try:
-                stdout_b, stderr_b = await proc.communicate()
-            except Exception:  # noqa: BLE001
-                stdout_b, stderr_b = b"", b""
+        captured = await communicate_capped(
+            proc,
+            timeout=timeout_s,
+            max_bytes=MAX_EXEC_OUTPUT_BYTES,
+            kill_group=True,
+        )
 
         self._touch(name)
         return ExecResult(
             code=proc.returncode if proc.returncode is not None else -1,
-            stdout=stdout_b.decode(errors="replace").strip(),
-            stderr=stderr_b.decode(errors="replace").strip(),
-            timed_out=timed_out,
+            stdout=captured.stdout.decode(errors="replace").strip(),
+            stderr=captured.stderr.decode(errors="replace").strip(),
+            timed_out=captured.timed_out,
             cwd=str(workdir.relative_to(info.path)) if workdir != info.path else ".",
+            truncated=captured.truncated,
         )
 
     # ------------------------------------------------------------ background
@@ -440,11 +436,23 @@ class SandboxManager:
         script = jobs / f"{job_id}.sh"
         log = jobs / f"{job_id}.log"
         exit_file = jobs / f"{job_id}.exit"
+        timeout_bin = shutil.which("timeout")
+        # macOS has no coreutils `timeout`. Fall back to a watchdog inside the
+        # job so a hung background command cannot run (and log) forever.
+        watchdog = ""
+        if not timeout_bin:
+            watchdog = (
+                f"( sleep {timeout_s}; kill -9 0 2>/dev/null ) &\n"
+                "watchdog=$!\n"
+            )
         script.write_text(
             "#!/usr/bin/env bash\n"
             f"cd {shlex.quote(str(workdir))} || exit 1\n"
+            f"{watchdog}"
             f"{command}\n"
-            f"printf '%s' \"$?\" > {shlex.quote(str(exit_file))}\n",
+            "code=$?\n"
+            + ("kill -9 \"$watchdog\" 2>/dev/null\n" if watchdog else "")
+            + f"printf '%s' \"$code\" > {shlex.quote(str(exit_file))}\n",
             encoding="utf-8",
         )
         script.chmod(0o700)
@@ -465,7 +473,6 @@ class SandboxManager:
         )
         (info.path / ".tmp").mkdir(exist_ok=True)
         runner = f"bash {shlex.quote(str(script))}"
-        timeout_bin = shutil.which("timeout")
         if timeout_bin:
             runner = f"{shlex.quote(timeout_bin)} {timeout_s}s {runner}"
         wrapper = (
@@ -481,10 +488,10 @@ class SandboxManager:
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
         )
-        try:
-            stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=10)
-        except TimeoutError:
+        started = await communicate_capped(proc, timeout=10, max_bytes=64_000)
+        if started.timed_out:
             raise SandboxError("could not start the background job") from None
+        stdout_b, stderr_b = started.stdout, started.stderr
         pid_text = stdout_b.decode(errors="replace").strip().splitlines()
         try:
             pid = int(pid_text[-1]) if pid_text else 0
