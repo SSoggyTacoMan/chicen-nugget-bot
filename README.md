@@ -35,6 +35,7 @@ if something feels off, `/nugget doctor` is the first stop. it checks scopes, to
 - on-demand playbooks: long procedures (GitHub, sandboxes, deploy, media) live in `prompts/skills/` and are loaded with `skill_search`/`skill_read` instead of sitting in every prompt
 - channel anchors: a pinned guide that is reposted when a busy channel buries it, with text changes gated behind two admin approvals
 - App Home: a live status tab with models, spend, workspace counts, quality, your tasks/reminders, help channels, anchors, snippets and a stop button
+- message stats: `/nugget messages` and the `message_stats` tool count the owner's Slack messages (total only) with a cached 14-day average; recap completion adds the day's count
 - MCP servers: the owner can connect HTTPS MCP endpoints, cache their tool list, and let the model call read-only tools directly while mutating tools go through the approval card
 - opt-in native streaming: owner/admin threads can stream tool progress and the final answer into Slack, with a normal-post fallback if the stream expires
 - posting in the owner's name, either as a customized bot message or from their real account
@@ -114,7 +115,7 @@ after changing scopes or events, paste the manifest again and reinstall. saving 
 | `SLACK_USER_COOKIE` (`xoxd-...`) | optional, required with an `xoxc` boi token |
 | `SLACK_WEB_TOKEN` | optional, `xoxc` session for typing/presence |
 | `SLACK_WEB_COOKIE` (`xoxd-...`) | optional, required with `SLACK_WEB_TOKEN` |
-| `SLACK_OWNER_TOKEN` | optional, for native posts in the owner's name |
+| `SLACK_OWNER_TOKEN` | optional, for native posts in the owner's name and full message counts |
 | `SLACK_OWNER_COOKIE` (`xoxd-...`) | optional, required with an `xoxc` owner token |
 
 ### 3. configure
@@ -426,7 +427,7 @@ the split lives in `Toolbox.DEFERRED_TOOLS` (`bot/ai/tools.py`). new tools are a
 | canvas | `canvas_read`, `canvas_list`, `canvas_create`, `canvas_edit`, `canvas_sections` |
 | replies | `list_snippets`, `get_snippet`, `faq_lookup` |
 | playbooks | `skill_search`, `skill_read` |
-| meta | `find_tools` (loads any deferred tool for this turn), `delegate` (read-only helper), `submit_feedback`, `faq_lookup`, `mcp_list`, `mcp_call` |
+| meta | `find_tools` (loads any deferred tool for this turn), `delegate` (read-only helper), `submit_feedback`, `faq_lookup`, `message_stats`, `mcp_list`, `mcp_call` |
 
 owner and admin checks happen in code against the real slack sender. the prompt can't grant permissions on its own. tools whose integration isn't connected are omitted from the model's tool list entirely.
 
@@ -559,6 +560,14 @@ MCP is owner-only and opt-in. `/nugget mcp add demo https://example.com/mcp [tok
 
 the model sees `mcp_list` and `mcp_call` (deferred, so `find_tools("mcp")` loads them). `mcp_list` returns server, tool, description and a read-only flag. `mcp_call` executes a read-only tool directly; a tool without `readOnlyHint: true` goes through the same Approve/Deny card as other destructive actions. every request has a 25s timeout, a 1MB body cap and the same SSRF filter as the browser and API tools. tokens never appear in the server row, logs or command output.
 
+## message stats
+
+`/nugget messages [today|yesterday|YYYY-MM-DD]` and the `message_stats` tool answer "how many messages did I send" and "what's my average" without copying message text. Slack search returns a `total` for a `from:<@user> on:<date>` query, and the bot asks for `count=1`, reads only that total, and discards the rest.
+
+the owner's native token (`SLACK_OWNER_TOKEN`) is used first because it sees private channels and DMs; boi's user token is the fallback; the bot token can only see what it is in and may not be allowed to search at all. if no search-capable token answers, the count is `-1` and the UI says it could not count, never "zero".
+
+finished days are cached in `message_counts`; the first 14-day call may make up to 14 searches, and after that it is one search per missing day. the average is over full days before the day you ask about, so today's partial count never drags it down. a recap completed after midnight is filed under the evening it is about (05:00 cutoff), like the "late recap" fix in noodle. the public recap "done" message gets the day's count appended when it is available. this is inspired by noodle's `message_stats`/daily recap count; the count is the only thing read.
+
 ## App Home
 
 the Home tab is a read-only status surface, not another chat. `bot/features/home.py` builds it from SQLite and the live runtime: bot/boi/code models, AI state, uptime, today's spend and caps, member/message/feedback counts, your open tasks and next reminder, the last 7 days of answer quality, and counts for help channels, FAQ entries, anchors and snippets. two buttons matter: **Refresh** republishes it, **Stop my turns** cancels every reply turn that person has running.
@@ -684,6 +693,7 @@ everything lives under `/nugget`. `/nugget help` is the full list.
 | `/nugget snippet [list|add|remove]` | canned replies, triggered with `?name` | staff |
 | `/nugget anchor [status|propose|approve|deny|on|off|repost|remove]` | pinned channel guide with approvals | admin |
 | `/nugget home` | refresh the App Home tab | anyone |
+| `/nugget messages [today|yesterday|YYYY-MM-DD]` | your message count and 14-day average | owner |
 | `/nugget mcp [list|add|token|refresh|tools|enable|disable|remove]` | connect MCP servers | owner |
 | `/nugget id` | ids and flags for this channel | anyone |
 | `/nugget access` | open the tier-2 request modal | anyone |
@@ -817,7 +827,7 @@ these are guardrails, not a substitute for moderation. a classifier can miss thi
 
 ## data and security
 
-- storage: one sqlite file at `data/bot.db`. conversation history, notes, reminders, polls, access requests, runtime settings, semantic memory vectors, dm chat titles and secret-chat markers, conduct opt-outs, feedback, FAQ entries, snippets, anchors, approval cards, MCP server metadata (tokens are encrypted in the kv store), and a key/value store. secret-chat message content is never written here.
+- storage: one sqlite file at `data/bot.db`. conversation history, notes, reminders, polls, access requests, runtime settings, semantic memory vectors, dm chat titles and secret-chat markers, conduct opt-outs, feedback, FAQ entries, snippets, anchors, approval cards, MCP server metadata (tokens are encrypted in the kv store), cached message counts, and a key/value store. secret-chat message content is never written here.
 - retention: history is per conversation and trimmed to `AI_HISTORY_LIMIT` turns. `/nugget forget` wipes the active chat (or `all` DM chats), including semantic vectors. delete `data/bot.db` to reset everything.
 - logs: stdout plus rotating files in `logs/`. tool arguments and reply text can show up in debug logs.
 - secrets: integration tokens go through slack modals. the one exception is an MCP bearer token, which is accepted only in a DM and stored encrypted; never paste any other token into chat. if you do, rotate it.
@@ -853,7 +863,7 @@ new features are additive, but two Slack manifest changes need a reinstall:
 - `canvases:read` and `canvases:write` for canvas tools and FAQ import
 - the Home tab enabled (`features.app_home.home_tab_enabled`) plus the `app_home_opened` and `reaction_removed` bot events (Home tab and clearing a rating when a reaction is removed)
 
-after updating the manifest, reinstall the app and refresh `SLACK_BOT_TOKEN` if Slack issues a new one. the database creates the new tables on startup (`feedback`, `faq_entries`, `help_channels`, `snippets`, `anchors`, `anchor_proposals`, `anchor_approvals`, `pending_actions`, `mcp_servers`); there is no migration command.
+after updating the manifest, reinstall the app and refresh `SLACK_BOT_TOKEN` if Slack issues a new one. the database creates the new tables on startup (`feedback`, `faq_entries`, `help_channels`, `snippets`, `anchors`, `anchor_proposals`, `anchor_approvals`, `pending_actions`, `mcp_servers`, `message_counts`); there is no migration command.
 
 optional runtime settings, all through `/nugget config`:
 
@@ -880,6 +890,7 @@ bot/
   slack_api.py             post, react, upload, retries
   slack_canvas.py          canvas read/write and FAQ-canvas parsing
   slack_stream.py          opt-in native streaming with fallback
+  message_stats.py         message counts, cache and daily average
   user_gateway.py          user websocket, typing, dedup
   ai/
     agent.py               prompt, history, tool loop, model routing
@@ -904,6 +915,7 @@ bot/
     anchors.py             pinned channel guides with approvals
     home.py                App Home status builder and buttons
     mcp.py                 /nugget mcp commands
+    message_stats.py       /nugget messages
     scheduler.py           reminders, digest, recaps
     watchers.py            github ci watcher
     retention.py           storage cleanup

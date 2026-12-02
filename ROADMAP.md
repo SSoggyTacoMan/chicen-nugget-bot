@@ -48,6 +48,7 @@ this MIT repo.
 | 11 | MCP servers | done |
 | 12 | opt-in native streaming | done |
 | 13 | documentation and release pass | done |
+| 14 | message stats (noodle) | done |
 
 ## phase 1: turn control and progress
 
@@ -331,6 +332,29 @@ fallback.
 - mark roadmap phases done with the commit that shipped them;
 - run `pytest`, `python -m compileall -q bot main.py` and the narrow ruff gate;
 - record any deploy notes (scopes, App Home event, migrations) in the README.
+
+## phase 14: message stats (noodle)
+
+**why.** noodle's `message_stats` is a small, high-signal personal stat: how many
+Slack messages the owner sent today, plus a 14-day average, without reading any
+message content. it also makes the daily recap land better.
+
+**build.**
+
+- `from:<@user> on:<date>` Slack search with `count=1`; read only
+  `messages.total`, never matches;
+- owner token first (private channels/DMs), then boi, then the bot token;
+- `message_counts` cache for finished days, so a 14-day average is one search
+  per missing day, not fourteen every call;
+- `/nugget messages [today|yesterday|YYYY-MM-DD]` and the `message_stats` tool;
+- recap "done" appends the day's count, using a 05:00 cutoff for late recaps.
+
+**done when.**
+
+- a failed search reports "couldn't count", never zero;
+- today is live and past days are cached;
+- the 14-day average excludes the partial current day;
+- no message text is stored or shown.
 
 ## verification for every phase
 

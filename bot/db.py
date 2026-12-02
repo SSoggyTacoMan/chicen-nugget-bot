@@ -216,6 +216,14 @@ CREATE TABLE IF NOT EXISTS faq_entries (
     updated_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS message_counts (
+    user_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    count INTEGER NOT NULL,
+    checked_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, day)
+);
+
 CREATE TABLE IF NOT EXISTS mcp_servers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE,
@@ -1390,6 +1398,22 @@ class Database:
                 scored.append((score, row))
         scored.sort(key=lambda item: item[0], reverse=True)
         return [row for _score, row in scored[: max(1, limit)]]
+
+    # --------------------------------------------------------- message counts
+    def set_message_count(self, user_id: str, day: str, count: int) -> None:
+        self._write(
+            "INSERT INTO message_counts (user_id, day, count, checked_at) "
+            "VALUES (?, ?, ?, ?) ON CONFLICT(user_id, day) DO UPDATE SET "
+            "count = excluded.count, checked_at = excluded.checked_at",
+            (user_id, day, max(0, int(count)), iso()),
+        )
+
+    def message_count(self, user_id: str, day: str) -> int | None:
+        row = self._one(
+            "SELECT count FROM message_counts WHERE user_id = ? AND day = ?",
+            (user_id, day),
+        )
+        return int(row["count"]) if row else None
 
     # ------------------------------------------------------------ mcp servers
     def add_mcp_server(self, name: str, url: str, created_by: str = "") -> int:

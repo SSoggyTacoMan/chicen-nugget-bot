@@ -35,7 +35,7 @@ from urllib.parse import quote, urlencode, urlparse
 import httpx
 from slack_sdk.web.async_client import AsyncWebClient
 
-from bot import ambient, emoji_export, image_access, integrations, slack_canvas
+from bot import ambient, emoji_export, image_access, integrations, message_stats, slack_canvas
 from bot.ai import images, tts
 from bot.ai.browser import BrowserError, BrowserManager
 from bot.ai.gate import Gate
@@ -1050,6 +1050,23 @@ class Toolbox:
                     },
                 },
                 ["kind", "body"],
+            ),
+            tool(
+                "message_stats",
+                "Count how many Slack messages the owner sent on a day (total only, never message text) "
+                "and their recent daily average. Owner/private only. Use for 'how many messages did I send', "
+                "'am I chatty today', or 'what's my average'.",
+                {
+                    "day": {
+                        "type": "string",
+                        "description": "today (default), yesterday, or YYYY-MM-DD.",
+                    },
+                    "days": {
+                        "type": "integer",
+                        "description": "Average window in days, 1-60. Default 14.",
+                    },
+                },
+                [],
             ),
             tool(
                 "find_tools",
@@ -2692,6 +2709,18 @@ class Toolbox:
                 "note": "these tools are now callable in this turn. call them directly.",
             }
         )
+
+    async def _tool_message_stats(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_private(ctx):
+            return _private_denied("read message stats")
+        day = message_stats.parse_day(str(args.get("day") or "today"))
+        if day is None:
+            return _error("day must be today, yesterday, or YYYY-MM-DD")
+        try:
+            days = max(1, min(message_stats.MAX_DAYS, int(args.get("days") or message_stats.DEFAULT_DAYS)))
+        except (TypeError, ValueError):
+            days = message_stats.DEFAULT_DAYS
+        return await message_stats.format_stats(day=day, days=days)
 
     async def _tool_get_weather(self, args: dict[str, Any], ctx: ToolContext) -> str:
         loc_setting = ctx.db.kv_get("config:weather_location") if ctx.db else None

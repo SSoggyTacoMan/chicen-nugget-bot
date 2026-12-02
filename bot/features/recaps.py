@@ -16,6 +16,24 @@ from bot.slack_api import error_code, post, post_ephemeral, react, unreact, upda
 logger = logging.getLogger(__name__)
 
 PUBLIC_ACTION = "public_daily_recap"
+
+
+async def recap_message_count(ts: str) -> str:
+    """A small public suffix with the day's message count, when it is available."""
+    from bot import message_stats
+
+    try:
+        day = message_stats.day_for_ts(ts)
+        count = await message_stats.messages_sent_cached(day)
+    except Exception:  # noqa: BLE001 - the recap still finishes without this
+        logger.debug("could not count recap messages", exc_info=True)
+        return ""
+    if count < 0:
+        return ""
+    noun = "message" if count == 1 else "messages"
+    return f" · you sent *{count}* {noun} that day"
+
+
 PRIVATE_ACTION = "private_daily_recap"
 
 
@@ -118,6 +136,7 @@ async def on_public_done(ack, body, client) -> None:
             if permalink
             else ":sparkles: your recap is done now!"
         )
+        text += await recap_message_count(ts)
         if runtime.settings.recap_ping:
             text += f" <!subteam^{runtime.settings.recap_ping}>"
         await post(client, channel, text)

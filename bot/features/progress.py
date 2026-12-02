@@ -49,6 +49,7 @@ _LABELS = {
     "google_drive": "checking Drive",
     "fetch_slack_message": "reading a message",
     "faq_lookup": "checking the FAQ",
+    "message_stats": "counting messages",
     "canvas_read": "reading the canvas",
     "canvas_write": "updating the canvas",
     "skill_search": "finding a playbook",

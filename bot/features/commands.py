@@ -47,6 +47,7 @@ HELP = """*{bot}: everything lives under `/nugget`*
 • `/nugget accounts` - explain the bot, Boi, your profile, and Jev
 • `/nugget ping` - check I'm alive
 • `/nugget stop` - cancel the reply I'm working on in this thread
+• `/nugget messages [today|yesterday|YYYY-MM-DD]` - owner: your message count and 14-day average
 • `/nugget quality [7d]` - admin: answer ratings, latency, spend and top tools
 • `/nugget faq [list|add|remove|clear|import]` - admin: the FAQ used for help-channel first passes
 • `/nugget helpchannel [list|add|remove]` - admin: enable the help first pass (`ask` or `suggest`)
