@@ -379,7 +379,7 @@ Last.fm, freedom focus sessions, games, and an almanac.
 
 **done when.**
 
-- every extra is off until enabled, and previews work without enabling the job;
+- every scheduled extra is off until enabled, and previews work without enabling the job;
 - missing credentials disable the tool instead of breaking a turn;
 - freedom cannot target an unlisted device;
 - the recap journal is attributed to the evening the recap is about;

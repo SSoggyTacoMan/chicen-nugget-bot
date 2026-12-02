@@ -564,7 +564,7 @@ the model sees `mcp_list` and `mcp_call` (deferred, so `find_tools("mcp")` loads
 
 ## optional extras (noodle-inspired)
 
-all of these are off until you turn them on. previews are owner-only.
+the scheduled DMs and external integrations are off until you turn them on; games, journal and previews are available when you ask. previews are owner-only.
 
 ### morning, wrap-up and sky DMs
 
@@ -611,7 +611,7 @@ finished days are cached in `message_counts`; the first 14-day call may make up 
 
 ## App Home
 
-the Home tab is a read-only status surface, not another chat. `bot/features/home.py` builds it from SQLite and the live runtime: bot/boi/code models, AI state, uptime, today's spend and caps, member/message/feedback counts, your open tasks and next reminder, the last 7 days of answer quality, and counts for help channels, FAQ entries, anchors and snippets. two buttons matter: **Refresh** republishes it, **Stop my turns** cancels every reply turn that person has running.
+the Home tab is a read-only status surface, not another chat. operators see the full view: bot/boi/code models, AI state, uptime, today's spend and caps, your message count, member/message/feedback counts, your open tasks and next reminder, the last 7 days of answer quality, and counts for help channels, FAQ entries, anchors, snippets and MCP servers. ordinary members get a smaller view with their own tasks/reminders and the stop button, because spend and quality are operator data. two buttons matter: **Refresh** republishes it, **Stop my turns** cancels every reply turn that person has running.
 
 the manifest enables the Home tab and subscribes to `app_home_opened` (both are there now); reinstall the app after pulling the manifest. publishing uses `views.publish`; if Slack refuses it, the Home tab logs a warning and the rest of the bot is unaffected. `/nugget home` republishes it from chat.
 
