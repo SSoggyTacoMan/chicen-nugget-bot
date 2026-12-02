@@ -411,6 +411,7 @@ def _state(
 
 __all__ = [
     "ADDRESSED",
+    "IMAGE_CHECK_DOWN",
     "NEEDS_TOOLS",
     "QUESTIONS",
     "RECIPIENT_CRITERIA",
@@ -421,7 +422,6 @@ __all__ = [
     "SPAM",
     "Gate",
     "GateDecision",
-    "IMAGE_CHECK_DOWN",
     "SafetyVerdict",
     "_state",
 ]
