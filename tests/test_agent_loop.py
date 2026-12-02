@@ -231,3 +231,24 @@ def test_dm_never_stays_silent_when_the_model_blanks(tmp_path):
     )
     assert answer
     assert answer not in {"[NO_REPLY]", "NO_REPLY"}
+
+
+def test_system_prompt_is_identical_between_turns(tmp_path, monkeypatch):
+    """The big prompt must not change per turn, or the prompt cache never hits."""
+    import bot.ai.agent as agent_module
+
+    agent = _agent(tmp_path)
+    seen = []
+
+    async def fake_chat(messages, *args, **kwargs):
+        seen.append([m["content"] for m in messages if m.get("role") == "system"])
+        return _response("ok"), "primary"
+
+    agent._chat = fake_chat
+    clock = iter(["Wednesday 02 December 2026, 20:40 UTC", "Wednesday 02 December 2026, 20:41 UTC"])
+    monkeypatch.setattr(agent_module, "format_now", lambda settings: next(clock))
+    _reply(agent)
+    _reply(agent)
+    assert seen[0][0] == seen[1][0]
+    assert "20:40" in seen[0][1] and "20:41" in seen[1][1]
+    assert "20:4" not in seen[0][0]

@@ -43,6 +43,19 @@ logger = logging.getLogger(__name__)
 # (channel, thread_ts) -> monotonic time of boi's last unprompted thread reply.
 _last_thread: dict[tuple[str, str], float] = {}
 _THREAD_TRACKING_MAX = 500
+# Reaction boi adds while it works on a message; doubles as the cross-process claim.
+CLAIM_EMOJI = "eyes"
+
+
+def _slack_error(exc: Exception) -> str:
+    """The Slack API error code inside a SlackApiError, or ""."""
+    response = getattr(exc, "response", None)
+    if response is None:
+        return ""
+    try:
+        return str(response.get("error") or "")
+    except Exception:  # noqa: BLE001
+        return ""
 # A missing entry must not look like "just replied" on a freshly booted host,
 # where time.monotonic() is small.
 _NEVER = float("-inf")
@@ -84,6 +97,41 @@ class UserGateway:
         self._seen_order: deque[str] = deque()
         self._reconnect_url: str | None = None
         self._event_tasks: set[asyncio.Task] = set()
+
+    async def _claim(self, channel: str, ts: str | None) -> bool:
+        """Claim a message across processes before spending an AI turn on it.
+
+        ``_seen_ts`` only dedupes inside this process. A second copy of the bot
+        running with the same boi token (an old deploy, a laptop) would answer
+        every message again and spend the quota twice. Slack lets one user add
+        a given reaction to a message once, so the copy that loses the race
+        gets ``already_reacted`` and stays quiet. Any other failure (missing
+        scope, network) claims anyway: a duplicate beats a silent bot.
+        """
+        if not self.user_client or not channel or not ts:
+            return True
+        try:
+            await self.user_client.reactions_add(
+                channel=channel, timestamp=ts, name=CLAIM_EMOJI
+            )
+        except Exception as exc:  # noqa: BLE001 - only one error means "taken"
+            if _slack_error(exc) == "already_reacted":
+                logger.info(
+                    "message %s in %s already claimed by another boi process; skipping",
+                    ts,
+                    channel,
+                )
+                return False
+            logger.debug("claim reaction failed (%s); replying anyway", exc)
+        return True
+
+    async def _release(self, channel: str, ts: str | None) -> None:
+        if not self.user_client or not channel or not ts:
+            return
+        with suppress(Exception):
+            await self.user_client.reactions_remove(
+                channel=channel, timestamp=ts, name=CLAIM_EMOJI
+            )
 
     def _next_id(self) -> int:
         mid = self._msg_id
@@ -349,6 +397,9 @@ class UserGateway:
         if runtime.agent is None or not settings.ai_enabled:
             return
 
+        if not await self._claim(channel, msg_ts):
+            return
+
         retry = user_retry_after(sender_id)
         if retry:
             # A follow-up that trips the rate limit just stays quiet, like the
@@ -453,6 +504,7 @@ class UserGateway:
             answer = "something broke while thinking. check my logs?"
 
         if not answer or answer.strip() in {"[NO_REPLY]", "NO_REPLY"}:
+            await self._release(channel, msg_ts)
             return
 
         if not is_dm and runtime.db and root_ts:
@@ -477,6 +529,7 @@ class UserGateway:
                         await asyncio.sleep(delay)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("failed to post user reply to %s: %s", channel, exc)
+        await self._release(channel, msg_ts)
         if followup and thread_ts:
             _last_thread[(channel, thread_ts)] = time.monotonic()
             _prune_tracking()

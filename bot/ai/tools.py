@@ -37,7 +37,7 @@ from slack_sdk.web.async_client import AsyncWebClient
 from bot import almanac, ambient, emoji_export, freedom, games, image_access, integrations, lastfm, message_stats, slack_canvas
 from bot.ai import images, tts
 from bot.ai.browser import BrowserError, BrowserManager
-from bot.ai.gate import Gate
+from bot.ai.gate import IMAGE_CHECK_DOWN, Gate
 from bot.ai.sandbox import SandboxError, SandboxManager, safe_env, safe_name
 from bot.ai.thread_summary import (
     format_digest,
@@ -4920,7 +4920,10 @@ class Toolbox:
         if not prompt:
             return _error("prompt is required")
         gate = runtime.gate or Gate(ctx.settings, budget=getattr(runtime, "budget", None))
-        if not await gate.review_public(prompt, user_id=ctx.user_id):
+        verdict = await gate.review(prompt, user_id=ctx.user_id)
+        if not verdict.allowed:
+            if verdict.unavailable:
+                return _error(IMAGE_CHECK_DOWN)
             return _error("i can't generate that one. image prompts have to stay sfw and respectful.")
         ratio = str(args.get("ratio") or "1:1").strip()
         if ratio not in {"1:1", "16:9", "9:16", "4:3", "3:4"}:

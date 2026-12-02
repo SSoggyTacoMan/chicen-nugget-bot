@@ -11,6 +11,8 @@ Hack Club AI serves it at `<AI_BASE_URL>/jev/systemone` with model `jev-latest`.
 from __future__ import annotations
 
 import logging
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -101,9 +103,59 @@ def parse_answers(payload: dict[str, Any] | None) -> dict[str, Answer]:
     return answers
 
 
+# Statuses that will not fix themselves in the next few seconds. Calling Jev
+# again on every message just adds error rows to the Hack Club AI dashboard.
+# 402 is "the TypeSafe org behind hacai has no credits", 401/403 a bad key.
+# The pause is short on purpose: while Jev is out, public replies are held
+# (the safety review fails closed), so the first call after the pause is the
+# probe that brings everything back without anyone touching the bot.
+_COOLDOWN_SECONDS: dict[int, float] = {
+    400: 3600.0,  # unknown model / bad request: a config problem
+    401: 300.0,
+    402: 300.0,
+    403: 300.0,
+    404: 3600.0,
+}
+_RATE_LIMIT_DEFAULT = 60.0
+_RATE_LIMIT_MAX = 900.0
+
+
+def _cooldown_for(status: int, retry_after: str | None) -> float:
+    """How long to stop calling Jev after this status; 0 means don't pause."""
+    if status == 429:
+        try:
+            wait = float(retry_after) if retry_after else _RATE_LIMIT_DEFAULT
+        except ValueError:
+            wait = _RATE_LIMIT_DEFAULT
+        return min(max(wait, 1.0), _RATE_LIMIT_MAX)
+    return _COOLDOWN_SECONDS.get(status, 0.0)
+
+
 class Jev:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, *, clock: Callable[[], float] = time.monotonic) -> None:
         self.settings = settings
+        self._clock = clock
+        self._paused_until = 0.0
+        self._pause_reason = ""
+        self._tripped = False
+
+    @property
+    def paused_reason(self) -> str:
+        """Why Jev is being skipped right now, or "" when it is callable."""
+        return self._pause_reason if self._clock() < self._paused_until else ""
+
+    def _pause(self, status: int, retry_after: str | None, detail: str) -> None:
+        seconds = _cooldown_for(status, retry_after)
+        if seconds <= 0:
+            return
+        self._paused_until = self._clock() + seconds
+        self._pause_reason = f"jev returned {status}: {detail[:160]}"
+        self._tripped = True
+        logger.warning(
+            "%s; skipping jev for %.0fs (gate fails closed meanwhile)",
+            self._pause_reason,
+            seconds,
+        )
 
     @property
     def url(self) -> str:
@@ -119,6 +171,9 @@ class Jev:
         timeout: float | None = None,
     ) -> JevResult | None:
         """Ask Jev every question at once. Returns None on any failure."""
+        if self.paused_reason:
+            logger.debug("jev paused: %s", self._pause_reason)
+            return None
         body = {
             "model": self.settings.ai_gate_model,
             "state": state,
@@ -132,11 +187,24 @@ class Jev:
             async with httpx.AsyncClient(timeout=timeout or self.settings.ai_gate_timeout) as client:
                 response = await client.post(self.url, headers=headers, json=body)
             if response.status_code != 200:
-                logger.warning(
-                    "jev returned %s: %s", response.status_code, response.text[:200]
-                )
+                if _cooldown_for(response.status_code, None) > 0:
+                    self._pause(
+                        response.status_code,
+                        response.headers.get("retry-after"),
+                        response.text,
+                    )
+                else:
+                    logger.warning(
+                        "jev returned %s: %s", response.status_code, response.text[:200]
+                    )
                 return None
             payload = response.json()
+            if self._tripped:
+                self._tripped = False
+                self._pause_reason = ""
+                logger.warning(
+                    "jev answered again; the gate and public safety review are back"
+                )
             usage = payload.get("usage") or {}
             return JevResult(
                 answers=parse_answers(payload),

@@ -154,6 +154,26 @@ class GateDecision:
         return "; ".join(bits)
 
 
+@dataclass(frozen=True)
+class SafetyVerdict:
+    """Outcome of screening the bot's own text before it goes public."""
+
+    allowed: bool
+    unavailable: bool = False
+
+
+SAFETY_CHECK_DOWN = (
+    "my safety check (jev) is down right now, so i can't post that in a channel. "
+    "dm me instead, or try again in a few minutes."
+)
+
+
+IMAGE_CHECK_DOWN = (
+    "my image safety check (jev) is down right now, so i can't make images. "
+    "try again in a few minutes."
+)
+
+
 class Gate:
     def __init__(
         self,
@@ -194,6 +214,9 @@ class Gate:
                 logger.warning("jev gate attempt %s failed: %s", attempt, exc)
                 result = None
             if result is not None:
+                break
+            if getattr(self.jev, "paused_reason", ""):
+                # Billing/auth errors won't clear in 300ms; don't retry.
                 break
             if attempt == 1:
                 await asyncio.sleep(0.3)
@@ -306,22 +329,29 @@ class Gate:
         ).reply
 
     async def review_public(self, text: str, *, user_id: str = "") -> bool:
-        """True when the bot's own text is safe to post in a public channel.
+        """True when the bot's own text is safe to post in a public channel."""
+        return (await self.review(text, user_id=user_id)).allowed
+
+    async def review(self, text: str, *, user_id: str = "") -> SafetyVerdict:
+        """Screen the bot's own text before it is broadcast.
 
         This is the output half of the conduct check: the gate screens incoming
-        ambient messages, but wrapped mentions and DMs can still produce a reply
-        that should not be broadcast. A confident "not appropriate" suppresses
-        the message. If Jev is unavailable we let it through: the provider and
-        the prompt are still there, and going silent on every classifier hiccup
-        would break normal mentions.
+        ambient messages, but wrapped mentions and generated prompts can still
+        produce text that should not be broadcast. A confident "not
+        appropriate" blocks it.
+
+        When Jev can't answer (paused after a billing/auth error, timeout, no
+        verdict) this fails closed: ``allowed=False, unavailable=True``, so
+        callers can say "the check is down" instead of accusing the user. It
+        resumes by itself: the next call after Jev's pause expires goes through.
         """
         threshold = _safety_threshold(self.settings)
         if not text.strip() or threshold <= 0:
-            return True
+            return SafetyVerdict(allowed=True)
         if not getattr(self.settings, "ai_gate_enabled", True):
-            # The screen rides on the classifier; if an operator turns the
-            # classifier off entirely, don't add a timeout to every reply.
-            return True
+            # An operator turned the classifier off on purpose; don't block
+            # every public reply on a check that was switched off.
+            return SafetyVerdict(allowed=True)
         result: JevResult | None = None
         try:
             async with asyncio.timeout(self.settings.ai_gate_timeout + 1):
@@ -329,11 +359,15 @@ class Gate:
                     state=_state(text, "a public channel", "the bot", None),
                     questions={"safe": QUESTIONS["safe"]},
                 )
-        except Exception as exc:  # noqa: BLE001 - allow on transport failure
-            logger.warning("safety review failed: %s", exc)
-            return True
+        except Exception as exc:  # noqa: BLE001 - fail closed on transport failure
+            logger.warning("safety review failed, holding public text: %s", exc)
+            return SafetyVerdict(allowed=False, unavailable=True)
         if result is None:
-            return True
+            logger.warning(
+                "safety review unavailable, holding public text%s",
+                f" ({reason})" if (reason := getattr(self.jev, "paused_reason", "")) else "",
+            )
+            return SafetyVerdict(allowed=False, unavailable=True)
         if self.budget is not None:
             self.budget.record(
                 kind="jev",
@@ -344,11 +378,12 @@ class Gate:
             )
         answer = result.answers.get("safe")
         if answer is None:
-            return True
+            logger.warning("safety review returned no verdict, holding public text")
+            return SafetyVerdict(allowed=False, unavailable=True)
         safe = answer.probability >= threshold
         if not safe:
             logger.warning("safety review blocked a public reply (p=%.2f)", answer.probability)
-        return safe
+        return SafetyVerdict(allowed=safe)
 
 
 def _safety_threshold(settings: Any) -> float:
@@ -376,14 +411,17 @@ def _state(
 
 __all__ = [
     "ADDRESSED",
+    "IMAGE_CHECK_DOWN",
     "NEEDS_TOOLS",
     "QUESTIONS",
     "RECIPIENT_CRITERIA",
     "RECIPIENT_INSTRUCTIONS",
     "SAFETY",
+    "SAFETY_CHECK_DOWN",
     "SHOULD_REPLY",
     "SPAM",
     "Gate",
     "GateDecision",
+    "SafetyVerdict",
     "_state",
 ]

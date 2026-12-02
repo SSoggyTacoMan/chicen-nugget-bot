@@ -496,3 +496,67 @@ def test_agent_uses_anthropic_primary_and_falls_back_on_transient_errors(tmp_pat
     assert db.kv_get("quota:hcai:cooldown") is None
     footer = agent._fallback_footer(agent._current_fallback_kind())
     assert "hack club" not in footer.lower()
+
+
+def test_prompt_cache_only_marks_claude_models():
+    from bot.ai.llm import with_prompt_cache
+
+    messages = [
+        {"role": "system", "content": "big stable prompt"},
+        {"role": "system", "content": "turn note"},
+        {"role": "assistant", "content": "earlier"},
+        {"role": "user", "content": "hi"},
+    ]
+    assert with_prompt_cache(messages, "deepseek/deepseek-v4.1-flash") is messages
+    marked = with_prompt_cache(messages, "anthropic/claude-sonnet-5.5")
+    assert marked[0]["content"] == [
+        {"type": "text", "text": "big stable prompt", "cache_control": {"type": "ephemeral"}}
+    ]
+    # The volatile turn note and older turns stay unmarked.
+    assert marked[1]["content"] == "turn note"
+    assert marked[2]["content"] == "earlier"
+    assert marked[3]["content"][0]["cache_control"] == {"type": "ephemeral"}
+    # The caller's list is never mutated.
+    assert messages[0]["content"] == "big stable prompt"
+
+
+def test_prompt_cache_marks_text_part_of_image_message():
+    from bot.ai.llm import with_prompt_cache
+
+    content = [
+        {"type": "text", "text": "what is this"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}},
+    ]
+    marked = with_prompt_cache(
+        [{"role": "system", "content": "p"}, {"role": "user", "content": content}],
+        "claude-sonnet-5-5",
+    )
+    assert marked[1]["content"][0]["cache_control"] == {"type": "ephemeral"}
+    assert "cache_control" not in marked[1]["content"][1]
+    assert "cache_control" not in content[0]
+
+
+def test_anthropic_client_keeps_system_cache_breakpoint():
+    from bot.ai.llm import AnthropicChatClient, with_prompt_cache
+
+    captured = {}
+
+    class Client(AnthropicChatClient):
+        async def _post(self, payload):
+            captured.update(payload)
+            return {"content": [{"type": "text", "text": "ok"}], "usage": {}}
+
+    client = Client(api_key="test", base_url="https://api.anthropic.com")
+    messages = with_prompt_cache(
+        [
+            {"role": "system", "content": "stable"},
+            {"role": "system", "content": "turn note"},
+            {"role": "user", "content": "hi"},
+        ],
+        "claude-sonnet-5-5",
+    )
+    asyncio.run(client.create(model="claude-sonnet-5-5", messages=messages))
+    assert captured["system"] == [
+        {"type": "text", "text": "stable", "cache_control": {"type": "ephemeral"}},
+        {"type": "text", "text": "turn note"},
+    ]

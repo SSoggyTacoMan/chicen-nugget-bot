@@ -163,7 +163,7 @@ class AnthropicChatClient(ChatClient):
             "messages": converted,
         }
         if system:
-            payload["system"] = system
+            payload["system"] = _anthropic_system_blocks(messages) or system
         if kwargs.get("temperature") is not None:
             payload["temperature"] = max(
                 0.0, min(1.0, float(kwargs["temperature"]))
@@ -632,7 +632,101 @@ def from_anthropic_response(response: Any) -> Any:
     )
 
 
+
+# --- prompt caching -------------------------------------------------------
+#
+# Claude only reuses a prompt prefix when the request marks it with
+# ``cache_control``. Every turn resends ~30k tokens of system prompt and tool
+# schemas, so marking them makes repeat turns (and every extra tool round in a
+# turn) read that prefix from the cache instead of paying full price again.
+# OpenAI-compatible gateways that proxy Claude (OpenRouter, Hack Club AI) take
+# the marker on a message content part; other models never see it.
+
+CACHE_CONTROL = {"type": "ephemeral"}
+
+
+def wants_prompt_cache(model: str | None) -> bool:
+    """True for Claude models, which need explicit cache breakpoints."""
+    name = (model or "").lower()
+    return "claude" in name or name.startswith("anthropic/")
+
+
+def _marked_content(content: Any) -> Any:
+    """Content with a cache breakpoint on its last text part, or None."""
+    if isinstance(content, str):
+        if not content:
+            return None
+        return [{"type": "text", "text": content, "cache_control": dict(CACHE_CONTROL)}]
+    if isinstance(content, list):
+        parts = [dict(part) if isinstance(part, dict) else part for part in content]
+        for part in reversed(parts):
+            if isinstance(part, dict) and part.get("type") == "text" and part.get("text"):
+                part["cache_control"] = dict(CACHE_CONTROL)
+                return parts
+    return None
+
+
+def _anthropic_system_blocks(messages: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    """System prompt as Anthropic text blocks when any part asks to be cached.
+
+    Returns None when nothing is marked, so the plain-string system prompt
+    (what every existing gateway already accepts) stays the default.
+    """
+    blocks: list[dict[str, Any]] = []
+    marked = False
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") != "system":
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            if content:
+                blocks.append({"type": "text", "text": content})
+            continue
+        if isinstance(content, list):
+            for part in content:
+                if not isinstance(part, dict) or part.get("type") != "text":
+                    continue
+                if not part.get("text"):
+                    continue
+                block: dict[str, Any] = {"type": "text", "text": part["text"]}
+                if part.get("cache_control"):
+                    block["cache_control"] = part["cache_control"]
+                    marked = True
+                blocks.append(block)
+    return blocks if marked else None
+
+
+def with_prompt_cache(
+    messages: list[dict[str, Any]], model: str | None
+) -> list[dict[str, Any]]:
+    """Copy of ``messages`` with cache breakpoints for Claude models.
+
+    Two breakpoints: the first system message (the big, stable prompt) and the
+    latest user message, so later tool rounds in the same turn also hit the
+    cache. Anthropic allows four; the input list is never mutated.
+    """
+    if not wants_prompt_cache(model) or not messages:
+        return messages
+    out = list(messages)
+    targets: list[int] = []
+    for index, message in enumerate(out):
+        if isinstance(message, dict) and message.get("role") == "system":
+            targets.append(index)
+            break
+    for index in range(len(out) - 1, -1, -1):
+        message = out[index]
+        if isinstance(message, dict) and message.get("role") == "user":
+            if index not in targets:
+                targets.append(index)
+            break
+    for index in targets:
+        marked = _marked_content(out[index].get("content"))
+        if marked is not None:
+            out[index] = {**out[index], "content": marked}
+    return out
+
 __all__ = [
+    "CACHE_CONTROL",
     "PROVIDERS",
     "PROVIDER_ANTHROPIC",
     "PROVIDER_AUTO",
@@ -652,4 +746,6 @@ __all__ = [
     "to_anthropic_messages",
     "to_anthropic_tool_choice",
     "to_anthropic_tools",
+    "wants_prompt_cache",
+    "with_prompt_cache",
 ]

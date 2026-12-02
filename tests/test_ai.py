@@ -1,6 +1,7 @@
 from bot.ai.limits import RateLimiter
 from bot.features.ai_commands import _parse_imagine, _summary_limit
 from bot.features.nuggets import FACTS
+from bot.ai.gate import SafetyVerdict
 
 
 def test_rate_limiter_blocks_and_recovers():
@@ -564,7 +565,7 @@ def test_agent_reply_suppresses_unsafe_public_output(tmp_path):
 
     old_gate = getattr(runtime, "gate", None)
     gate = MagicMock()
-    gate.review_public = AsyncMock(return_value=False)
+    gate.review = AsyncMock(return_value=SafetyVerdict(allowed=False))
     runtime.gate = gate
     try:
         answer = asyncio.run(
@@ -582,7 +583,7 @@ def test_agent_reply_suppresses_unsafe_public_output(tmp_path):
         runtime.gate = old_gate
 
     assert answer == ""
-    gate.review_public.assert_awaited_once()
+    gate.review.assert_awaited_once()
 
 
 def test_agent_reply_skips_safety_review_in_dms(tmp_path):
@@ -625,7 +626,7 @@ def test_agent_reply_skips_safety_review_in_dms(tmp_path):
 
     old_gate = getattr(runtime, "gate", None)
     gate = MagicMock()
-    gate.review_public = AsyncMock(return_value=False)
+    gate.review = AsyncMock(return_value=SafetyVerdict(allowed=False))
     runtime.gate = gate
     try:
         answer = asyncio.run(
@@ -642,7 +643,7 @@ def test_agent_reply_skips_safety_review_in_dms(tmp_path):
         runtime.gate = old_gate
 
     assert answer == "a private answer"
-    gate.review_public.assert_not_awaited()
+    gate.review.assert_not_awaited()
 
 
 def test_fetch_slack_images_from_text_urls():
@@ -2107,7 +2108,8 @@ def test_agent_active_identity_injection(tmp_path):
 
     async def fake_chat(messages, *args, **kwargs):
         for m in messages:
-            if m.get("role") == "system":
+            # The per-turn note follows the main prompt; this test is about the prompt.
+            if m.get("role") == "system" and not str(m["content"]).startswith("turn note"):
                 captured_system_messages.append(m["content"])
         choice = MagicMock()
         choice.message.content = "pong"
@@ -2324,7 +2326,7 @@ def test_forget_tool_and_memory_injection(tmp_path):
 
         async def fake_chat(messages, *args, **kwargs):
             for m in messages:
-                if m.get("role") == "system":
+                if m.get("role") == "system" and not str(m["content"]).startswith("turn note"):
                     captured_prompts.append(m["content"])
             res = MagicMock()
             choice = MagicMock()

@@ -10,6 +10,7 @@ from bot.db import Database
 from bot.features import agent as agent_features
 from bot.features import conduct, router
 from bot.runtime import runtime
+from bot.ai.gate import SafetyVerdict
 
 
 async def _ack() -> None:
@@ -211,7 +212,7 @@ def test_imagine_refuses_an_unsafe_prompt(tmp_path, monkeypatch):
 
     db, client = _setup(tmp_path, monkeypatch)
     gate = MagicMock()
-    gate.review_public = AsyncMock(return_value=False)
+    gate.review = AsyncMock(return_value=SafetyVerdict(allowed=False))
     monkeypatch.setattr(runtime, "gate", gate, raising=False)
     monkeypatch.setattr(runtime, "budget", None, raising=False)
 
@@ -247,7 +248,7 @@ def test_imagine_allows_a_safe_prompt(tmp_path, monkeypatch):
 
     _db, client = _setup(tmp_path, monkeypatch)
     gate = MagicMock()
-    gate.review_public = AsyncMock(return_value=True)
+    gate.review = AsyncMock(return_value=SafetyVerdict(allowed=True))
     monkeypatch.setattr(runtime, "gate", gate, raising=False)
     monkeypatch.setattr(runtime, "budget", None, raising=False)
 
@@ -273,4 +274,77 @@ def test_imagine_allows_a_safe_prompt(tmp_path, monkeypatch):
     )
 
     generated.assert_awaited_once()
-    gate.review_public.assert_awaited_once()
+    gate.review.assert_awaited_once()
+
+
+def _safety_down_reply(tmp_path, trigger):
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+
+    from bot.ai.agent import Agent
+    from bot.db import Database
+
+    db = Database(str(tmp_path / f"safety_down_{trigger}.db"))
+    db.init()
+    settings = MagicMock()
+    settings.bot_name = "nugget"
+    settings.ai_enabled = True
+    settings.ai_api_key = "test-key"
+    settings.ai_base_url = "https://ai.hackclub.com/proxy/v1"
+    settings.ai_model = "test-model"
+    settings.ai_fallback_model = ""
+    settings.ai_assistant_model = "assistant-model"
+    settings.ai_assistant_fallback_model = ""
+    settings.ai_gate_model = "test-gate"
+    settings.ai_max_context_chars = 1000
+    settings.ai_history_limit = 5
+    settings.owner_user_id = "U_OWNER"
+    settings.repo_url = "https://github.com/repo"
+    settings.is_admin.return_value = False
+    settings.is_moderator.return_value = False
+    settings.thread_summary_allowed.return_value = False
+
+    agent = Agent(settings, db, client=AsyncMock(), user_client=None, bot_user_id="U_BOT")
+    agent._location = AsyncMock(return_value="the channel #general")
+
+    async def fake_chat(messages, *args, **kwargs):
+        res = MagicMock()
+        choice = MagicMock()
+        choice.message.content = "a normal reply"
+        choice.message.tool_calls = []
+        res.choices = [choice]
+        return res, "primary"
+
+    agent._chat = fake_chat
+    return asyncio.run(
+        agent.reply(
+            conversation="ch:C1:1.0",
+            user_id="U_SOMEONE",
+            text="hey nugget",
+            channel_id="C1",
+            thread_ts="1.0",
+            is_dm=False,
+            trigger=trigger,
+            safety_review=True,
+        )
+    )
+
+
+def test_mention_explains_when_the_safety_check_is_down(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from bot.ai.gate import SAFETY_CHECK_DOWN
+
+    gate = MagicMock()
+    gate.review = AsyncMock(return_value=SafetyVerdict(allowed=False, unavailable=True))
+    monkeypatch.setattr(runtime, "gate", gate, raising=False)
+    assert _safety_down_reply(tmp_path, "mention") == SAFETY_CHECK_DOWN
+
+
+def test_ambient_stays_quiet_when_the_safety_check_is_down(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+
+    gate = MagicMock()
+    gate.review = AsyncMock(return_value=SafetyVerdict(allowed=False, unavailable=True))
+    monkeypatch.setattr(runtime, "gate", gate, raising=False)
+    assert _safety_down_reply(tmp_path, "ambient") == ""
