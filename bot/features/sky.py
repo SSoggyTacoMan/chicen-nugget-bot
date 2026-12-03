@@ -11,6 +11,8 @@ from datetime import datetime
 
 import httpx
 
+from datetime import datetime, timedelta, timezone
+
 from bot import weather
 from bot.runtime import runtime
 from bot.utils.tz import tzinfo
@@ -28,6 +30,53 @@ METEOR_SHOWERS = [
     (10, 21, "orionids"),
     (12, 14, "geminids"),
 ]
+
+
+async def _planetary_facts() -> list[str]:
+    """Optional conjunction check; needs the astronomy-engine dependency."""
+    db = runtime.db
+    if db is None or str(db.kv_get("config:sky_planets") or "").lower() not in {"1", "true", "on", "yes"}:
+        return []
+    try:
+        import astronomy as ast
+    except ImportError:
+        return []
+    data = await weather.current()
+    if not data or not data.get("sunset") or data.get("latitude") is None:
+        return []
+    try:
+        sunset = datetime.fromisoformat(str(data["sunset"]))
+    except ValueError:
+        return []
+    if sunset.tzinfo is None:
+        sunset = sunset.replace(tzinfo=timezone.utc)
+    observer = ast.Observer(float(data["latitude"]), float(data["longitude"]), 0)
+    j2000 = datetime(2000, 1, 1, 12, tzinfo=timezone.utc)
+    bodies = [ast.Body.Moon, ast.Body.Mercury, ast.Body.Venus, ast.Body.Mars, ast.Body.Jupiter, ast.Body.Saturn]
+    samples: list[tuple[dict, dict]] = []
+    for minutes in (45, 90, 150, 210):
+        when = sunset + timedelta(minutes=minutes)
+        t = ast.Time((when - j2000).total_seconds() / 86400)
+        pos = {}
+        for body in bodies:
+            eq = ast.Equator(body, t, observer, True, True)
+            hor = ast.Horizon(t, observer, eq.ra, eq.dec, ast.Refraction.Normal)
+            pos[body] = (eq.vec, hor.altitude)
+        samples.append((pos, {}))
+    best = None
+    for i, a in enumerate(bodies):
+        for b in bodies[i + 1:]:
+            for pos, _ in samples:
+                (va, alta), (vb, altb) = pos[a], pos[b]
+                if min(alta, altb) < 10:
+                    continue
+                sep = ast.AngleBetween(va, vb)
+                if best is None or sep < best[0]:
+                    best = (sep, a, b)
+    if best is None or best[0] > 3:
+        return []
+    sep, a, b = best
+    return [f"{a.name.lower()} and {b.name.lower()} are about {sep:.0f}° apart after sunset"]
 
 
 async def _kp() -> float | None:
@@ -71,6 +120,7 @@ async def build_sky() -> str | None:
     kp = await _kp()
     if kp is not None and kp >= AURORA_KP:
         lines.append(f"noaa shows Kp {kp:g}, so an aurora is possible")
+    lines.extend(await _planetary_facts())
     if not lines:
         return None
     if sunset:

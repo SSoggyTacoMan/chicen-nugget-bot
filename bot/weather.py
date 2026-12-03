@@ -88,6 +88,9 @@ async def current(location: str | None = None) -> dict[str, Any] | None:
         "current": data.get("current") or {},
         "daily": data.get("daily") or {},
         "timezone": data.get("timezone") or "local",
+        "latitude": place.get("latitude"),
+        "longitude": place.get("longitude"),
+        "sunset": _pick((data.get("daily") or {}).get("sunset")),
     }
 
 
