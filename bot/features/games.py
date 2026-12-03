@@ -29,10 +29,7 @@ async def cmd_game(ack, command, client) -> None:
     elif head == "new":
         result = games.new_game(user_id, rest.strip() or "tictactoe")
     elif head in {"move", "play"}:
-        try:
-            result = games.move(user_id, int(rest.strip().split()[0]))
-        except (IndexError, ValueError):
-            result = "use `/nugget game move <number>`."
+        result = games.move(user_id, rest.strip())
     elif head in {"quit", "end", "stop"}:
         result = games.quit_game(user_id)
     else:

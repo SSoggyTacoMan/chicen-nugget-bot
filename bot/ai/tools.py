@@ -961,7 +961,7 @@ class Toolbox:
                 {
                     "action": {"type": "string", "enum": ["new", "move", "status", "quit"], "description": "Default status."},
                     "game": {"type": "string", "enum": ["tictactoe", "connect4"], "description": "Game for action=new. Default tictactoe."},
-                    "move": {"type": "integer", "description": "Square 1-9 for tic-tac-toe, column 1-7 for Connect 4."},
+                    "move": {"type": "string", "description": "Square 1-9 for tic-tac-toe, column 1-7 for Connect 4, one letter for hangman, a five-letter word for wordle, or four colors (R G B Y O P) for mastermind."},
                 },
                 [],
             ),
@@ -2917,11 +2917,7 @@ class Toolbox:
         if action == "new":
             return games.new_game(user, str(args.get("game") or "tictactoe"))
         if action == "move":
-            try:
-                number = int(args.get("move") or 0)
-            except (TypeError, ValueError):
-                return _error("move must be a number")
-            return games.move(user, number)
+            return games.move(user, str(args.get("move") or ""))
         if action == "quit":
             return games.quit_game(user)
         return games.status(user)
