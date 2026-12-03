@@ -6842,6 +6842,9 @@ class Toolbox:
             "wrapup_time": "wrapup_time",
             "morning_time": "morning_time",
             "sky_time": "sky_time",
+            "weekly_time": "weekly_time",
+            "news_interval": "news_interval",
+            "hackatime_interval": "hackatime_interval",
         }
         key = key_aliases.get(raw_key, raw_key)
         known_keys = [
@@ -6921,6 +6924,13 @@ class Toolbox:
             "morning_time",
             "sky",
             "sky_time",
+            "weekly",
+            "weekly_time",
+            "news",
+            "news_interval",
+            "hackatime_watch",
+            "hackatime_interval",
+            "sky_planets",
             "holiday_country",
             "google_access_token",
             "google_refresh_token",

@@ -49,7 +49,14 @@ HELP = """*{bot}: everything lives under `/nugget`*
 • `/nugget stop` - cancel the reply I'm working on in this thread
 • `/nugget messages [today|yesterday|YYYY-MM-DD]` - owner: your message count and 14-day average
 • `/nugget morning` / `/nugget wrapup` / `/nugget sky` - owner: preview the optional DMs
-• `/nugget game [tictactoe|connect4|move N|status|quit]` - owner: games in a DM
+• `/nugget game [tictactoe|connect4|hangman|wordle|mastermind|move|status|quit]` - owner: games in a DM
+• `/nugget aitask [list|add|pause|resume|run|remove]` - owner: run a prompt as a real agent turn later
+• `/nugget compact` - owner: replace a long DM/thread with a summary and keep the last 6 turns
+• `/nugget weekly` - owner: preview the weekly journal recap
+• `/nugget news` - owner: check Hack Club news now
+• `/nugget hackatime_watch` - owner: check the Hackatime total
+• `/nugget ban @user [90m|12h|7d|perm] [reason]` - admin: block someone from the bot
+• `/nugget unban @user` / `/nugget bans` - admin: manage the ban list
 • `/nugget quality [7d]` - admin: answer ratings, latency, spend and top tools
 • `/nugget faq [list|add|remove|clear|import]` - admin: the FAQ used for help-channel first passes
 • `/nugget helpchannel [list|add|remove]` - admin: enable the help first pass (`ask` or `suggest`)
@@ -714,6 +721,9 @@ async def cmd_config(ack, command, client) -> None:
         "wrapup_time": "wrapup_time",
         "morning_time": "morning_time",
         "sky_time": "sky_time",
+        "weekly_time": "weekly_time",
+        "news_interval": "news_interval",
+        "hackatime_interval": "hackatime_interval",
         "welcomer": "welcomer",
     }
     known_keys = [
@@ -793,6 +803,13 @@ async def cmd_config(ack, command, client) -> None:
         "morning_time",
         "sky",
         "sky_time",
+        "weekly",
+        "weekly_time",
+        "news",
+        "news_interval",
+        "hackatime_watch",
+        "hackatime_interval",
+        "sky_planets",
         "holiday_country",
         "google_access_token",
         "google_refresh_token",
