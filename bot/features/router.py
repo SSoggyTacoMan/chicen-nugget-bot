@@ -64,7 +64,9 @@ from bot.features.help import cmd_faq, cmd_helpchannel
 from bot.features.home import cmd_home
 from bot.features.mcp import cmd_mcp
 from bot.features.message_stats import cmd_messages
+from bot.features.hackatime_watch import cmd_hackatime
 from bot.features.morning import cmd_morning
+from bot.features.news import cmd_news
 from bot.features.sky import cmd_sky
 from bot.features.weekly import cmd_weekly
 from bot.features.wrapup import cmd_wrapup
@@ -173,6 +175,8 @@ SUBCOMMANDS: dict[str, Handler] = {
     "sky": cmd_sky,
     "wrapup": cmd_wrapup,
     "weekly": cmd_weekly,
+    "news": cmd_news,
+    "hackatime_watch": cmd_hackatime,
     "wrap": cmd_wrapup,
     "messagestats": cmd_messages,
     "chatty": cmd_messages,

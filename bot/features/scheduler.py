@@ -7,7 +7,7 @@ import logging
 from contextlib import suppress
 from datetime import datetime
 
-from bot.features import ai_tasks, morning, recaps, retention, sky, watchers, weekly, wrapup
+from bot.features import ai_tasks, hackatime_watch, morning, news, recaps, retention, sky, watchers, weekly, wrapup
 from bot.features.stats import build_digest
 from bot.reminders import create_reminder, dm_target
 from bot.runtime import runtime
@@ -46,6 +46,8 @@ async def _loop() -> None:
             _ensure_optional_jobs()
             await _tick()
             await watchers.tick()
+            await news.tick()
+            await hackatime_watch.tick()
             await retention.tick()
         except asyncio.CancelledError:
             raise
