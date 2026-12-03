@@ -55,6 +55,7 @@ from bot.features.dm_chats import (
     cmd_newchat,
     cmd_secret,
 )
+from bot.features.compact import cmd_compact
 from bot.features.doctor import cmd_doctor
 from bot.features.feedback import cmd_quality
 from bot.features.games import cmd_game
@@ -110,6 +111,7 @@ SUBCOMMANDS: dict[str, Handler] = {
     "digest": cmd_digest,
     "recap": cmd_recap,
     "journal": cmd_journal,
+    "compact": cmd_compact,
     "aitask": cmd_task,
     "aitasks": cmd_task,
     "scheduled": cmd_task,
