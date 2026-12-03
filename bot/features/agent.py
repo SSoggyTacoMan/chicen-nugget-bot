@@ -12,6 +12,7 @@ from bot import ambient
 from bot.ai.limits import user_retry_after
 from bot.ai.turns import run_turn
 from bot.features import dm_chats
+from bot.features.bans import is_banned
 from bot.features.feedback import record_answer, record_rating, remove_rating
 from bot.features.followup import (
     BOI_RE,
@@ -216,6 +217,8 @@ async def on_message(event: dict[str, Any], client) -> None:
     user_id = event.get("user")
     if not user_id or user_id == runtime.bot_user_id or (runtime.user_id and user_id == runtime.user_id):
         return
+    if is_banned(user_id):
+        return
 
     if await _respect_optout(event, client):
         return
@@ -249,6 +252,8 @@ async def on_app_mention(event: dict[str, Any], client) -> None:
         return
     user_id = event.get("user")
     if not user_id or user_id == runtime.bot_user_id or (runtime.user_id and user_id == runtime.user_id):
+        return
+    if is_banned(user_id):
         return
     channel = event.get("channel") or ""
     if await _respect_optout(event, client):
@@ -301,7 +306,7 @@ async def on_reaction_added(event: dict[str, Any], client) -> None:
     item_user = event.get("item_user") or ""
     if not channel or not ts or not user_id:
         return
-    if user_id in {runtime.bot_user_id, runtime.user_id}:
+    if user_id in {runtime.bot_user_id, runtime.user_id} or is_banned(user_id):
         return
     if reaction in {"thumbsup", "+1", "thumbsdown", "-1"}:
         # Ratings are only meaningful on an answer produced by either identity.
@@ -462,7 +467,7 @@ async def on_reaction_removed(event: dict[str, Any], client) -> None:
         return
     user_id = event.get("user") or ""
     item_user = event.get("item_user") or ""
-    if not user_id or user_id in {runtime.bot_user_id, runtime.user_id}:
+    if not user_id or user_id in {runtime.bot_user_id, runtime.user_id} or is_banned(user_id):
         return
     if item_user not in {runtime.bot_user_id, runtime.user_id}:
         return

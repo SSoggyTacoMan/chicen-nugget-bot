@@ -9,6 +9,7 @@ from typing import Any
 from bot.ai.limits import user_retry_after
 from bot.ai.turns import run_turn
 from bot.features import dm_chats
+from bot.features.bans import is_banned
 from bot.features.feedback import record_answer
 from bot.features.progress import ProgressReporter, progress_enabled
 from bot.runtime import runtime
@@ -58,6 +59,8 @@ async def _run_shortcut(
     ts = message.get("ts") or ""
     user_id = (shortcut.get("user") or {}).get("id") or ""
     if not channel or not ts or not user_id or not text:
+        return
+    if is_banned(user_id):
         return
     if runtime.agent is None or not runtime.settings.ai_enabled:
         return

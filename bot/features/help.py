@@ -13,6 +13,7 @@ import time
 from typing import Any
 
 from bot.ai.budget import utc_day
+from bot.features.bans import is_banned
 from bot.features.feedback import record_answer
 from bot.runtime import runtime
 from bot.slack_api import (
@@ -329,7 +330,7 @@ async def on_help_message(event: dict[str, Any], client) -> None:
     user_id = event.get("user") or ""
     if not user_id or user_id in {runtime.bot_user_id, runtime.user_id}:
         return
-    if db.is_opted_out(user_id):
+    if db.is_opted_out(user_id) or is_banned(user_id):
         return
     text = message_text(event)
     if is_ignored_message(text):

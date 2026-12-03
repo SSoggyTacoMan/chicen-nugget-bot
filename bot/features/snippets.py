@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import re
 
+from bot.features.bans import is_banned
 from bot.runtime import runtime
 from bot.slack_api import post, post_ephemeral
 from bot.utils.text import disarm_broadcasts, is_ignored_message
@@ -143,7 +144,7 @@ async def on_snippet_message(event: dict, client) -> None:
     channel = event.get("channel") or ""
     if not user_id or not channel or not _allowed(user_id):
         return
-    if db.is_opted_out(user_id):
+    if db.is_opted_out(user_id) or is_banned(user_id):
         return
     text = event.get("text") or ""
     if is_ignored_message(text):

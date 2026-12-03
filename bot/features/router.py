@@ -15,6 +15,7 @@ import re
 from collections.abc import Awaitable, Callable
 
 from bot.features.access import cmd_access, cmd_accesspanel, cmd_pending
+from bot.features.bans import cmd_ban, cmd_bans, cmd_unban, is_banned
 from bot.features.ai_tasks import cmd_task
 from bot.features.anchors import cmd_anchor
 from bot.features.ai_commands import (
@@ -113,6 +114,9 @@ SUBCOMMANDS: dict[str, Handler] = {
     "recap": cmd_recap,
     "journal": cmd_journal,
     "compact": cmd_compact,
+    "ban": cmd_ban,
+    "unban": cmd_unban,
+    "bans": cmd_bans,
     "aitask": cmd_task,
     "aitasks": cmd_task,
     "scheduled": cmd_task,
@@ -364,6 +368,15 @@ async def run_command_text(
 
 
 async def cmd_router(ack, command, client) -> None:
+    if is_banned(command.get("user_id")):
+        await ack()
+        await post_ephemeral(
+            client,
+            command.get("channel_id") or command.get("user_id") or "",
+            command.get("user_id") or "",
+            "you're banned from using the bot. ask an admin if that's wrong.",
+        )
+        return
     handler, rest = resolve(command.get("text"))
     if handler is None:
         await ack()
