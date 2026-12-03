@@ -216,6 +216,30 @@ CREATE TABLE IF NOT EXISTS faq_entries (
     updated_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS bans (
+    user_id TEXT PRIMARY KEY,
+    reason TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    expires_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS scheduled_tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    thread_ts TEXT,
+    prompt TEXT NOT NULL,
+    recurrence TEXT,
+    next_run REAL NOT NULL,
+    created_at TEXT NOT NULL,
+    last_run REAL,
+    last_result TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_due
+    ON scheduled_tasks (enabled, next_run);
+
 CREATE TABLE IF NOT EXISTS games (
     user_id TEXT PRIMARY KEY,
     game TEXT NOT NULL,
@@ -837,6 +861,25 @@ class Database:
             (pattern,),
         )
 
+    def compact_history(self, conversation: str, summary: str, keep: int = 6) -> int:
+        """Replace a conversation with a summary plus its last few turns."""
+        rows = self.history(conversation, max(1, keep))
+        removed = self.clear_history(conversation)
+        self.add_message(
+            conversation,
+            "assistant",
+            "",
+            "[compacted earlier context]\n" + summary.strip(),
+        )
+        for row in rows:
+            self.add_message(
+                conversation,
+                str(row.get("role") or "user"),
+                row.get("user_id"),
+                str(row.get("text") or ""),
+            )
+        return removed
+
     def clear_all_history(self) -> int:
         self._execute("DELETE FROM memory_vectors")
         return self._execute("DELETE FROM messages")
@@ -1418,6 +1461,113 @@ class Database:
                 scored.append((score, row))
         scored.sort(key=lambda item: item[0], reverse=True)
         return [row for _score, row in scored[: max(1, limit)]]
+
+    # ------------------------------------------------------------------- bans
+    def add_ban(
+        self,
+        user_id: str,
+        *,
+        reason: str = "",
+        created_by: str = "",
+        expires_at: str | None = None,
+    ) -> None:
+        self._write(
+            "INSERT INTO bans (user_id, reason, created_by, created_at, expires_at) "
+            "VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET "
+            "reason = excluded.reason, created_by = excluded.created_by, "
+            "created_at = excluded.created_at, expires_at = excluded.expires_at",
+            (user_id, reason, created_by or "", iso(), expires_at),
+        )
+
+    def ban_for(self, user_id: str) -> dict[str, Any] | None:
+        return self._one(
+            "SELECT * FROM bans WHERE user_id = ? AND "
+            "(expires_at IS NULL OR expires_at > ?)",
+            (user_id, iso()),
+        )
+
+    def bans(self) -> list[dict[str, Any]]:
+        return self._all(
+            "SELECT * FROM bans WHERE expires_at IS NULL OR expires_at > ? "
+            "ORDER BY created_at DESC",
+            (iso(),),
+        )
+
+    def remove_ban(self, user_id: str) -> bool:
+        return self._execute("DELETE FROM bans WHERE user_id = ?", (user_id,)) > 0
+
+    # --------------------------------------------------------- scheduled tasks
+    def add_scheduled_task(
+        self,
+        *,
+        user_id: str,
+        channel_id: str,
+        thread_ts: str | None,
+        prompt: str,
+        next_run: float,
+        recurrence: str | None,
+    ) -> int:
+        return self._write(
+            "INSERT INTO scheduled_tasks (user_id, channel_id, thread_ts, prompt, "
+            "recurrence, next_run, created_at, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, 1)",
+            (user_id, channel_id, thread_ts, prompt, recurrence, next_run, iso()),
+        )
+
+    def due_scheduled_tasks(self, now: float) -> list[dict[str, Any]]:
+        return self._all(
+            "SELECT * FROM scheduled_tasks WHERE enabled = 1 AND next_run <= ? "
+            "ORDER BY next_run",
+            (now,),
+        )
+
+    def scheduled_tasks(self, user_id: str | None = None) -> list[dict[str, Any]]:
+        if user_id:
+            return self._all(
+                "SELECT * FROM scheduled_tasks WHERE user_id = ? ORDER BY id",
+                (user_id,),
+            )
+        return self._all("SELECT * FROM scheduled_tasks ORDER BY id")
+
+    def scheduled_task(self, task_id: int) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM scheduled_tasks WHERE id = ?", (task_id,))
+
+    def advance_scheduled_task(self, task_id: int, next_run: float | None) -> None:
+        if next_run is None:
+            self._write(
+                "UPDATE scheduled_tasks SET enabled = 0, last_run = ? WHERE id = ?",
+                (utcnow().timestamp(), task_id),
+            )
+        else:
+            self._write(
+                "UPDATE scheduled_tasks SET next_run = ?, last_run = ? WHERE id = ?",
+                (next_run, utcnow().timestamp(), task_id),
+            )
+
+    def set_scheduled_task_enabled(self, task_id: int, enabled: bool) -> bool:
+        return (
+            self._execute(
+                "UPDATE scheduled_tasks SET enabled = ? WHERE id = ?",
+                (1 if enabled else 0, task_id),
+            )
+            > 0
+        )
+
+    def finish_scheduled_task(self, task_id: int, result: str) -> None:
+        self._write(
+            "UPDATE scheduled_tasks SET last_result = ? WHERE id = ?",
+            (result[:4000], task_id),
+        )
+
+    def delete_scheduled_task(self, task_id: int, user_id: str | None = None) -> bool:
+        if user_id:
+            return (
+                self._execute(
+                    "DELETE FROM scheduled_tasks WHERE id = ? AND user_id = ?",
+                    (task_id, user_id),
+                )
+                > 0
+            )
+        return self._execute("DELETE FROM scheduled_tasks WHERE id = ?", (task_id,)) > 0
 
     # ------------------------------------------------------------------ games
     def set_game(self, user_id: str, game: str, state: str) -> None:

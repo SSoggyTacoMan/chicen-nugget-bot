@@ -35,6 +35,7 @@ import httpx
 from slack_sdk.web.async_client import AsyncWebClient
 
 from bot import almanac, ambient, emoji_export, freedom, games, image_access, integrations, lastfm, message_stats, slack_canvas
+from bot.features import ai_tasks
 from bot.ai import images, tts
 from bot.ai.browser import BrowserError, BrowserManager
 from bot.ai.gate import IMAGE_CHECK_DOWN, Gate
@@ -512,6 +513,8 @@ _TOOL_ALIASES: dict[str, tuple[str, ...]] = {
     "connect4": ("play_game",),
     "focus": ("freedom",),
     "freedom": ("freedom",),
+    "schedule": ("schedule_task",),
+    "scheduled": ("schedule_task",),
     "model context protocol": ("mcp_list", "mcp_call"),
     "faq": ("faq_lookup",),
     "snippet": ("get_snippet", "list_snippets"),
@@ -783,6 +786,7 @@ class Toolbox:
             "on_this_day",
             "play_game",
             "freedom",
+            "schedule_task",
         }
     )
 
@@ -911,6 +915,27 @@ class Toolbox:
             }
 
         tools = [
+            tool(
+                "schedule_task",
+                "Schedule a prompt to run as a real agent turn later, in this channel or thread. "
+                "Use for recurring or one-off jobs like a weekly summary or a later check. "
+                "A reminder posts fixed text; this runs the agent.",
+                {
+                    "when": {
+                        "type": "string",
+                        "description": "When, e.g. 'in 2h', 'tomorrow 09:00', 'daily 09:00', 'weekly mon 18:00'.",
+                    },
+                    "prompt": {
+                        "type": "string",
+                        "description": "The task for the future agent turn.",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Optional channel id or #name. Defaults to the current channel.",
+                    },
+                },
+                ["when", "prompt"],
+            ),
             tool(
                 "freedom",
                 "Optional freedom.to focus sessions via the owner's self-hosted API. Lists devices/sessions/schedules and starts or ends sessions only on the FREEDOM_DEVICE_NAMES allowlist. Never targets every device.",
@@ -2788,6 +2813,36 @@ class Toolbox:
                     for item in matches
                 ],
                 "note": "these tools are now callable in this turn. call them directly.",
+            }
+        )
+
+    async def _tool_schedule_task(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_owner_only(ctx):
+            return _error("only the owner can schedule AI tasks")
+        channel = ctx.channel_id or ""
+        raw_channel = str(args.get("channel") or "").strip()
+        if raw_channel:
+            resolved = await self._resolve_channel(ctx, raw_channel)
+            if not resolved:
+                return _error(f"could not resolve channel {raw_channel!r}")
+            channel = resolved
+        if not channel:
+            return _error("no channel to schedule in")
+        task, error = ai_tasks.create_task(
+            user_id=ctx.user_id,
+            channel_id=channel,
+            thread_ts=ctx.thread_ts,
+            when_text=str(args.get("when") or ""),
+            prompt=str(args.get("prompt") or ""),
+        )
+        if error:
+            return _error(error)
+        return _json(
+            {
+                "id": task["id"],
+                "next_run": task["next_run"],
+                "recurrence": task.get("recurrence"),
+                "channel_id": channel,
             }
         )
 

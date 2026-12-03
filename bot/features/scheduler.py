@@ -7,7 +7,7 @@ import logging
 from contextlib import suppress
 from datetime import datetime
 
-from bot.features import morning, recaps, retention, sky, watchers, wrapup
+from bot.features import ai_tasks, morning, recaps, retention, sky, watchers, wrapup
 from bot.features.stats import build_digest
 from bot.reminders import create_reminder, dm_target
 from bot.runtime import runtime
@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 
 TICK_SECONDS = 15
 _task: asyncio.Task | None = None
+_scheduled_jobs: set[asyncio.Task] = set()
 
 
 def start() -> asyncio.Task:
@@ -239,6 +240,17 @@ def _shift_hhmm(value: str, delta_minutes: int) -> str:
 
 async def _tick() -> None:
     now = datetime.now(tzinfo())
+    if runtime.db is not None:
+        for task in runtime.db.due_scheduled_tasks(now.timestamp()):
+            following = next_occurrence(task.get("recurrence"), now, tzinfo())
+            runtime.db.advance_scheduled_task(
+                int(task["id"]), following.timestamp() if following else None
+            )
+            job = asyncio.create_task(
+                ai_tasks.run_scheduled_task(task), name=f"nugget-task-{task['id']}"
+            )
+            _scheduled_jobs.add(job)
+            job.add_done_callback(_scheduled_jobs.discard)
     for reminder in runtime.db.due_reminders(now):
         recurrence = reminder.get("recurrence")
         following = next_occurrence(recurrence, now, tzinfo()) if recurrence else None

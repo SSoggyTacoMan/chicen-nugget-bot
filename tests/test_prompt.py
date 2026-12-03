@@ -119,7 +119,7 @@ def test_prompt_can_explain_its_quota_and_ground_claims():
 
 
 def test_every_trigger_has_words():
-    assert set(TRIGGER_TEXT) == {"dm", "mention", "mpim_mention", "named", "reaction", "shortcut", "thread_followup", "ambient"}
+    assert set(TRIGGER_TEXT) == {"dm", "mention", "mpim_mention", "named", "reaction", "shortcut", "thread_followup", "ambient", "scheduled"}
     for value in TRIGGER_TEXT.values():
         assert value.strip()
 

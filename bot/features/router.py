@@ -15,6 +15,7 @@ import re
 from collections.abc import Awaitable, Callable
 
 from bot.features.access import cmd_access, cmd_accesspanel, cmd_pending
+from bot.features.ai_tasks import cmd_task
 from bot.features.anchors import cmd_anchor
 from bot.features.ai_commands import (
     cmd_ask,
@@ -109,6 +110,9 @@ SUBCOMMANDS: dict[str, Handler] = {
     "digest": cmd_digest,
     "recap": cmd_recap,
     "journal": cmd_journal,
+    "aitask": cmd_task,
+    "aitasks": cmd_task,
+    "scheduled": cmd_task,
     "journals": cmd_journal,
     "config": cmd_config,
     "settings": cmd_config,

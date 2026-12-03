@@ -305,6 +305,7 @@ TRIGGER_TEXT = {
     "shortcut": "someone used a message shortcut on this message.",
     "thread_followup": "someone replied in a thread you are already part of.",
     "ambient": "nobody addressed you. you chose to chime in on the latest message because you thought you could help.",
+    "scheduled": "this prompt fired from a scheduled task; the user is not watching live. do the work and post the result in this thread.",
 }
 
 
