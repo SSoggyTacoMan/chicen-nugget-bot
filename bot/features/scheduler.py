@@ -7,7 +7,7 @@ import logging
 from contextlib import suppress
 from datetime import datetime
 
-from bot.features import ai_tasks, morning, recaps, retention, sky, watchers, wrapup
+from bot.features import ai_tasks, morning, recaps, retention, sky, watchers, weekly, wrapup
 from bot.features.stats import build_digest
 from bot.reminders import create_reminder, dm_target
 from bot.runtime import runtime
@@ -227,6 +227,39 @@ def _ensure_optional_jobs() -> None:
         default_time="20:00",
         label="sky check",
     )
+    _ensure_weekly_job()
+
+
+def _ensure_weekly_job() -> None:
+    db = runtime.db
+    settings = runtime.settings
+    if db is None or not settings.owner_user_id:
+        return
+    if not _truthy(db.kv_get("config:weekly")) or not _personal_updates_on():
+        if db.find_recurring("weekly", settings.owner_user_id):
+            db.cancel_reminders_by_kind("weekly")
+        return
+    if db.find_recurring("weekly", settings.owner_user_id):
+        return
+    when = str(db.kv_get("config:weekly_time") or "mon 09:00").strip()
+    parsed = parse_when(f"weekly {when} weekly recap", tz=tzinfo())
+    if not parsed:
+        logger.warning("invalid weekly recap time %r", when)
+        return
+    reminder = create_reminder(
+        db,
+        settings,
+        user_id=settings.owner_user_id,
+        target=dm_target(settings.owner_user_id),
+        parsed=parsed,
+        text="weekly recap",
+        tz=tzinfo(),
+        kind="weekly",
+    )
+    if reminder:
+        logger.info("weekly recap scheduled for %s", when)
+
+
 
 
 def _shift_hhmm(value: str, delta_minutes: int) -> str:
@@ -283,7 +316,7 @@ async def _deliver(reminder: dict) -> None:
         if not _personal_updates_on():
             logger.info("skipped recap_reminder: personal updates disabled")
             return
-    if reminder.get("kind") in {"wrapup", "morning", "sky"}:
+    if reminder.get("kind") in {"wrapup", "morning", "sky", "weekly"}:
         if not _personal_updates_on():
             logger.info("skipped %s: personal updates disabled", reminder.get("kind"))
             return
@@ -291,6 +324,7 @@ async def _deliver(reminder: dict) -> None:
             "wrapup": "wrapup",
             "morning": "morning",
             "sky": "sky",
+            "weekly": "weekly",
         }[reminder.get("kind")]
         if runtime.db is not None and not _truthy(
             runtime.db.kv_get(f"config:{enabled_key}")
@@ -302,6 +336,8 @@ async def _deliver(reminder: dict) -> None:
                 text = await wrapup.build_wrapup()
             elif reminder.get("kind") == "morning":
                 text = await morning.build_morning()
+            elif reminder.get("kind") == "weekly":
+                text = await weekly.build_weekly()
             else:
                 text = await sky.build_sky()
         except Exception:  # noqa: BLE001

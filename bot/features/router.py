@@ -65,6 +65,7 @@ from bot.features.mcp import cmd_mcp
 from bot.features.message_stats import cmd_messages
 from bot.features.morning import cmd_morning
 from bot.features.sky import cmd_sky
+from bot.features.weekly import cmd_weekly
 from bot.features.wrapup import cmd_wrapup
 from bot.features.snippets import cmd_snippet
 from bot.features.huddles import cmd_huddle
@@ -167,6 +168,7 @@ SUBCOMMANDS: dict[str, Handler] = {
     "morning": cmd_morning,
     "sky": cmd_sky,
     "wrapup": cmd_wrapup,
+    "weekly": cmd_weekly,
     "wrap": cmd_wrapup,
     "messagestats": cmd_messages,
     "chatty": cmd_messages,
