@@ -187,6 +187,13 @@ CREATE TABLE IF NOT EXISTS user_optouts (
     source TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS muted_places (
+    place TEXT PRIMARY KEY,
+    kind TEXT NOT NULL DEFAULT 'channel',
+    created_at TEXT NOT NULL,
+    created_by TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS pending_actions (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
@@ -634,6 +641,39 @@ class Database:
     def optouts(self) -> list[str]:
         return [row["user_id"] for row in self._all("SELECT user_id FROM user_optouts ORDER BY user_id")]
 
+    # ---------------------------------------------------------- muted places
+    def mute_place(
+        self, place: str, *, kind: str = "channel", created_by: str = ""
+    ) -> bool:
+        """Quiet a channel or thread until someone mentions the bot."""
+        if not place:
+            return False
+        self._write(
+            "INSERT INTO muted_places (place, kind, created_at, created_by) "
+            "VALUES (?, ?, ?, ?) ON CONFLICT(place) DO UPDATE SET "
+            "kind = excluded.kind, created_by = excluded.created_by",
+            (place, kind, iso(), created_by),
+        )
+        return True
+
+    def unmute_place(self, place: str) -> bool:
+        if not place:
+            return False
+        return self._execute("DELETE FROM muted_places WHERE place = ?", (place,)) > 0
+
+    def is_place_muted(self, place: str | None) -> bool:
+        if not place:
+            return False
+        return self._one(
+            "SELECT 1 AS present FROM muted_places WHERE place = ?", (place,)
+        ) is not None
+
+    def muted_places(self) -> list[dict[str, Any]]:
+        return self._all(
+            "SELECT place, kind, created_at, created_by FROM muted_places "
+            "ORDER BY created_at"
+        )
+
     # -------------------------------------------------------------- members
     def record_join(
         self, user_id: str, username: str | None = None, channel_id: str | None = None
@@ -734,8 +774,14 @@ class Database:
         return {row["status"]: row["n"] for row in rows}
 
     # -------------------------------------------------------------- reminders
-    def active_reminder_count(self) -> int:
-        row = self._one("SELECT COUNT(*) AS n FROM reminders WHERE done = 0")
+    def active_reminder_count(self, user_id: str | None = None) -> int:
+        if user_id is None:
+            row = self._one("SELECT COUNT(*) AS n FROM reminders WHERE done = 0")
+        else:
+            row = self._one(
+                "SELECT COUNT(*) AS n FROM reminders WHERE done = 0 AND user_id = ?",
+                (user_id,),
+            )
         return int(row["n"]) if row else 0
 
     def add_reminder(

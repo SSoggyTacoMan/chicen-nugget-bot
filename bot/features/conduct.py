@@ -10,9 +10,10 @@ from __future__ import annotations
 import logging
 import time
 
+from bot.features import mutes
 from bot.runtime import runtime
-from bot.slack_api import post, post_ephemeral
-from bot.utils.text import disarm_broadcasts
+from bot.slack_api import all_channels, post, post_ephemeral
+from bot.utils.text import disarm_broadcasts, extract_id
 
 logger = logging.getLogger(__name__)
 
@@ -24,11 +25,75 @@ REPORT_COOLDOWN = 30.0
 _MAX_REPORT_CHARS = 2000
 
 
+def _staff(user: str) -> bool:
+    settings = runtime.settings
+    return user == settings.owner_user_id or settings.is_admin(user)
+
+
+async def _place_target(
+    command: dict, client
+) -> tuple[str | None, str]:
+    """Resolve `here`, `channel`, `#name` or a channel id to a mute target."""
+    text = (command.get("text") or "").strip()
+    lower = text.lower()
+    channel = command.get("channel_id") or ""
+    thread_ts = (command.get("thread_ts") or "").strip() or None
+    if lower in {"here", "thread", "this"}:
+        if channel.startswith("D"):
+            return None, ""
+        return mutes.place_for(channel, thread_ts), "thread" if thread_ts else "channel"
+    if lower in {"channel", "chan"}:
+        return (channel, "channel") if channel and not channel.startswith("D") else (None, "")
+    channel_id = extract_id(text, "#")
+    if channel_id:
+        return channel_id, "channel"
+    name = text.lstrip("#").strip()
+    if name and " " not in name:
+        for item in await all_channels(client):
+            if str(item.get("name") or "").lower() == name.lower():
+                return str(item.get("id") or ""), "channel"
+    return None, ""
+
+
 async def cmd_mute(ack, command, client) -> None:
-    """Stop the bot from replying to this person, across DMs and channels."""
+    """Stop replying to this person, or quiet this channel/thread for everyone."""
     await ack()
     user = command.get("user_id") or ""
     channel = command.get("channel_id") or user
+    text = (command.get("text") or "").strip().lower()
+
+    if text in {"list", "ls"}:
+        if not _staff(user):
+            await post_ephemeral(
+                client, channel, user, "only the owner/admin can list muted places."
+            )
+        elif runtime.db is not None:
+            await post_ephemeral(client, channel, user, mutes.describe(runtime.db))
+        return
+
+    place, kind = await _place_target(command, client)
+    if place:
+        if not _staff(user):
+            await post_ephemeral(
+                client,
+                channel,
+                user,
+                "that quiets me for everyone. ask an admin, or use `/nugget mute` "
+                "to mute me for yourself.",
+            )
+            return
+        if runtime.db is None:
+            await post_ephemeral(client, channel, user, "the database isn't ready.")
+            return
+        if kind == "thread":
+            mutes.mute(runtime.db, channel, place, created_by=user)
+            text = "ok. i'll stay quiet in this thread until someone @mentions me."
+        else:
+            mutes.mute(runtime.db, place, None, created_by=user)
+            text = f"ok. i'll stay quiet in <#{place}> until someone @mentions me."
+        await post_ephemeral(client, channel, user, text)
+        return
+
     if runtime.db is not None and user:
         runtime.db.opt_out(user, source="command")
         logger.info("opt-out set by command for %s", user)
@@ -39,10 +104,38 @@ async def cmd_mute(ack, command, client) -> None:
 
 
 async def cmd_unmute(ack, command, client) -> None:
-    """Undo a mute so the bot can answer again."""
+    """Undo a personal mute, or wake a quiet channel/thread."""
     await ack()
     user = command.get("user_id") or ""
     channel = command.get("channel_id") or user
+
+    place, kind = await _place_target(command, client)
+    if place:
+        if not _staff(user):
+            await post_ephemeral(
+                client,
+                channel,
+                user,
+                "only the owner/admin can unmute a channel or thread. use `/nugget unmute` "
+                "to unmute yourself.",
+            )
+            return
+        if runtime.db is None:
+            await post_ephemeral(client, channel, user, "the database isn't ready.")
+            return
+        removed = (
+            mutes.unmute(runtime.db, channel, place)
+            if kind == "thread"
+            else mutes.unmute(runtime.db, place)
+        )
+        await post_ephemeral(
+            client,
+            channel,
+            user,
+            "ok. i'm back here." if removed else "that place wasn't muted.",
+        )
+        return
+
     existed = runtime.db is not None and runtime.db.opt_in(user)
     text = "back. mention me or dm me whenever." if existed else "you weren't muted."
     await post_ephemeral(client, channel, user, text)

@@ -11,7 +11,7 @@ from typing import Any
 from bot import ambient
 from bot.ai.limits import user_retry_after
 from bot.ai.turns import run_turn
-from bot.features import dm_chats
+from bot.features import dm_chats, mutes
 from bot.features.bans import is_banned
 from bot.features.feedback import record_answer, record_rating, remove_rating
 from bot.features.followup import (
@@ -224,6 +224,17 @@ async def on_message(event: dict[str, Any], client) -> None:
         return
 
     channel_type = event.get("channel_type")
+    if channel_type in {"channel", "group"} and mutes.is_muted(
+        runtime.db, event.get("channel"), event.get("thread_ts")
+    ):
+        # A real @mention is owned by on_app_mention, which clears the mute and
+        # answers. Everything else in a quiet place stays quiet.
+        logger.info(
+            "ignored a message in muted %s/%s",
+            event.get("channel"),
+            event.get("thread_ts") or "root",
+        )
+        return
     if channel_type == "im":
         await _handle_dm(event, client)
         return
@@ -263,6 +274,14 @@ async def on_app_mention(event: dict[str, Any], client) -> None:
         return
     if not _ai_allowed(event):
         return
+    thread_ts = event.get("thread_ts")
+    if mutes.is_muted(runtime.db, channel, thread_ts):
+        # Only a real @mention wakes a quiet channel or thread.
+        if mutes.unmute(runtime.db, channel, thread_ts):
+            logger.info(
+                "unmuted %s after an @mention",
+                thread_ts or channel,
+            )
     images = await fetch_slack_images(event, runtime.settings.slack_bot_token)
     voice_transcripts = await transcribe_slack_audio(
         event, runtime.settings.slack_bot_token, runtime.settings
@@ -835,6 +854,8 @@ async def _handle_thread_continuation(event: dict[str, Any], client) -> None:
         return
     if runtime.db is not None and runtime.db.is_opted_out(user_id):
         return
+    if mutes.is_muted(runtime.db, channel, thread_ts):
+        return
     if not _ai_allowed(event):
         return
     if not runtime.db.is_thread(channel, thread_ts, owner="bot"):
@@ -1040,6 +1061,8 @@ async def _maybe_ambient(event: dict[str, Any], client) -> None:
     text = (event.get("text") or "").strip()
 
     if not channel or not user_id or not text:
+        return
+    if mutes.is_muted(runtime.db, channel, None):
         return
     from bot.features.help import is_help_channel
 
