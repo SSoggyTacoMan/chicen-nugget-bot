@@ -48,7 +48,7 @@ if something feels off, `/nugget doctor` is the first stop. it checks scopes, to
 - post-huddle summaries from slack ai notes
 - ordered fallback models on any OpenAI- or Anthropic-compatible endpoint when the main provider is unavailable, with per-model tool calling
 - `/nugget stop` cancels the reply that is running in this thread, and slow turns show one temporary status line instead of silence
-- `/nugget mute` stops every reply to you until you unmute. a message starting with `# ` is ignored, always, as a one-message opt-out
+- `/nugget mute` stops every reply to you until you unmute. `/nugget mute here` (admin) quiets the current channel or thread until someone @mentions the bot, and `/nugget unmute here` or a real mention wakes it. a message starting with `# ` is ignored, always, as a one-message opt-out
 
 ## how it fits
 
@@ -379,6 +379,8 @@ or from the server:
 `/nugget memory status` and `/nugget memory search <query>` are also there.
 
 change them at runtime:
+
+endpoint-affecting settings are owner-only even when the caller is an admin: `ai_router_base_url`, the router model/tool switches, `mac_bridge_url`, `imap_host`/`imap_port`/`imap_user`, `repo_url`, `github_username`, `google_client_id`, `google_redirect_uri` and the recap channels. those decide where the owner's prompts, mail, Mac bridge, GitHub pushes or personal recaps go, so an admin cannot redirect them.
 
 ```text
 /nugget config ai_model ...
@@ -776,6 +778,9 @@ everything lives under `/nugget`. `/nugget help` is the full list.
 | `/nugget pinggroup [join|leave|panel]` | manage or post the ping-group panel | anyone / admin |
 | `/nugget mute` | stop every reply to you until you unmute | anyone |
 | `/nugget unmute` | undo a mute | anyone |
+| `/nugget mute here` | quiet this channel/thread until a real @mention | admin |
+| `/nugget unmute here` | wake this channel/thread | admin |
+| `/nugget mute list` | list quiet channels and threads | admin |
 | `/nugget report [what happened]` | privately relay a conduct report to the owner and moderators | anyone |
 | `/nugget poll "q" "a" "b"` | live button poll | anyone |
 | `/nugget ask <question>` | one-shot ai answer | ai channels |
@@ -891,6 +896,7 @@ isolation details:
 the workspace follows the [Hack Club Code of Conduct](https://hackclub.com/conduct). the prompt has a conduct section, but the important parts are enforced in code too:
 
 - **leaving people alone is durable.** a standing "leave me alone" (or `/nugget mute`) is stored in `user_optouts`. the bot then skips that person's DMs, mentions, thread follow-ups, reactions, shortcuts and ambient messages until they run `/nugget unmute` (or say "unmute" / "come back"). a one-off "shut up" only skips that turn.
+- **a place can be quiet too.** `/nugget mute here` stores a channel or thread in `muted_places`; the bot stops unprompted and follow-up replies there. a real @mention clears that mute and answers, while a plain "nugget" does not. `/nugget unmute here` clears it manually, and `/nugget mute list` shows what is quiet. this is admin-only because it changes the bot's behavior for everyone in the place.
 - **public replies are screened.** the gate's `safe` question runs on the bot's own text before it is posted in a channel, in addition to the ambient check on incoming messages.
 - **reports go to a human.** `/nugget report [what happened]` DMs the owner and moderators. the bot does not investigate, decide, or promise confidentiality, and it always names the real routes: `conduct@hackclub.com`, Shroud on Slack, or `eps@hackclub.com`.
 - **unmoderated sources stay private.** `urban_dict` is DM-only, and image prompts (`/imagine` and the `generate_image` tool) go through the same safety review before the model is called.
