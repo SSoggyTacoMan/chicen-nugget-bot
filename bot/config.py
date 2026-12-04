@@ -239,6 +239,7 @@ class Settings:
     weather_default_location: str | None
     tavily_api_key: str | None
     max_reminders: int
+    max_reminders_per_user: int
     repo_url: str
     github_username: str | None
 
@@ -591,6 +592,7 @@ def load_settings() -> Settings:
         weather_default_location=_str("WEATHER_DEFAULT_LOCATION") or None,
         tavily_api_key=_str("TAVILY_API_KEY") or None,
         max_reminders=max(1, _int("MAX_REMINDERS", 200)),
+        max_reminders_per_user=max(1, _int("MAX_REMINDERS_PER_USER", 25)),
         repo_url=_str("REPO_URL", "https://github.com/SSoggyTacoMan/chicen-nugget-bot")
         or "https://github.com/SSoggyTacoMan/chicen-nugget-bot",
         github_username=_str("GITHUB_USERNAME") or None,

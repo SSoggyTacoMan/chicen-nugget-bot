@@ -38,6 +38,12 @@ def create_reminder(
 ) -> dict | None:
     if db.active_reminder_count() >= settings.max_reminders:
         return None
+    per_user = max(1, int(getattr(settings, "max_reminders_per_user", 25)))
+    if (
+        user_id != getattr(settings, "owner_user_id", "")
+        and db.active_reminder_count(user_id) >= per_user
+    ):
+        return None
     when = parsed.when
     if parsed.recurrence and when <= datetime.now(tz):
         when = next_occurrence(parsed.recurrence, datetime.now(tz), tz) or when
