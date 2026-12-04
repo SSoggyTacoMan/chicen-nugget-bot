@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import logging
 import re
 import time
 from datetime import datetime
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -18,7 +20,14 @@ from bot.ai import tts
 from bot.ai.gate import IMAGE_CHECK_DOWN, SAFETY_CHECK_DOWN, Gate, SafetyVerdict
 from bot.ai.limits import user_retry_after
 from bot.runtime import runtime
-from bot.slack_api import error_code, post, post_ephemeral
+from bot.slack_api import (
+    _download_capped,
+    error_code,
+    is_private_host,
+    post,
+    post_ephemeral,
+    ssrf_filter,
+)
 from bot.utils.text import (
     chat_chunks,
     chunk_options,
@@ -357,13 +366,18 @@ async def cmd_imagine(ack, command, client) -> None:
             cost_usd=cfg.cost_usd,
         )
 
-    extension = "png" if "png" in mime else "jpg"
+    extension = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif"}.get(
+        mime, "png"
+    )
     try:
         await client.files_upload_v2(
             channel=channel,
             file=image,
             filename=f"nugget-{int(time.time())}.{extension}",
-            initial_comment=f":art: <@{user}> imagined: {prompt}",
+            initial_comment=(
+                f":art: <@{user}> imagined: "
+                f"{disarm_broadcasts(escape_mrkdwn(prompt))}"
+            ),
         )
     except Exception as exc:  # noqa: BLE001
         code = error_code(exc)
@@ -506,6 +520,82 @@ def _parse_imagine(text: str) -> tuple[str, str]:
     return prompt.strip(), ratio
 
 
+MAX_IMAGE_BYTES = 20 * 1024 * 1024
+MAX_IMAGE_PIXELS = 40_000_000
+
+
+def _decode_data_image(url: str) -> tuple[bytes, str]:
+    """Decode a data:image/...;base64 URL with a strict size bound."""
+    header, separator, data = url.partition(",")
+    if not separator or ";base64" not in header.lower():
+        raise ImageError(502, "the model returned an unsupported image payload")
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except (ValueError, TypeError) as exc:
+        raise ImageError(502, "the model returned a malformed image") from exc
+    if not raw or len(raw) > MAX_IMAGE_BYTES:
+        raise ImageError(502, "the model returned an image that is too large")
+    mime = header[5:].split(";")[0].strip().lower() or "image/png"
+    return raw, mime
+
+
+async def _download_generated_image(url: str) -> tuple[bytes, str]:
+    """Fetch an image URL returned by a provider, with SSRF and size guards."""
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ImageError(502, "the model returned an unsupported image URL")
+    if await is_private_host(parsed.hostname):
+        raise ImageError(502, "the model returned an image URL pointing at a private host")
+    try:
+        async with httpx.AsyncClient(
+            timeout=30,
+            follow_redirects=True,
+            event_hooks={"request": [ssrf_filter]},
+        ) as http:
+            status, raw, headers = await _download_capped(
+                http, url, MAX_IMAGE_BYTES
+            )
+    except Exception as exc:  # noqa: BLE001
+        raise ImageError(502, f"could not download the generated image: {exc}") from exc
+    if status != 200 or not raw:
+        raise ImageError(502, f"the generated image download returned HTTP {status}")
+    ctype = (headers.get("content-type") or "").split(";")[0].strip().lower()
+    if not ctype.startswith("image/"):
+        raise ImageError(502, "the generated image URL did not return an image")
+    return raw, ctype
+
+
+def _validate_generated_image(raw: bytes, mime: str) -> tuple[bytes, str]:
+    """Reject non-images and normalize uncommon formats to PNG for Slack."""
+    if not raw or len(raw) > MAX_IMAGE_BYTES:
+        raise ImageError(502, "the model returned an image that is too large")
+    try:
+        from PIL import Image
+
+        Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+        with Image.open(io.BytesIO(raw)) as check:
+            width, height = check.size
+            if width <= 0 or height <= 0 or width * height > MAX_IMAGE_PIXELS:
+                raise ImageError(502, "the model returned an image with unreasonable dimensions")
+            check.verify()
+        with Image.open(io.BytesIO(raw)) as image:
+            image.load()
+            fmt = (image.format or "").upper()
+            if fmt in {"PNG", "JPEG", "GIF"}:
+                return raw, {
+                    "PNG": "image/png",
+                    "JPEG": "image/jpeg",
+                    "GIF": "image/gif",
+                }[fmt]
+            converted = io.BytesIO()
+            image.convert("RGBA").save(converted, format="PNG")
+            return converted.getvalue(), "image/png"
+    except ImageError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise ImageError(502, "the model returned something that is not a usable image") from exc
+
+
 async def _generate_image(prompt: str, ratio: str) -> tuple[bytes, str]:
     settings = runtime.settings
     cfg = image_settings.imagine_config(settings, runtime.db)
@@ -543,17 +633,30 @@ async def _generate_image(prompt: str, ratio: str) -> tuple[bytes, str]:
         if not images:
             last = ImageError(502, "the model returned no image")
             continue
-        url = ((images[0].get("image_url") or {}).get("url")) or ""
-        mime = "image/png"
-        if url.startswith("data:"):
-            header, _, data = url.partition(",")
-            mime = header[5:].split(";")[0] or mime
-        else:
-            data = url
+        first = images[0] if isinstance(images[0], dict) else {}
+        image_url = first.get("image_url")
+        url = (
+            str(image_url.get("url") or "")
+            if isinstance(image_url, dict)
+            else str(image_url or "")
+        )
         try:
-            return base64.b64decode(data), mime
+            if url.startswith("data:"):
+                raw, mime = _decode_data_image(url)
+            elif url.startswith(("http://", "https://")):
+                raw, mime = await _download_generated_image(url)
+            elif first.get("b64_json"):
+                raw = base64.b64decode(str(first["b64_json"]), validate=True)
+                mime = "image/png"
+                if not raw or len(raw) > MAX_IMAGE_BYTES:
+                    raise ImageError(502, "the model returned an image that is too large")
+            else:
+                raise ImageError(502, "the model returned an image in an unsupported form")
+            return _validate_generated_image(raw, mime)
         except (ValueError, TypeError) as exc:
             last = ImageError(502, f"could not decode the image: {exc}")
+        except ImageError as exc:
+            last = exc
     if last:
         raise last
     raise ImageError(502, "no image model configured")
