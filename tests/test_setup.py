@@ -262,6 +262,7 @@ def test_gmail_archive_uses_modify_endpoint():
         is_dm=True,
         is_owner=True,
         is_admin=True,
+        approval_token="test",
     )
 
     class FakeResponse:

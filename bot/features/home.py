@@ -11,6 +11,7 @@ from typing import Any
 from bot import integrations, message_stats
 from bot.ai.budget import utc_day
 from bot.ai.turns import registry
+from bot.features.bans import is_banned
 from bot.features.feedback import format_quality
 from bot.features.stats import format_uptime
 from bot.reminders import confirmation_text, create_reminder, dm_target
@@ -802,6 +803,8 @@ async def on_home_task_add(ack, body, client) -> None:
         or actions[0].get("action_id") not in {TASK_ADD_ACTION, TASK_INPUT_ACTION}
     ):
         return
+    if is_banned(user_id):
+        return
     text = _input_value(body, TASK_INPUT_BLOCK, TASK_INPUT_ACTION)
     if text and runtime.db is not None:
         runtime.db.add_task(user_id, text[:300])
@@ -823,6 +826,8 @@ async def on_home_remind_add(ack, body, client) -> None:
         or not actions
         or actions[0].get("action_id") not in {REMIND_ADD_ACTION, REMIND_INPUT_ACTION}
     ):
+        return
+    if is_banned(user_id):
         return
     raw = _input_value(body, REMIND_INPUT_BLOCK, REMIND_INPUT_ACTION)
     if not raw:
@@ -850,11 +855,10 @@ async def on_home_remind_add(ack, body, client) -> None:
         tz=tz,
     )
     if reminder is None:
-        cap = getattr(runtime.settings, "max_reminders", "?")
         await _tell_user(
             client,
             user_id,
-            f"i hit the reminder cap ({cap} active). cancel some first.",
+            "you've hit your reminder limit; cancel some first.",
         )
     else:
         await _tell_user(

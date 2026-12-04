@@ -7,6 +7,7 @@ import re
 import secrets
 from typing import Any
 
+from bot.features.bans import is_banned
 from bot.runtime import runtime
 from bot.slack_api import post, post_ephemeral, update
 from bot.utils.text import escape_mrkdwn
@@ -151,7 +152,7 @@ async def on_vote(ack, body, client) -> None:
     await ack()
     action = (body.get("actions") or [{}])[0]
     user_id = (body.get("user") or {}).get("id")
-    if not user_id:
+    if not user_id or is_banned(user_id):
         return
     try:
         poll_id, index_s = (action.get("value") or "").split(":", 1)
@@ -175,7 +176,7 @@ async def on_unvote(ack, body, client) -> None:
     action = (body.get("actions") or [{}])[0]
     user_id = (body.get("user") or {}).get("id")
     poll_id = action.get("value")
-    if not user_id or not poll_id:
+    if not user_id or not poll_id or is_banned(user_id):
         return
     poll = runtime.db.poll(poll_id)
     if not poll or poll.get("closed"):

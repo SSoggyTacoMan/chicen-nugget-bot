@@ -1,12 +1,13 @@
 import asyncio
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from bot.ai import mcp
 from bot.ai.tools import Toolbox, ToolContext
 from bot.db import Database
-from bot.features import approvals
 from bot.features import mcp as mcp_feature
 from bot.runtime import runtime
 
@@ -66,6 +67,24 @@ def test_mcp_name_url_and_parsing():
     assert mcp._parse_body('{"result":{"ok":1}}', "application/json")["result"]["ok"] == 1
     assert mcp.tool_is_read_only(_tools()[0]) is True
     assert mcp.tool_is_read_only(_tools()[1]) is False
+
+
+def test_mcp_does_not_retry_a_mutating_call_after_a_session_error():
+    async def run():
+        with patch.object(
+            mcp, "_post", new=AsyncMock(side_effect=mcp.MCPSessionError("expired"))
+        ), patch.object(mcp, "initialize", new=AsyncMock()) as initialize:
+            with pytest.raises(mcp.MCPError):
+                await mcp.call_tool(
+                    "https://example.com/mcp",
+                    "token",
+                    "delete",
+                    {},
+                    read_only=False,
+                )
+            initialize.assert_not_called()
+
+    asyncio.run(run())
 
 
 def test_mcp_db_stores_encrypted_token(tmp_path):

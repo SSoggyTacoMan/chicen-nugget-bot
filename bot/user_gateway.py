@@ -22,6 +22,8 @@ import aiohttp
 from slack_sdk.web.async_client import AsyncWebClient
 
 from bot.ai.limits import user_retry_after
+from bot.features import mutes
+from bot.features.bans import is_banned
 from bot.features.followup import BOI_RE, conversation_lines, looks_like_followup
 from bot.runtime import runtime
 from bot.slack_api import fetch_slack_images, message_text, transcribe_slack_audio
@@ -322,6 +324,8 @@ class UserGateway:
         sender_id = event.get("user")
         if not sender_id or sender_id == self.user_id or (runtime.bot_user_id and sender_id == runtime.bot_user_id):
             return
+        if is_banned(sender_id):
+            return
 
         # Message deduplication
         msg_ts = event.get("ts")
@@ -354,6 +358,11 @@ class UserGateway:
         # A standing opt-out covers every identity, not just the bot app: boi
         # answering a muted person is still that person being bothered.
         db = runtime.db
+        if not is_dm and not is_mpim and mutes.is_muted(db, channel, thread_ts):
+            if not is_mention:
+                return
+            mutes.unmute(db, channel, thread_ts)
+            logger.info("unmuted %s after boi was mentioned", thread_ts or channel)
         if db is not None and db.is_opted_out(sender_id) is True:
             if not asks_to_come_back(text):
                 return

@@ -157,6 +157,63 @@ def test_user_gateway_channel_mention():
     asyncio.run(run())
 
 
+def test_user_gateway_respects_a_muted_place(tmp_path):
+    from bot.db import Database
+
+    async def run():
+        db = Database(str(tmp_path / "gw_mute.db"))
+        db.init()
+        db.mute_place("C_TEST", kind="channel")
+
+        mock_client = AsyncMock()
+        gw = UserGateway(
+            token="xoxc-test", cookie="xoxd-test", user_id="U_ALT", user_client=mock_client
+        )
+        mock_agent = AsyncMock()
+        mock_agent.reply = AsyncMock(return_value="reply")
+        old_agent, old_db, old_settings = runtime.agent, runtime.db, runtime.settings
+        runtime.agent, runtime.db = mock_agent, db
+        mock_settings = MagicMock()
+        mock_settings.owner_user_id = "U_OWNER"
+        mock_settings.ai_enabled = True
+        mock_settings.ai_allowed.return_value = True
+        runtime.settings = mock_settings
+        try:
+            with patch("bot.user_gateway.fetch_slack_images", AsyncMock(return_value=[])), \
+                 patch("bot.user_gateway.transcribe_slack_audio", AsyncMock(return_value=[])):
+                await gw._handle_event(
+                    {
+                        "type": "message",
+                        "channel": "C_TEST",
+                        "user": "U_OWNER",
+                        "text": "just chatter",
+                        "ts": "300.001",
+                    }
+                )
+                mock_agent.reply.assert_not_called()
+
+                await gw._handle_event(
+                    {
+                        "type": "message",
+                        "channel": "C_TEST",
+                        "user": "U_OWNER",
+                        "text": "<@U_ALT> are you back?",
+                        "ts": "300.002",
+                    }
+                )
+            mock_agent.reply.assert_called_once()
+            assert not db.is_place_muted("C_TEST")
+        finally:
+            runtime.agent, runtime.db, runtime.settings = (
+                old_agent,
+                old_db,
+                old_settings,
+            )
+            db.close()
+
+    asyncio.run(run())
+
+
 def test_user_gateway_mpim_mention():
     async def run():
         mock_client = AsyncMock()

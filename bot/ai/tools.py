@@ -66,6 +66,7 @@ from bot.owner_posting import deactivate_owner_posting
 from bot.reminders import confirmation_text, create_reminder, dm_target, reminder_line
 from bot.runtime import runtime
 from bot.slack_api import (
+    _download_capped,
     all_channels,
     all_users,
     app_manage_url,
@@ -80,7 +81,7 @@ from bot.slack_api import (
 )
 from bot.utils import dice
 from bot.utils.proc import communicate_capped
-from bot.utils.text import disarm_broadcasts, extract_id, format_mrkdwn
+from bot.utils.text import disarm_broadcasts, escape_mrkdwn, extract_id, format_mrkdwn
 from bot.utils.timeparse import format_when, parse_when
 from bot.utils.tz import tzinfo
 
@@ -104,6 +105,52 @@ SECRET_FILE_PATTERNS = (
     "credentials*",
     "secrets*",
 )
+# A sandbox can edit its own .git/config. URL rewrites, includes and custom
+# transports can redirect the push (and the token) somewhere else, so the push
+# refuses any local config that could do that.
+DANGEROUS_GIT_CONFIG_PREFIXES = (
+    "url.",
+    "credential.",
+    "http.",
+    "include.",
+    "includeif.",
+    "protocol.",
+)
+DANGEROUS_GIT_CONFIG_KEYS = {
+    "core.askpass",
+    "core.gitproxy",
+    "core.hookspath",
+    "core.sshcommand",
+}
+# Git hands the askpass helper a prompt containing the URL it is about to use.
+# Only answer when that URL is exactly github.com, so a rewritten push target
+# cannot receive the token.
+ASKPASS_SCRIPT = """#!/bin/sh
+host=$(printf '%s\\n' "$1" | sed -n "s/.*'https:\\/\\/\\([^'\\/]*\\).*/\\1/p")
+host=${host##*@}
+if [ "$host" != "github.com" ]; then
+  exit 0
+fi
+case "$1" in
+  *Username*) printf '%s\\n' "x-access-token" ;;
+  *Password*) printf '%s\\n' "$GITHUB_TOKEN" ;;
+  *) printf '\\n' ;;
+esac
+"""
+
+
+def risky_git_config(output: str) -> list[str]:
+    """Local git config keys that could redirect a push or its credential."""
+    risky: list[str] = []
+    for line in (output or "").splitlines():
+        key = line.split("=", 1)[0].strip().lower()
+        if not key:
+            continue
+        if key in DANGEROUS_GIT_CONFIG_KEYS or key.startswith(
+            DANGEROUS_GIT_CONFIG_PREFIXES
+        ):
+            risky.append(key)
+    return sorted(set(risky))
 WEATHER_CODES = {
     0: "clear",
     1: "mainly clear",
@@ -445,7 +492,7 @@ _TOOL_ALIASES: dict[str, tuple[str, ...]] = {
     "presentation": ("make_deck",),
     "calendar": ("google_calendar",),
     "meeting": ("google_calendar",),
-    "schedule": ("google_calendar", "remind"),
+    "schedule": ("google_calendar", "remind", "schedule_task"),
     "email": ("gmail", "check_emails"),
     "mail": ("gmail", "check_emails"),
     "inbox": ("gmail", "check_emails"),
@@ -513,7 +560,6 @@ _TOOL_ALIASES: dict[str, tuple[str, ...]] = {
     "connect4": ("play_game",),
     "focus": ("freedom",),
     "freedom": ("freedom",),
-    "schedule": ("schedule_task",),
     "scheduled": ("schedule_task",),
     "model context protocol": ("mcp_list", "mcp_call"),
     "faq": ("faq_lookup",),
@@ -2513,7 +2559,11 @@ class Toolbox:
             arguments = {}
         try:
             return await mcp.call_tool(
-                str(server["url"]), server_token(ctx.db, server), tool_name, arguments
+                str(server["url"]),
+                server_token(ctx.db, server),
+                tool_name,
+                arguments,
+                read_only=mcp.tool_is_read_only(known[0]),
             )
         except mcp.MCPError as exc:
             return _error(str(exc))
@@ -3081,7 +3131,7 @@ class Toolbox:
             kind=kind,
         )
         if not reminder:
-            return _error(f"reminder limit reached ({self.settings.max_reminders} active)")
+            return _error("reminder limit reached; cancel some first")
         return confirmation_text(reminder, tz, target, kind=kind)
 
     async def _tool_timer(self, args: dict[str, Any], ctx: ToolContext) -> str:
@@ -3626,6 +3676,8 @@ class Toolbox:
 
         as_identity = str(args.get("as") or "bot").lower().strip()
         if as_identity == "boi":
+            if not ctx.is_owner:
+                return _error("only the owner can act as Boi")
             client = ctx.user_client
             if client is None:
                 return _error("Boi's user session is not configured")
@@ -4838,20 +4890,24 @@ class Toolbox:
                 event_hooks={"request": [ssrf_filter]},
                 headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
             ) as http:
-                response = await http.get(url)
-            if response.status_code < 400:
-                final_host = response.url.host
-                if not (final_host and await self._is_private_host(final_host)):
-                    content_type = response.headers.get("content-type", "")
-                    if "json" in content_type:
-                        text_result = response.text[:MAX_TOOL_RESULT]
-                    elif "html" in content_type or "text" in content_type:
-                        parser = _TextExtractor()
-                        parser.feed(response.text[:500_000])
-                        extracted = html.unescape("".join(parser.parts))
-                        cleaned = "\n".join(line.strip() for line in extracted.splitlines() if line.strip())
-                        if len(cleaned) > 100:
-                            text_result = cleaned[:MAX_TOOL_RESULT]
+                # A page only needs enough text for the model. Stream it so a
+                # hostile or accidental multi-gigabyte response cannot exhaust
+                # the bot's memory.
+                status, body, headers = await _download_capped(
+                    http, url, 2_000_000
+                )
+            if status < 400 and body:
+                content_type = headers.get("content-type", "")
+                decoded = body.decode("utf-8", errors="replace")
+                if "json" in content_type:
+                    text_result = decoded[:MAX_TOOL_RESULT]
+                elif "html" in content_type or "text" in content_type:
+                    parser = _TextExtractor()
+                    parser.feed(decoded[:500_000])
+                    extracted = html.unescape("".join(parser.parts))
+                    cleaned = "\n".join(line.strip() for line in extracted.splitlines() if line.strip())
+                    if len(cleaned) > 100:
+                        text_result = cleaned[:MAX_TOOL_RESULT]
         except Exception:
             logger.debug("direct fetch failed for %s, trying exa contents", url)
 
@@ -4976,6 +5032,11 @@ class Toolbox:
             if verdict.unavailable:
                 return _error(IMAGE_CHECK_DOWN)
             return _error("i can't generate that one. image prompts have to stay sfw and respectful.")
+        if runtime.budget is not None:
+            if runtime.budget.exhausted():
+                return _error("the daily ai budget is used up; images are paused until 00:00 UTC.")
+            if runtime.budget.user_exhausted(ctx.user_id):
+                return _error("you've hit your daily ai limit; images are paused until 00:00 UTC.")
         ratio = str(args.get("ratio") or "1:1").strip()
         if ratio not in {"1:1", "16:9", "9:16", "4:3", "3:4"}:
             ratio = "1:1"
@@ -4994,14 +5055,16 @@ class Toolbox:
                 user_id=ctx.user_id,
                 cost_usd=cfg.cost_usd,
             )
-        ext = "png" if "png" in mime else "jpg"
+        ext = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif"}.get(
+            mime, "png"
+        )
         try:
             await ctx.client.files_upload_v2(
                 channel=ctx.channel_id,
                 thread_ts=ctx.thread_ts,
                 file=image_bytes,
                 filename=f"nugget-{int(time.time())}.{ext}",
-                initial_comment=f":art: generated: *{prompt}*",
+                initial_comment=f":art: generated: *{disarm_broadcasts(escape_mrkdwn(prompt))}*",
             )
             return f"image successfully generated and uploaded to conversation for: {prompt}"
         except Exception as exc:  # noqa: BLE001
@@ -5380,6 +5443,13 @@ class Toolbox:
             return _error("no thread specified and not currently inside a thread")
         if not cid or not ts:
             return _error("could not parse channel and thread timestamp")
+        private = _need_private(ctx)
+        if not private and cid != ctx.channel_id:
+            # A guest may summarize the conversation they are already in, not
+            # an arbitrary link that the owner's bot/user token can read.
+            return _error(
+                "only the owner/admin can summarize another channel's thread"
+            )
         allowed = False
         policy = getattr(ctx.settings, "thread_summary_allowed", None)
         if callable(policy):
@@ -5387,12 +5457,13 @@ class Toolbox:
                 allowed = policy(cid) is True
             except Exception:  # noqa: BLE001 - a broken policy must fail closed
                 allowed = False
-        if not _need_private(ctx) and not allowed:
+        if not private and not allowed:
             return _error(
                 "only the owner/admin can summarize this thread. add the channel to "
                 "`AI_THREAD_SUMMARY_CHANNELS` to let members ask for a tldr."
             )
-        client = self._thread_client(ctx, cid)
+        # A guest turn must never fall back to the owner's personal user token.
+        client = self._thread_client(ctx, cid) if private else (ctx.bot_client or ctx.client)
         try:
             limit = (
                 int(args["limit"])
@@ -5419,11 +5490,14 @@ class Toolbox:
         except ValueError as exc:
             return _error(str(exc))
         except Exception as exc:  # noqa: BLE001
-            alt = (
-                ctx.user_client
-                if client is not ctx.user_client
-                else (ctx.bot_client or ctx.client)
-            )
+            if private:
+                alt = (
+                    ctx.user_client
+                    if client is not ctx.user_client
+                    else (ctx.bot_client or ctx.client)
+                )
+            else:
+                alt = ctx.bot_client or ctx.client
             if not alt or alt is client:
                 return _error(f"failed to read thread: {exc}")
             try:
@@ -5880,6 +5954,19 @@ class Toolbox:
         if bool(args.get("preview", False)) or not bool(args.get("confirm", False)):
             return _json(preview)
 
+        configured = await manager.exec(
+            sandbox_name,
+            "git config --local --includes --list",
+            timeout=30,
+        )
+        risky = risky_git_config(configured.stdout)
+        if risky:
+            return _error(
+                "refusing to push: the sandbox git config sets "
+                + ", ".join(f"`{key}`" for key in risky[:6])
+                + ", which can redirect the credential. remove it and try again."
+            )
+
         commit = await manager.exec(
             sandbox_name,
             "git add -A && "
@@ -5897,12 +5984,7 @@ class Toolbox:
         manager.write(
             sandbox_name,
             ".tmp/git-askpass.sh",
-            "#!/bin/sh\n"
-            'case "$1" in\n'
-            '  *Username*) printf \'%s\\n\' "x-access-token" ;;\n'
-            '  *Password*) printf \'%s\\n\' "$GITHUB_TOKEN" ;;\n'
-            "  *) printf '\\n' ;;\n"
-            "esac\n",
+            ASKPASS_SCRIPT,
         )
         await manager.exec(sandbox_name, "chmod 700 .tmp/git-askpass.sh", timeout=10)
         try:
@@ -5919,6 +6001,11 @@ class Toolbox:
                     "GITHUB_TOKEN": token,
                     "GIT_ASKPASS": str(askpass),
                     "GIT_TERMINAL_PROMPT": "0",
+                    # The sandbox's local config was checked above; ignore the
+                    # bot account's global and system git config too.
+                    "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_CONFIG_GLOBAL": os.devnull,
+                    "GIT_CONFIG_SYSTEM": os.devnull,
                 },
             )
         finally:
@@ -6086,8 +6173,8 @@ class Toolbox:
             return _error(f"github write failed: {exc}")
 
     async def _tool_run_code(self, args: dict[str, Any], ctx: ToolContext) -> str:
-        if not _need_owner(ctx):
-            return _error("only the owner/admin can run code")
+        if not _need_private(ctx):
+            return _private_denied("run code on the host")
         if not ctx.is_dm:
             return _error("run_code is only permitted in direct messages")
         code = str(args.get("code") or "").strip()
@@ -6345,8 +6432,8 @@ class Toolbox:
         return datetime.fromtimestamp(ts, tz=tzinfo()).isoformat(timespec="seconds")
 
     async def _tool_sandbox(self, args: dict[str, Any], ctx: ToolContext) -> str:
-        if not _need_owner(ctx):
-            return _error("only the owner/admin can use sandboxes")
+        if not _need_private(ctx):
+            return _private_denied("use sandboxes")
         if not ctx.is_dm:
             return _error("sandbox is only permitted in direct messages")
 
@@ -6609,18 +6696,20 @@ class Toolbox:
                 event_hooks={"request": [ssrf_filter]},
                 headers={"User-Agent": "chicen-nugget-bot/1.0"},
             ) as http:
-                resp = await http.get(raw)
-            duration_ms = round((time.perf_counter() - start) * 1000)
-            return _json({
-                "url": raw,
-                "final_url": str(resp.url),
-                "status_code": resp.status_code,
-                "latency_ms": duration_ms,
-                "server": resp.headers.get("server"),
-                "content_type": resp.headers.get("content-type"),
-                "content_length": resp.headers.get("content-length") or len(resp.content),
-                "redirects": len(resp.history),
-            })
+                # Read response headers only. A status check never needs the
+                # body, and a large body should not be buffered here.
+                async with http.stream("GET", raw) as resp:
+                    duration_ms = round((time.perf_counter() - start) * 1000)
+                    return _json({
+                        "url": raw,
+                        "final_url": str(resp.url),
+                        "status_code": resp.status_code,
+                        "latency_ms": duration_ms,
+                        "server": resp.headers.get("server"),
+                        "content_type": resp.headers.get("content-type"),
+                        "content_length": resp.headers.get("content-length"),
+                        "redirects": len(resp.history),
+                    })
         except Exception as exc:  # noqa: BLE001
             return _error(f"http check failed: {exc}")
 
@@ -7007,7 +7096,6 @@ class Toolbox:
         if action == "get":
             db_val = ctx.db.kv_get(f"config:{key}")
             if key == "ambient_channels":
-                effective = ambient.channels(ctx.settings, ctx.db)
                 source = "default" if db_val is None else f"stored `{db_val}`"
                 return (
                     f"ambient_channels is {source}; effective: "
@@ -7309,8 +7397,10 @@ class Toolbox:
 
     async def _tool_nugget_command(self, args: dict[str, Any], ctx: ToolContext) -> str:
         """Route natural chat text through the real /nugget subcommands."""
-        if not _need_owner(ctx):
-            return _error("only the owner/admin can run nugget commands")
+        # This routes setup/config commands, so it follows the owner-only
+        # boundary of bot_config rather than the wider admin boundary.
+        if not _need_owner_only(ctx):
+            return _error("only the owner can run nugget commands")
         raw = str(args.get("command") or "").strip()
         if not raw:
             return _error("command is required")

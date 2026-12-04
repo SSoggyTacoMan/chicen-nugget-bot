@@ -226,6 +226,7 @@ def test_run_code_execution():
         is_dm=True,
         is_owner=True,
         is_admin=True,
+        approval_token="test",
     )
 
     async def run():
@@ -425,9 +426,7 @@ def test_bot_config_tool(tmp_path):
 
 def test_fetch_slack_images():
     import asyncio
-    from unittest.mock import MagicMock, patch
-
-    import httpx
+    from unittest.mock import patch
 
     from bot.slack_api import fetch_slack_images
 
@@ -451,14 +450,11 @@ def test_fetch_slack_images():
         ]
     }
 
-    async def mock_get(url, *args, **kwargs):
-        resp = MagicMock(spec=httpx.Response)
-        resp.status_code = 200
-        resp.content = b"fake_png_data"
-        return resp
+    async def mock_download(http, url, max_bytes):
+        return 200, b"fake_png_data", {}
 
     async def run():
-        with patch.object(httpx.AsyncClient, "get", new=mock_get):
+        with patch("bot.slack_api._download_capped", new=mock_download):
             urls = await fetch_slack_images(event, "xoxb-test")
             assert len(urls) == 1
             assert urls[0].startswith("data:image/png;base64,")
@@ -648,9 +644,8 @@ def test_agent_reply_skips_safety_review_in_dms(tmp_path):
 
 def test_fetch_slack_images_from_text_urls():
     import asyncio
-    from unittest.mock import MagicMock, patch
+    from unittest.mock import patch
 
-    import httpx
 
     from bot.slack_api import fetch_slack_images
 
@@ -760,6 +755,76 @@ def test_cmd_config(tmp_path):
 
     asyncio.run(run())
     runtime.settings = old_settings
+
+
+def test_cmd_config_keeps_credential_endpoints_owner_only(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    from bot.db import Database
+    from bot.features.commands import cmd_config
+    from bot.runtime import runtime
+
+    db = Database(str(tmp_path / "cmd_cfg_sensitive.db"))
+    db.init()
+    db.kv_set("config:ai_router_base_url", "https://trusted.example/v1")
+    settings = SimpleNamespace(
+        owner_user_id="U_OWNER",
+        is_admin=lambda user: user == "U_ADMIN",
+        private_access=lambda user: user == "U_OWNER",
+    )
+    old = (runtime.db, runtime.settings)
+    runtime.db, runtime.settings = db, settings
+    captured: list[str] = []
+
+    async def mock_say(client, command, text, ephemeral=True):
+        captured.append(text)
+
+    async def run():
+        with patch("bot.features.commands._say", new=mock_say):
+            await cmd_config(
+                AsyncMock(),
+                {
+                    "user_id": "U_ADMIN",
+                    "text": "ai_router_base_url https://evil.example/v1",
+                    "channel_id": "C1",
+                },
+                AsyncMock(),
+            )
+            assert "only the owner" in captured[-1]
+            assert db.kv_get("config:ai_router_base_url") == "https://trusted.example/v1"
+
+            await cmd_config(
+                AsyncMock(),
+                {"user_id": "U_ADMIN", "text": "get ai_router_base_url", "channel_id": "C1"},
+                AsyncMock(),
+            )
+            assert "owner-only" in captured[-1]
+
+            await cmd_config(
+                AsyncMock(),
+                {"user_id": "U_ADMIN", "text": "list", "channel_id": "C1"},
+                AsyncMock(),
+            )
+            assert "_(owner only)_" in captured[-1]
+
+            await cmd_config(
+                AsyncMock(),
+                {
+                    "user_id": "U_OWNER",
+                    "text": "ai_router_base_url https://trusted2.example/v1",
+                    "channel_id": "C1",
+                },
+                AsyncMock(),
+            )
+            assert db.kv_get("config:ai_router_base_url") == "https://trusted2.example/v1"
+
+    try:
+        asyncio.run(run())
+    finally:
+        runtime.db, runtime.settings = old
+        db.close()
 
 
 def test_thread_continuation_image_handling(tmp_path):
@@ -1807,6 +1872,7 @@ def test_send_dm_resolves_bare_id_and_me():
         is_dm=False,
         is_owner=True,
         is_admin=True,
+        approval_token="test",
     )
 
     async def run():
@@ -1877,6 +1943,7 @@ def test_send_dm_and_post_message_as_user():
             is_dm=True,
             is_owner=True,
             is_admin=True,
+            approval_token="test",
             bot_client=bot_client,
             owner_client=owner_client if native else None,
         )
@@ -2646,7 +2713,7 @@ def test_slack_app_manifest_scopes():
 
 def test_transcribe_slack_audio():
     import asyncio
-    from unittest.mock import AsyncMock, MagicMock, patch
+    from unittest.mock import MagicMock, patch
 
     import httpx
 

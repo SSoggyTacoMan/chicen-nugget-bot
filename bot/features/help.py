@@ -13,6 +13,7 @@ import time
 from typing import Any
 
 from bot.ai.budget import utc_day
+from bot.ai.gate import SAFETY_CHECK_DOWN, Gate, SafetyVerdict
 from bot.features.bans import is_banned
 from bot.features.feedback import record_answer
 from bot.runtime import runtime
@@ -75,6 +76,12 @@ def _faq_text(entries: list[dict[str, Any]]) -> str:
         answer = " ".join((entry.get("answer") or "").split())[:1200]
         lines.append(f"[{index}] Q: {question}\nA: {answer}")
     return "\n\n".join(lines)
+
+
+async def _public_verdict(text: str, user_id: str) -> SafetyVerdict:
+    """Screen the first pass before it reaches a shared help channel."""
+    gate = runtime.gate or Gate(runtime.settings, budget=getattr(runtime, "budget", None))
+    return await gate.review(text, user_id=user_id)
 
 
 def _thread_text(messages: list[dict[str, Any]]) -> str:
@@ -418,6 +425,8 @@ async def on_help_ai(ack, body, client) -> None:
     thread_ts = str(actions[0].get("value") or "") if actions else ""
     if not channel or not user_id or not thread_ts:
         return
+    if is_banned(user_id):
+        return
     if not is_help_channel(db, channel):
         await post_ephemeral(client, channel, user_id, "this channel is not configured for a first pass.")
         return
@@ -489,6 +498,18 @@ async def on_help_ai(ack, body, client) -> None:
     if not answer or answer.strip() in {"[NO_REPLY]", "NO_REPLY"}:
         await post_ephemeral(
             client, channel, user_id, "i couldn't get a clean answer. a human helper should take it."
+        )
+        return
+
+    verdict = await _public_verdict(answer, user_id)
+    if not verdict.allowed:
+        await post_ephemeral(
+            client,
+            channel,
+            user_id,
+            SAFETY_CHECK_DOWN
+            if verdict.unavailable
+            else "i can't post that first pass here. a human helper should take it.",
         )
         return
 

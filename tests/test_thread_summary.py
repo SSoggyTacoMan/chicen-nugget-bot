@@ -220,6 +220,37 @@ def test_summarize_tool_is_gated_by_channel_allowlist():
     assert "AI_THREAD_SUMMARY_CHANNELS" in denied
 
 
+def test_guest_cannot_summarize_another_channels_thread():
+    from unittest.mock import patch
+
+    from bot.ai.tools import Toolbox
+
+    box = Toolbox(MagicMock())
+    ctx = _tool_context()
+    ctx.settings.thread_summary_allowed = MagicMock(return_value=True)
+    digest = ThreadDigest(
+        channel="C2",
+        ts="1.0",
+        messages=10,
+        participants=2,
+        first_ts="1.0",
+        last_ts="2.0",
+        truncated=False,
+        summary="private tldr",
+    )
+
+    async def run():
+        with patch("bot.ai.tools.summarize_thread", AsyncMock(return_value=digest)) as summarize:
+            result = await box.execute(
+                "summarize_thread", {"ref": "C2:1.0"}, ctx
+            )
+        summarize.assert_not_called()
+        return result
+
+    result = asyncio.run(run())
+    assert "another channel" in result
+
+
 def test_extra_tools_do_not_widen_the_guest_toolbox():
     from bot.ai.tools import Toolbox
 

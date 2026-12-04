@@ -36,7 +36,44 @@ from bot.utils.tz import tzinfo
 
 logger = logging.getLogger(__name__)
 
+# These settings decide where the bot sends the owner's prompts or credentials.
+# Admins are trusted with workspace settings, but not with redirecting the
+# owner's mail, Mac bridge, GitHub pushes or AI traffic to their own endpoint.
+SENSITIVE_CONFIG_KEYS = frozenset(
+    {
+        "ai_router_base_url",
+        "ai_router_models",
+        "ai_router_model_tools",
+        "ai_router_provider",
+        "ai_router_supports_tools",
+        "github_username",
+        "google_client_id",
+        "google_redirect_uri",
+        "imap_host",
+        "imap_port",
+        "imap_user",
+        "mac_bridge_url",
+        "recap_channel_id",
+        "recap_private_channel_id",
+        "repo_url",
+    }
+)
+
 _background_tasks: set[asyncio.Task] = set()
+
+
+def _private_access(user: str) -> bool:
+    settings = runtime.settings
+    policy = getattr(settings, "private_access", None)
+    if callable(policy):
+        try:
+            return bool(policy(user))
+        except Exception:  # noqa: BLE001 - a broken policy must fail closed
+            return False
+    return bool(
+        getattr(settings, "admin_private_access", False)
+        and getattr(settings, "is_admin", lambda _user: False)(user)
+    )
 
 
 HELP = """*{bot}: everything lives under `/nugget`*
@@ -119,6 +156,9 @@ HELP = """*{bot}: everything lives under `/nugget`*
 *conduct*
 • `/nugget mute` - stop me replying to you until you unmute
 • `/nugget unmute` - let me answer you again
+• `/nugget mute here` - admin: quiet this channel/thread until someone @mentions me
+• `/nugget unmute here` - admin: wake this channel/thread again
+• `/nugget mute list` - admin: list quiet channels and threads
 • `/nugget report [what happened]` - privately relay a conduct report to the owner and moderators
 
 *developer & admin*
@@ -423,7 +463,7 @@ async def _create_reminder(client, command: dict[str, Any], *, require_channel: 
         await _say(
             client,
             command,
-            f"i hit the reminder cap ({settings.max_reminders} active). cancel some first.",
+            "you've hit your reminder limit; cancel some first.",
             ephemeral=True,
         )
         return
@@ -627,7 +667,7 @@ async def cmd_digest(ack, command, client) -> None:
 async def cmd_config(ack, command, client) -> None:
     await ack()
     user = command.get("user_id")
-    if not runtime.settings.is_admin(user):
+    if not (user == runtime.settings.owner_user_id or runtime.settings.is_admin(user)):
         await _say(client, command, "only admins can view or change bot settings.", ephemeral=True)
         return
     text = (command.get("text") or "").strip()
@@ -829,10 +869,13 @@ async def cmd_config(ack, command, client) -> None:
     if action in {"list", "show"} or not parts:
         lines = ["*bot runtime settings*"]
         secret_keys = integrations.SECRET_CONFIG_KEYS
+        can_read_sensitive = _private_access(user)
         for k in known_keys:
             val = runtime.db.kv_get(f"config:{k}") if runtime.db else None
             if val is not None and k in secret_keys:
                 status = integrations.mask_secret(val)
+            elif val is not None and k in SENSITIVE_CONFIG_KEYS and not can_read_sensitive:
+                status = "_(owner only)_"
             elif val is not None:
                 status = f"`{val}`"
             else:
@@ -854,6 +897,14 @@ async def cmd_config(ack, command, client) -> None:
         key = key_aliases.get(raw_key, raw_key)
         if key not in known_keys:
             await _say(client, command, f"unknown setting `{raw_key}`. valid settings: {', '.join(known_keys)}", ephemeral=True)
+            return
+        if key in SENSITIVE_CONFIG_KEYS and not _private_access(user):
+            await _say(
+                client,
+                command,
+                "that setting decides where owner prompts or credentials go; only the owner can change it.",
+                ephemeral=True,
+            )
             return
         if runtime.db:
             runtime.db.kv_del(f"config:{key}")
@@ -881,6 +932,14 @@ async def cmd_config(ack, command, client) -> None:
         if key not in known_keys:
             await _say(client, command, f"unknown setting `{raw_key}`. valid settings: {', '.join(known_keys)}", ephemeral=True)
             return
+        if key in SENSITIVE_CONFIG_KEYS and not _private_access(user):
+            await _say(
+                client,
+                command,
+                "that setting is owner-only because it controls where prompts or credentials go.",
+                ephemeral=True,
+            )
+            return
         val = runtime.db.kv_get(f"config:{key}") if runtime.db else None
         if val is not None and key in integrations.SECRET_CONFIG_KEYS:
             status = integrations.mask_secret(val)
@@ -906,6 +965,16 @@ async def cmd_config(ack, command, client) -> None:
         raw_val = " ".join(parts[2:] if action == "set" else parts[1:]).strip()
     if key not in known_keys:
         await _say(client, command, f"unknown setting `{raw_key}`. valid settings: {', '.join(known_keys)}", ephemeral=True)
+        return
+
+    if key in SENSITIVE_CONFIG_KEYS and not _private_access(user):
+        await _say(
+            client,
+            command,
+            "that setting controls where owner prompts or credentials go; "
+            "only the owner can change it.",
+            ephemeral=True,
+        )
         return
 
     if key in integrations.SECRET_CONFIG_KEYS:
@@ -1384,7 +1453,9 @@ async def cmd_todo(ack, command, client) -> None:
 async def cmd_memory(ack, command, client) -> None:
     await ack()
     user = command.get("user_id")
-    if not runtime.settings.is_admin(user):
+    if not (
+        user == runtime.settings.owner_user_id or runtime.settings.is_admin(user)
+    ):
         await _say(client, command, "semantic memory is admin only.", ephemeral=True)
         return
     if runtime.agent is None or runtime.db is None:
@@ -1394,6 +1465,15 @@ async def cmd_memory(ack, command, client) -> None:
     parts = text.split(maxsplit=1)
     sub = parts[0].lower() if parts else "status"
     arg = parts[1].strip() if len(parts) > 1 else ""
+    if sub in {"search", "find", "backfill"} and not _private_access(user):
+        await _say(
+            client,
+            command,
+            "searching or backfilling memory can read the owner's private chats; "
+            "only the owner can do that.",
+            ephemeral=True,
+        )
+        return
     index = runtime.agent.memory
 
     if sub in {"status", "info", ""}:

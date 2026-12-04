@@ -3,6 +3,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+from bot.ai.gate import SafetyVerdict
 from bot.db import Database
 from bot.features import help as help_feature
 from bot.runtime import runtime
@@ -233,15 +234,18 @@ def test_help_ai_posts_a_labelled_answer(tmp_path):
         ]
     }
     client.chat_postMessage.return_value = SimpleNamespace(data={"ts": "2.2"})
+    gate = SimpleNamespace(review=AsyncMock(return_value=SafetyVerdict(allowed=True)))
     old = (
         runtime.db,
         runtime.settings,
         runtime.agent,
         runtime.bot_user_id,
         runtime.user_id,
+        runtime.gate,
     )
     runtime.db, runtime.settings, runtime.agent = db, settings, agent
     runtime.bot_user_id, runtime.user_id = "U_BOT", "U_BOI"
+    runtime.gate = gate
     help_feature._last_answer.clear()
     help_feature._last_seen.clear()
     try:
@@ -258,6 +262,7 @@ def test_help_ai_posts_a_labelled_answer(tmp_path):
         rows = db.feedback_rows("2000-01-01T00:00:00+00:00", kind="answer")
         assert rows[0]["message_ts"] == "2.2"
         assert client.reactions_add.await_count == 2
+        gate.review.assert_awaited_once()
 
         # Asking again with no new replies should not run the model twice.
         client.conversations_replies.return_value = {
@@ -278,6 +283,51 @@ def test_help_ai_posts_a_labelled_answer(tmp_path):
             runtime.agent,
             runtime.bot_user_id,
             runtime.user_id,
+            runtime.gate,
+        ) = old
+
+
+def test_help_ai_holds_an_unsafe_answer(tmp_path):
+    db = _db(tmp_path)
+    db.add_help_channel("C0123456789")
+    settings = _settings()
+    agent = SimpleNamespace(complete=AsyncMock(return_value="something unsafe"))
+    gate = SimpleNamespace(
+        review=AsyncMock(return_value=SafetyVerdict(allowed=False, unavailable=False))
+    )
+    client = AsyncMock()
+    client.conversations_replies.return_value = {
+        "messages": [{"user": "U1", "ts": "1.1", "text": "question"}]
+    }
+    old = (
+        runtime.db,
+        runtime.settings,
+        runtime.agent,
+        runtime.bot_user_id,
+        runtime.user_id,
+        runtime.gate,
+    )
+    runtime.db, runtime.settings, runtime.agent = db, settings, agent
+    runtime.bot_user_id, runtime.user_id, runtime.gate = "U_BOT", "U_BOI", gate
+    help_feature._last_answer.clear()
+    help_feature._last_seen.clear()
+    try:
+        body = {
+            "user": {"id": "U1"},
+            "channel": {"id": "C0123456789"},
+            "actions": [{"value": "1.1"}],
+        }
+        asyncio.run(help_feature.on_help_ai(AsyncMock(), body, client))
+        client.chat_postMessage.assert_not_awaited()
+        assert "can't post" in client.chat_postEphemeral.await_args.kwargs["text"]
+    finally:
+        (
+            runtime.db,
+            runtime.settings,
+            runtime.agent,
+            runtime.bot_user_id,
+            runtime.user_id,
+            runtime.gate,
         ) = old
 
 

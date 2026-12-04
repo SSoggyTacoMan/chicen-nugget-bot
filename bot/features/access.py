@@ -11,6 +11,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from bot.features.bans import is_banned
 from bot.runtime import runtime
 from bot.slack_api import (
     error_code,
@@ -183,6 +184,9 @@ async def on_request_submit(ack, body, view, client) -> None:
     settings = runtime.settings
     user_id = (body.get("user") or {}).get("id")
     if not user_id:
+        return
+    if is_banned(user_id):
+        await post(client, user_id, "you can't request access right now.")
         return
     if not access_enabled():
         await post(client, user_id, "tier 2 access isn't set up yet. ask an admin.")
@@ -388,6 +392,18 @@ async def on_approve(ack, body, client) -> None:
     if request["status"] != "pending":
         await _update_from_body(client, body, await _decision_blocks(request, request["status"], admin_id))
         await _ephemeral_to(body, client, f"request #{request_id} was already {request['status']}.")
+        return
+    if request["user_id"] == admin_id and admin_id != runtime.settings.owner_user_id:
+        await _ephemeral_to(
+            body,
+            client,
+            "you can't approve your own access request; ask another admin.",
+        )
+        return
+    if is_banned(request["user_id"]):
+        await _ephemeral_to(
+            body, client, "that person is banned, so they can't be approved right now."
+        )
         return
 
     ok, error = await invite_to_channel(

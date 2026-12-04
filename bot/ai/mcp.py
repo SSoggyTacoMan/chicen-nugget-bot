@@ -113,26 +113,36 @@ async def _post(
             follow_redirects=False,
             event_hooks={"request": [ssrf_filter]},
         ) as http:
-            response = await http.post(url, json=payload, headers=headers)
+            async with http.stream("POST", url, json=payload, headers=headers) as response:
+                status = response.status_code
+                response_headers = response.headers
+                body = bytearray()
+                async for chunk in response.aiter_bytes():
+                    body.extend(chunk)
+                    if len(body) > MAX_BODY:
+                        raise MCPError("the MCP response is too large.")
+    except MCPError:
+        raise
     except (httpx.HTTPError, ValueError) as exc:
         raise MCPError(f"could not reach the MCP server: {exc}") from exc
-    if response.status_code in {404, 410}:
+    if status in {404, 410}:
         raise MCPSessionError(
-            f"the MCP session expired (HTTP {response.status_code}); reinitializing."
+            f"the MCP session expired (HTTP {status}); reinitializing."
         )
-    if response.status_code >= 400:
-        raise MCPError(f"the MCP server returned HTTP {response.status_code}.")
-    if len(response.content) > MAX_BODY:
-        raise MCPError("the MCP response is too large.")
+    if status >= 400:
+        raise MCPError(f"the MCP server returned HTTP {status}.")
     if notification:
-        return {}, response.headers.get("mcp-session-id", session)
-    data = _parse_body(response.text, response.headers.get("content-type", ""))
+        return {}, response_headers.get("mcp-session-id", session)
+    data = _parse_body(
+        body.decode("utf-8", errors="replace"),
+        response_headers.get("content-type", ""),
+    )
     if data.get("error"):
         error = data["error"]
         message = error.get("message") if isinstance(error, dict) else str(error)
         raise MCPError(f"MCP error: {message}")
     result = data.get("result")
-    return (result if isinstance(result, dict) else {}), response.headers.get(
+    return (result if isinstance(result, dict) else {}), response_headers.get(
         "mcp-session-id", session
     )
 
@@ -225,7 +235,12 @@ def _tool_text(result: dict[str, Any]) -> str:
 
 
 async def call_tool(
-    url: str, token: str, tool: str, arguments: dict[str, Any]
+    url: str,
+    token: str,
+    tool: str,
+    arguments: dict[str, Any],
+    *,
+    read_only: bool = False,
 ) -> str:
     global _next_id
     _next_id += 1
@@ -241,9 +256,15 @@ async def call_tool(
             },
             session=_session_for(url),
         )
-    except MCPSessionError:
-        # Never retry a tool error: a mutating call may have already run.
+    except MCPSessionError as exc:
+        # A session error means the server may have already run the call. Never
+        # retry a mutating tool: a duplicate write is worse than a failed one.
         _sessions.pop(url, None)
+        if not read_only:
+            raise MCPError(
+                "the MCP session expired while calling a mutating tool. "
+                "it may have run, so i did not retry it; check the server and try again."
+            ) from exc
         await initialize(url, token)
         _next_id += 1
         result, session = await _post(

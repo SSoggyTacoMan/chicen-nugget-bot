@@ -19,6 +19,78 @@ def test_wants_thread_anchor():
     assert not wants_thread_anchor("")
 
 
+def test_moderator_cannot_approve_their_own_access_request(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    from bot.db import Database
+    from bot.features import access
+
+    db = Database(str(tmp_path / "access.db"))
+    db.init()
+    request_id = db.create_access_request("U1", "let me in")
+    settings = SimpleNamespace(
+        owner_user_id="U_OWNER",
+        can_moderate=lambda user: user in {"U1", "U_ADMIN"},
+        access_channel_id="C_PRIVATE",
+    )
+    old = (runtime.db, runtime.settings)
+    runtime.db, runtime.settings = db, settings
+    try:
+        client = AsyncMock()
+        body = {
+            "user": {"id": "U1"},
+            "channel": {"id": "D1"},
+            "message": {"ts": "9.9"},
+            "actions": [{"value": str(request_id)}],
+        }
+        with patch("bot.features.access.invite_to_channel", AsyncMock()) as invite:
+            asyncio.run(access.on_approve(AsyncMock(), body, client))
+        invite.assert_not_called()
+        assert db.access_request(request_id)["status"] == "pending"
+        assert "own access request" in client.chat_postEphemeral.await_args.kwargs["text"]
+    finally:
+        runtime.db, runtime.settings = old
+        db.close()
+
+
+def test_reminder_cap_is_per_user(tmp_path):
+    from types import SimpleNamespace
+
+    from bot.db import Database
+    from bot.reminders import create_reminder
+    from bot.utils.timeparse import parse_when
+    from bot.utils.tz import tzinfo
+
+    db = Database(str(tmp_path / "reminders.db"))
+    db.init()
+    settings = SimpleNamespace(
+        max_reminders=200, max_reminders_per_user=2, owner_user_id="U_OWNER"
+    )
+    parsed = parse_when("in 1h test", tz=tzinfo())
+    assert parsed is not None
+
+    def make(user: str):
+        return create_reminder(
+            db,
+            settings,
+            user_id=user,
+            target=f"dm:{user}",
+            parsed=parsed,
+            text="test",
+            tz=tzinfo(),
+        )
+
+    assert make("U1") is not None
+    assert make("U1") is not None
+    assert make("U1") is None
+    assert make("U2") is not None
+    # The owner is not blocked by the per-person cap.
+    assert make("U_OWNER") is not None
+    db.close()
+
+
 def test_shift_hhmm():
     assert _shift_hhmm("20:00", -10) == "19:50"
     assert _shift_hhmm("00:05", -10) == "23:55"

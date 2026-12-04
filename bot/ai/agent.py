@@ -1320,7 +1320,7 @@ class Agent:
                         logger.warning(
                             "primary ai unavailable (%s): %s",
                             kind,
-                            str(exc)[:160],
+                            redact_error(str(exc), 160),
                         )
                         break
                     if (
@@ -1335,7 +1335,7 @@ class Agent:
                         logger.warning(
                             "model %s failed (%s); trying fallback %s",
                             model,
-                            str(exc)[:160],
+                            redact_error(str(exc), 160),
                             provider_models[index + 1],
                         )
                         continue
@@ -1456,7 +1456,7 @@ class Agent:
                     "that model doesn't seem to support tool calling. try a "
                     "tool-capable model for this provider."
                 )
-            return f"my ai brain hiccuped: {text[:300]}"
+            return f"my ai brain hiccuped: {redact_error(text, 300)}"
         if (
             "daily spending limit" in lower
             or "daily budget" in lower
@@ -1489,7 +1489,7 @@ class Agent:
             return "that conversation got too long for the model. try `/forget` and ask again."
         if "empty response" in lower:
             return "the model returned nothing. try again, or ask a smaller question."
-        return f"my ai brain hiccuped: {text[:300]}"
+        return f"my ai brain hiccuped: {redact_error(text, 300)}"
 
 
 def _budget_text(exc: BudgetExceeded) -> str:

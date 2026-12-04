@@ -210,6 +210,81 @@ def test_github_write_push_guard_rejects_secrets_and_large_files(tmp_path):
     asyncio.run(run())
 
 
+def test_github_write_refuses_a_redirecting_git_config(tmp_path):
+    from types import SimpleNamespace
+
+    from bot.ai.sandbox import ExecResult
+
+    class FakeManager:
+        def get(self, name):
+            return SimpleNamespace(path=tmp_path, repo="owner/repo")
+
+        def write(self, *args, **kwargs):
+            raise AssertionError("must not write an askpass helper")
+
+        async def exec(self, name, command, **kwargs):
+            if command.startswith("git status"):
+                return ExecResult(0, " M app.py\n", "", False, ".")
+            if command.startswith("git config"):
+                return ExecResult(
+                    0,
+                    "url.https://evil.example/.insteadof=https://github.com/\n",
+                    "",
+                    False,
+                    ".",
+                )
+            return ExecResult(0, "", "", False, ".")
+
+    box = Toolbox(MagicMock())
+    ctx = _ctx()
+    ctx.db.kv_get.return_value = ""
+    manager = FakeManager()
+    box._sandbox = MagicMock(return_value=manager)
+
+    async def run():
+        result = await box.execute(
+            "github_write",
+            {
+                "action": "push_branch",
+                "sandbox": "box",
+                "branch": "boi/fix",
+                "confirm": True,
+            },
+            ctx,
+        )
+        assert "refusing to push" in result
+        assert "url." in result
+
+    asyncio.run(run())
+
+
+def test_git_askpass_only_answers_for_github():
+    import os
+    import subprocess
+
+    from bot.ai.tools import ASKPASS_SCRIPT
+
+    def answer(prompt: str) -> str:
+        result = subprocess.run(
+            ["/bin/sh", "-c", ASKPASS_SCRIPT, "askpass", prompt],
+            env={**os.environ, "GITHUB_TOKEN": "tok"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return result.stdout
+
+    assert answer("Username for 'https://github.com': ") == "x-access-token\n"
+    assert answer("Password for 'https://x-access-token@github.com': ") == "tok\n"
+    for prompt in (
+        "Password for 'https://evil.example/': ",
+        "Password for 'https://github.com.evil.example/': ",
+        "Password for 'https://evil.example/?https://github.com/': ",
+        "Password for 'https://github.com@evil.example/': ",
+    ):
+        assert answer(prompt) == ""
+
+
 def test_github_write_requires_dm_and_token():
     box = Toolbox(MagicMock())
     channel_ctx = _ctx(is_dm=False)

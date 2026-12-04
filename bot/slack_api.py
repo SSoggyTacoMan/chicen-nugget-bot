@@ -44,6 +44,8 @@ async def is_private_host(hostname: str) -> bool:
         infos = await asyncio.to_thread(socket.getaddrinfo, hostname, None)
     except OSError:
         return True
+    if not infos:
+        return True
     for info in infos:
         address = info[4][0]
         try:
@@ -593,12 +595,14 @@ async def fetch_slack_images(
                 if not url or not is_slack_file_url(url) or (size and size > 15 * 1024 * 1024):
                     continue
                 try:
-                    resp = await http.get(url, headers=slack_headers)
-                    if resp.status_code == 200 and resp.content:
-                        b64 = base64.b64encode(resp.content).decode("ascii")
+                    status, content, _ = await _download_capped(
+                        http, url, 15 * 1024 * 1024
+                    )
+                    if status == 200 and content:
+                        b64 = base64.b64encode(content).decode("ascii")
                         data_urls.append(f"data:{mimetype};base64,{b64}")
                     else:
-                        logger.warning("failed to fetch slack image %s: HTTP %s", url, resp.status_code)
+                        logger.warning("failed to fetch slack image %s: HTTP %s", url, status)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("exception fetching slack image %s: %s", url, exc)
 
@@ -732,12 +736,13 @@ async def transcribe_slack_audio(
                     follow_redirects=True,
                     event_hooks={"request": [slack_host_filter]},
                 ) as slack_http:
-                    dl = await slack_http.get(url, headers=slack_headers)
-                if dl.status_code != 200 or not dl.content:
-                    logger.warning("failed to fetch slack audio %s: HTTP %s", url, dl.status_code)
-                    transcripts.append(f"[Voice message attached: {name}, download HTTP {dl.status_code}]")
+                    status, audio_bytes, _ = await _download_capped(
+                        slack_http, url, 25 * 1024 * 1024
+                    )
+                if status != 200 or not audio_bytes:
+                    logger.warning("failed to fetch slack audio %s: HTTP %s", url, status)
+                    transcripts.append(f"[Voice message attached: {name}, download HTTP {status}]")
                     continue
-                audio_bytes = dl.content
             except Exception as exc:  # noqa: BLE001
                 logger.warning("exception fetching slack audio %s: %s", url, exc)
                 transcripts.append(f"[Voice message attached: {name}, download failed]")

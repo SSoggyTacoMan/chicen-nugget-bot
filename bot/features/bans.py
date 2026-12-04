@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import timedelta
-from typing import Any
 
+from bot.db import iso
 from bot.runtime import runtime
 from bot.slack_api import post_ephemeral
 from bot.utils.text import extract_id
@@ -64,7 +63,7 @@ async def cmd_ban(ack, command, client) -> None:
         if parsed is None:
             await post_ephemeral(client, channel_id, user_id, "couldn't read that duration.")
             return
-        expires = parsed.when.isoformat(timespec="seconds")
+        expires = iso(parsed.when)
     db.add_ban(target, reason=rest[:500], created_by=user_id, expires_at=expires)
     suffix = f" for {duration}" if duration else ""
     await post_ephemeral(
