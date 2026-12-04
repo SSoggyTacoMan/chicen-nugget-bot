@@ -62,6 +62,36 @@ def approval_reason(
             if action in {"start_session", "end_session", "delete_schedule"}
             else None
         )
+    if name == "run_code":
+        # The handler itself rejects non-DM turns; don't card an action that
+        # cannot run in that context.
+        return "run code on the host" if getattr(ctx, "is_dm", False) else None
+    if name in {"post_message", "send_dm"}:
+        return "post a message as the bot/owner"
+    if name == "mac_control":
+        if action in {"run", "applescript", "open", "notify", "lock", "sleep", "say"}:
+            return f"control the Mac ({action})"
+        if action == "clipboard" and args.get("text") is not None:
+            return "write the Mac clipboard"
+        if action == "volume" and args.get("level") is not None:
+            return "change the Mac volume"
+        return None
+    if name == "gmail":
+        if action in {"send", "archive", "mark_read", "mark_unread"}:
+            return f"{action or 'change'} email"
+        return None
+    if name == "google_calendar":
+        if action in {"create", "update", "delete"}:
+            return f"{action} a calendar event"
+        return None
+    if name == "integration_setup":
+        return "disconnect an integration" if action == "disconnect" else None
+    if name == "nugget_command":
+        command_text = str(args.get("command") or "").strip().lower()
+        words = set(command_text.split())
+        if "config" in words or "disconnect" in words:
+            return "run a bot configuration command"
+        return None
     if name == "github_write":
         return action or "github write"
     if name == "api_request":
@@ -74,13 +104,32 @@ def approval_reason(
     if name == "canvas_edit":
         return "edit a shared canvas"
     if name == "sandbox":
-        return "delete sandbox" if action == "delete" else None
+        if action == "delete":
+            return "delete sandbox"
+        if action == "exec":
+            return "run a shell command in the sandbox"
+        return None
     if name == "bot_config":
         return "change a bot setting" if action in {"set", "reset"} else None
     if name == "image_access":
         return f"image access {action}" if action in {"add", "remove"} else None
     if name == "manage_channel":
-        return f"channel {action}" if action in {"leave", "create", "kick"} else None
+        return (
+            f"channel {action}"
+            if action
+            in {
+                "leave",
+                "create",
+                "kick",
+                "remove",
+                "invite",
+                "set_topic",
+                "set_purpose",
+                "pin",
+                "unpin",
+            }
+            else None
+        )
     return None
 
 
@@ -154,7 +203,7 @@ def _card_blocks(
             "text": {
                 "type": "mrkdwn",
                 "text": (
-                    f"*{tool_name}* · {reason}\n"
+                    f"*{tool_name}* · {disarm_broadcasts(reason)}\n"
                     f"{summary}\n"
                     f"requested by <@{user_id}>"
                 ),
@@ -220,8 +269,14 @@ async def maybe_require_approval(
         return None
     db = getattr(ctx, "db", None)
     channel = getattr(ctx, "channel_id", None)
-    client = getattr(ctx, "client", None) or runtime.client
-    if db is None or not channel or client is None:
+    client = runtime.client or getattr(ctx, "client", None)
+    # The card can contain tool arguments and results. Keep it in a DM with the
+    # requester instead of broadcasting that detail into a public channel.
+    card_channel = str(getattr(ctx, "user_id", "") or "") or channel
+    card_thread = (
+        getattr(ctx, "thread_ts", None) if card_channel == channel else None
+    )
+    if db is None or not card_channel or client is None:
         return json.dumps(
             {"error": "approval requires a channel and a database; the action was not run"}
         )
@@ -261,10 +316,10 @@ async def maybe_require_approval(
     try:
         response = await post(
             client,
-            channel,
+            card_channel,
             f"approval needed: {summary}",
             blocks=blocks,
-            thread_ts=getattr(ctx, "thread_ts", None),
+            thread_ts=card_thread,
         )
     except Exception:  # noqa: BLE001 - fail closed
         logger.exception("could not post approval card")
@@ -282,8 +337,9 @@ async def maybe_require_approval(
             "id": token,
             "summary": summary,
             "note": (
-                "an approval card was posted. tell the user it is waiting for a click; "
-                "do not claim the action ran."
+                "an approval card was posted"
+                + (" in the requester's DM" if card_channel != channel else "")
+                + ". tell the user it is waiting for a click; do not claim the action ran."
             ),
         }
     )
@@ -385,6 +441,8 @@ async def _decide(ack, body: dict[str, Any], client, approve: bool) -> None:
         args = {}
     from bot.ai.tools import ToolContext
 
+    original_channel = str(action.get("channel_id") or "") or channel
+    result_thread = action.get("thread_ts") if channel == original_channel else None
     tool_ctx = ToolContext(
         db=db,
         settings=runtime.settings,
@@ -392,9 +450,9 @@ async def _decide(ack, body: dict[str, Any], client, approve: bool) -> None:
         user_client=runtime.user_client,
         bot_user_id=runtime.bot_user_id,
         user_id=str(action.get("user_id") or ""),
-        channel_id=channel or None,
+        channel_id=original_channel or None,
         thread_ts=action.get("thread_ts"),
-        is_dm=bool(channel.startswith("D")),
+        is_dm=bool(original_channel.startswith("D")),
         is_owner=str(action.get("user_id") or "") == runtime.settings.owner_user_id,
         is_admin=runtime.settings.is_admin(str(action.get("user_id") or "")),
         bot_client=runtime.client,
@@ -404,16 +462,16 @@ async def _decide(ack, body: dict[str, Any], client, approve: bool) -> None:
     )
     try:
         result = await agent.toolbox.execute(action["tool_name"], args, tool_ctx)
-        text = str(result)[:2900]
+        text = disarm_broadcasts(str(result)[:2900])
         db.finish_pending_action(token, "done", text)
         await post(
             client,
             channel,
             f"*approved action · {action['tool_name']}*\n{text}",
-            thread_ts=action.get("thread_ts"),
+            thread_ts=result_thread,
         )
         await _update_card(
-            client, channel, message_ts, f"done. the result is in the thread.", token
+            client, channel, message_ts, "done. the result is above.", token
         )
     except Exception as exc:  # noqa: BLE001 - report, don't swallow
         logger.exception("approved action failed")
@@ -421,8 +479,8 @@ async def _decide(ack, body: dict[str, Any], client, approve: bool) -> None:
         await post(
             client,
             channel,
-            f"the approved action failed: {exc}",
-            thread_ts=action.get("thread_ts"),
+            disarm_broadcasts(f"the approved action failed: {exc}"),
+            thread_ts=result_thread,
         )
         await _update_card(client, channel, message_ts, "failed. nothing else ran.", token)
 

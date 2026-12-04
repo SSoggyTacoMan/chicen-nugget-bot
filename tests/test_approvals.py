@@ -60,6 +60,9 @@ def test_risky_call_creates_card_and_does_not_run(tmp_path):
     assert action["status"] == "pending"
     assert action["tool_name"] == "sandbox"
     client.chat_postMessage.assert_awaited_once()
+    # Cards carry tool arguments, so they go to the requester's DM, not the
+    # public channel where the turn happened.
+    assert client.chat_postMessage.await_args.kwargs["channel"] == "U1"
 
 
 def test_approve_runs_once_with_the_bypass_token(tmp_path):
