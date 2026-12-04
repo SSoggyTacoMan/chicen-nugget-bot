@@ -1261,6 +1261,23 @@ class Database:
             )
         return self._execute("DELETE FROM notes WHERE text LIKE ? ESCAPE '\\'", (like,))
 
+    def delete_notes_for_topic(self, topic: str) -> int:
+        """Delete notes whose stored topic prefix is exactly ``topic``.
+
+        General notes are stored without a prefix, so they need their own
+        branch. A LIKE on ``%[topic]%`` would also delete a general note that
+        merely mentions another topic in its body.
+        """
+        if topic == "general":
+            return self._execute(
+                "DELETE FROM notes WHERE text NOT GLOB '[[]*' "
+                "OR text LIKE '[general] %' ESCAPE '\\'"
+            )
+        pattern = f"[{_like_escape(topic)}] %"
+        return self._execute(
+            "DELETE FROM notes WHERE text LIKE ? ESCAPE '\\'", (pattern,)
+        )
+
     def search_notes(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
         like = f"%{_like_escape(query)}%"
         return self._all(
@@ -2175,7 +2192,7 @@ class Database:
                 (
                     "UPDATE pending_actions SET args = '{}' "
                     "WHERE status = 'pending' AND expires_at < ? "
-                    "AND tool_name = 'forget'",
+                    "AND tool_name IN ('forget', 'nugget_command')",
                     (cutoff,),
                 ),
                 (

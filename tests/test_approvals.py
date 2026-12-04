@@ -43,6 +43,32 @@ def test_approval_reason():
     assert approvals.approval_reason("bot_config", {"action": "list"}) is None
     assert approvals.approval_reason("bot_config", {"action": "set"}) == "change a bot setting"
     assert approvals.approval_reason("get_weather", {}) is None
+    assert (
+        approvals.approval_reason("nugget_command", {"command": "forget all"})
+        == "run a destructive bot command"
+    )
+    assert (
+        approvals.approval_reason(
+            "nugget_command", {"command": "nugget pollclose abc"}
+        )
+        == "run a destructive bot command"
+    )
+    assert approvals.approval_reason("nugget_command", {"command": "nugget fact"}) is None
+
+
+def test_approval_card_uses_plain_text_for_args():
+    blocks = approvals._card_blocks(
+        tool_name="forget",
+        reason="delete stored memory",
+        summary="<@U2> summary",
+        args={"query": "```<https://evil|click>```"},
+        user_id="U1",
+        minutes=5,
+    )
+    detail = blocks[2]["text"]
+    assert detail["type"] == "plain_text"
+    assert "```" in detail["text"]
+    assert "&lt;@U2&gt;" in blocks[1]["text"]["text"]
 
 
 def test_risky_call_creates_card_and_does_not_run(tmp_path):
@@ -96,6 +122,27 @@ def test_approval_context_key_cannot_be_spoofed(tmp_path):
     )
     action = db.pending_action(result["id"])
     assert "__conversation" not in json.loads(action["args"])
+
+
+def test_nugget_command_forget_cannot_bypass_the_approval_card(tmp_path):
+    db = _db(tmp_path)
+    client = AsyncMock()
+    client.chat_postMessage.return_value = SimpleNamespace(data={"ts": "9.9"})
+    box = Toolbox(MagicMock(), db=db)
+    ctx = _ctx(db, client=client, approval_token="")
+    result = json.loads(
+        asyncio.run(
+            box.execute(
+                "nugget_command",
+                {"command": "nugget forget all", "confirm": True},
+                ctx,
+            )
+        )
+    )
+    assert result["pending_approval"] is True
+    action = db.pending_action(result["id"])
+    assert action["tool_name"] == "nugget_command"
+    assert action["status"] == "pending"
 
 
 def test_approve_runs_once_with_the_bypass_token(tmp_path):
@@ -248,11 +295,23 @@ def test_expiry_sweep_marks_stale_pending_actions(tmp_path):
         summary="delete memory",
         expires_at="2000-01-01T00:00:00+00:00",
     )
-    assert db.expire_pending_actions() == 1
+    db.create_pending_action(
+        token="old-command",
+        user_id="U1",
+        channel_id="C1",
+        thread_ts=None,
+        tool_name="nugget_command",
+        args=json.dumps({"command": "forget everything about coffee"}),
+        summary="run a destructive bot command",
+        expires_at="2000-01-01T00:00:00+00:00",
+    )
+    assert db.expire_pending_actions() == 2
     action = db.pending_action("old")
     assert action["status"] == "expired"
     assert action["args"] == "{}"
-    assert db.pending_action("old")["status"] == "expired"
+    command = db.pending_action("old-command")
+    assert command["status"] == "expired"
+    assert command["args"] == "{}"
 
 
 def test_expired_card_never_runs(tmp_path):

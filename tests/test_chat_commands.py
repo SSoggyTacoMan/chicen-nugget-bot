@@ -119,14 +119,46 @@ def test_nugget_command_runs_a_real_subcommand():
     asyncio.run(run())
 
 
+def test_nugget_command_runs_forget_in_the_calling_channel(monkeypatch):
+    from bot.features import router
+
+    captured = {}
+
+    async def fake_run(canonical, **kwargs):
+        captured.update(canonical=canonical, **kwargs)
+        return True, canonical
+
+    monkeypatch.setattr(router, "run_command_text", fake_run)
+    box = Toolbox(MagicMock())
+    out = asyncio.run(
+        box.execute(
+            "nugget_command",
+            {"command": "nugget forget all", "confirm": True},
+            _ctx(channel_id="C1", is_dm=False),
+        )
+    )
+    assert captured["channel_id"] == "C1"
+    assert "ran `/nugget forget all`" in out
+
+
+def test_nugget_command_rejects_string_false_confirmation():
+    box = Toolbox(MagicMock())
+    out = asyncio.run(
+        box._tool_nugget_command(
+            {"command": "nugget forget all", "confirm": "false"},
+            _ctx(approval_token=""),
+        )
+    )
+    assert "destructive" in out
+
+
 def test_nugget_command_requires_confirmation_for_destructive_commands():
     async def run():
         client = AsyncMock()
         box = Toolbox(MagicMock())
-        out = await box.execute(
-            "nugget_command",
+        out = await box._tool_nugget_command(
             {"command": "nugget forget all"},
-            _ctx(client),
+            _ctx(client, approval_token=""),
         )
         assert "destructive" in out
         client.chat_postMessage.assert_not_awaited()
@@ -220,6 +252,23 @@ def test_forget_command_trims_recent_and_topic_turns(tmp_path, monkeypatch):
         assert "wiped *2* most recent stored turns" in posted[-1]
         assert [row["text"] for row in db.history(conversation, 10)] == ["one"]
 
+        # An explicit thread wins over the active chat.
+        db.add_message("dm:U_OWNER:999.888", "user", "U_OWNER", "thread one")
+        asyncio.run(
+            ai_commands.cmd_forget(
+                AsyncMock(),
+                {
+                    "channel_id": "D1",
+                    "user_id": "U_OWNER",
+                    "text": "1",
+                    "thread_ts": "999.888",
+                },
+                AsyncMock(),
+            )
+        )
+        assert db.history("dm:U_OWNER:999.888", 10) == []
+        assert [row["text"] for row in db.history(conversation, 10)] == ["one"]
+
         db.add_message(conversation, "user", "U_OWNER", "coffee order")
         db.add_message(conversation, "assistant", "U_BOT", "noted coffee")
         db.add_message("dm:U_OWNER:999.888", "user", "U_OWNER", "coffee elsewhere")
@@ -242,6 +291,108 @@ def test_forget_command_trims_recent_and_topic_turns(tmp_path, monkeypatch):
         assert [row["text"] for row in db.history(conversation, 10)] == ["one"]
         assert db.history("dm:U_OWNER:999.888", 10) == []
         assert db.search_notes("coffee") == []
+
+        db.add_message(conversation, "user", "U_OWNER", "-5 marker")
+        asyncio.run(
+            ai_commands.cmd_forget(
+                AsyncMock(),
+                {"channel_id": "D1", "user_id": "U_OWNER", "text": "-5"},
+                AsyncMock(),
+            )
+        )
+        assert "number between 1 and 200" in posted[-1]
+        assert any(row["text"] == "-5 marker" for row in db.history(conversation, 10))
+
+        asyncio.run(
+            ai_commands.cmd_forget(
+                AsyncMock(),
+                {"channel_id": "D1", "user_id": "U_OWNER", "text": "²"},
+                AsyncMock(),
+            )
+        )
+        assert "number between 1 and 200" in posted[-1]
+
+        db.add_message(conversation, "user", "U_OWNER", "keep everything")
+        asyncio.run(
+            ai_commands.cmd_forget(
+                AsyncMock(),
+                {"channel_id": "D1", "user_id": "U_OWNER", "text": "everything"},
+                AsyncMock(),
+            )
+        )
+        assert "did you mean" in posted[-1]
+        assert any(
+            row["text"] == "keep everything"
+            for row in db.history(conversation, 10)
+        )
+    finally:
+        runtime.db, runtime.settings = old
+
+
+def test_forget_command_clears_boi_memory(tmp_path, monkeypatch):
+    from bot.db import Database
+    from bot.features import ai_commands
+    from bot.runtime import runtime
+
+    db = Database(str(tmp_path / "forget_boi.db"))
+    db.init()
+    settings = MagicMock()
+    settings.data_dir = tmp_path
+    settings.private_access = lambda user: user == "U_OWNER"
+    old = (runtime.db, runtime.settings)
+    runtime.db, runtime.settings = db, settings
+    posted = []
+
+    async def fake_post_ephemeral(client, channel, user, text):
+        posted.append(text)
+
+    monkeypatch.setattr(ai_commands, "post_ephemeral", fake_post_ephemeral)
+    try:
+        db.set_active_dm_chat("U_OWNER", "111.222")
+        bot_chat = "dm:U_OWNER:111.222"
+        boi_chat = "user_dm:U_OWNER"
+        db.add_message(bot_chat, "user", "U_OWNER", "bot one")
+        db.add_message(boi_chat, "user", "U_OWNER", "boi one")
+        db.add_message(boi_chat, "assistant", "U_BOT", "boi two")
+        db.add_message(boi_chat, "assistant", "U_BOT", "boi three")
+
+        asyncio.run(
+            ai_commands.cmd_forget(
+                AsyncMock(),
+                {"channel_id": "D1", "user_id": "U_OWNER", "text": "2"},
+                AsyncMock(),
+            )
+        )
+        assert "wiped *3* most recent stored turns" in posted[-1]
+        assert db.history(bot_chat, 10) == []
+        assert [row["text"] for row in db.history(boi_chat, 10)] == ["boi one"]
+
+        db.add_message(boi_chat, "user", "U_OWNER", "coffee boi")
+        db.add_message(boi_chat, "assistant", "U_BOT", "noted coffee")
+        asyncio.run(
+            ai_commands.cmd_forget(
+                AsyncMock(),
+                {
+                    "channel_id": "D1",
+                    "user_id": "U_OWNER",
+                    "text": "about coffee",
+                },
+                AsyncMock(),
+            )
+        )
+        assert [row["text"] for row in db.history(boi_chat, 10)] == ["boi one"]
+
+        db.add_message(bot_chat, "user", "U_OWNER", "bot last")
+        db.add_message(boi_chat, "user", "U_OWNER", "boi last")
+        asyncio.run(
+            ai_commands.cmd_forget(
+                AsyncMock(),
+                {"channel_id": "D1", "user_id": "U_OWNER", "text": "all"},
+                AsyncMock(),
+            )
+        )
+        assert db.history(bot_chat, 10) == []
+        assert db.history(boi_chat, 10) == []
     finally:
         runtime.db, runtime.settings = old
 
@@ -320,6 +471,10 @@ def test_forget_all_in_a_channel_still_wipes_the_whole_channel(tmp_path, monkeyp
     try:
         db.add_message("ch:C1:111", "user", "U1", "thread one")
         db.add_message("ch:C1:222", "user", "U1", "thread two")
+        db.add_message("user_ch:C1:111", "user", "U1", "boi thread one")
+        db.add_message("user_ch:C1:222", "user", "U1", "boi thread two")
+        db.add_message("mpim:C1", "user", "U1", "legacy mpim")
+        db.add_message("user_mpim:C1", "user", "U1", "boi mpim")
         db.add_message("ch:C2:333", "user", "U1", "other channel")
         db.add_note("U_OWNER", "coffee note")
 
@@ -333,6 +488,10 @@ def test_forget_all_in_a_channel_still_wipes_the_whole_channel(tmp_path, monkeyp
 
         assert db.history("ch:C1:111", 10) == []
         assert db.history("ch:C1:222", 10) == []
+        assert db.history("user_ch:C1:111", 10) == []
+        assert db.history("user_ch:C1:222", 10) == []
+        assert db.history("mpim:C1", 10) == []
+        assert db.history("user_mpim:C1", 10) == []
         assert db.history("ch:C2:333", 10)
         assert db.search_notes("coffee")
         assert "every ai thread" in posted[-1]
@@ -363,6 +522,8 @@ def test_forget_command_handles_mpim_threads(tmp_path, monkeypatch):
         db.add_message("mpim:G1:111", "user", "U1", "coffee one")
         db.add_message("mpim:G1:111", "assistant", "B1", "coffee two")
         db.add_message("mpim:G1:222", "user", "U1", "coffee three")
+        db.add_message("user_mpim:G1", "user", "U1", "coffee boi mpim")
+        db.add_message("user_ch:G1:111", "user", "U1", "coffee boi thread")
 
         asyncio.run(
             ai_commands.cmd_forget(
@@ -377,6 +538,8 @@ def test_forget_command_handles_mpim_threads(tmp_path, monkeypatch):
             )
         )
         assert db.history("mpim:G1:111", 10) == []
+        assert db.history("user_mpim:G1", 10) == []
+        assert db.history("user_ch:G1:111", 10) == []
         assert db.history("mpim:G1:222", 10)
 
         asyncio.run(
@@ -387,7 +550,57 @@ def test_forget_command_handles_mpim_threads(tmp_path, monkeypatch):
             )
         )
         assert db.history("mpim:G1:222", 10) == []
+        assert db.history("user_mpim:G1", 10) == []
         assert "every ai thread" in posted[-1]
+    finally:
+        runtime.db, runtime.settings = old
+
+
+def test_forget_everything_about_in_a_channel_owner_searches_every_chat(
+    tmp_path, monkeypatch
+):
+    from bot.db import Database
+    from bot.features import ai_commands
+    from bot.runtime import runtime
+
+    db = Database(str(tmp_path / "forget_channel_all.db"))
+    db.init()
+    settings = MagicMock()
+    settings.data_dir = tmp_path
+    settings.owner_user_id = "U_OWNER"
+    settings.is_admin.return_value = False
+    settings.private_access = lambda user: user == "U_OWNER"
+    old = (runtime.db, runtime.settings)
+    runtime.db, runtime.settings = db, settings
+    posted = []
+
+    async def fake_post_ephemeral(client, channel, user, text):
+        posted.append(text)
+
+    monkeypatch.setattr(ai_commands, "post_ephemeral", fake_post_ephemeral)
+    try:
+        db.add_message("ch:C1:111", "user", "U1", "coffee thread")
+        db.add_message("ch:C2:222", "user", "U1", "coffee other channel")
+        db.add_message("dm:U_OWNER", "user", "U_OWNER", "coffee dm")
+        db.add_note("U_OWNER", "likes coffee")
+
+        asyncio.run(
+            ai_commands.cmd_forget(
+                AsyncMock(),
+                {
+                    "channel_id": "C1",
+                    "user_id": "U_OWNER",
+                    "text": "everything about coffee",
+                },
+                AsyncMock(),
+            )
+        )
+
+        assert db.history("ch:C1:111", 10) == []
+        assert db.history("ch:C2:222", 10) == []
+        assert db.history("dm:U_OWNER", 10) == []
+        assert db.search_notes("coffee") == []
+        assert "every saved chat" in posted[-1]
     finally:
         runtime.db, runtime.settings = old
 

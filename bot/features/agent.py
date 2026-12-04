@@ -403,7 +403,7 @@ async def on_reaction_added(event: dict[str, Any], client) -> None:
         else:
             conversation = f"dm:{user_id}"
     else:
-        conversation = f"ch:{channel}:{root_ts}"
+        conversation = await dm_chats.conversation_for_channel(client, channel, root_ts)
     discreet = bool(
         secret is not None
         and getattr(runtime.settings, "secret_chat_discreet", True)

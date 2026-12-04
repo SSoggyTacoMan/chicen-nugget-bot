@@ -249,9 +249,17 @@ def _forget_query(raw: str) -> tuple[str, bool]:
 
 
 def _forget_count(raw: str) -> int | None:
-    if not raw.isdigit():
+    if not raw.isascii() or not raw.isdecimal():
         return None
-    return int(raw)
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def _looks_like_count(raw: str) -> bool:
+    """Catch signed/Unicode numeric input so it is not treated as a search."""
+    return bool(raw) and all(ch.isdigit() or ch in "+-" for ch in raw)
 
 
 def _forget_private(user: str) -> bool:
@@ -270,10 +278,26 @@ def _forget_private(user: str) -> bool:
 
 
 def _channel_thread_keys(channel: str, thread_ts: str) -> list[str]:
-    """Channel threads and group-DM (MPIM) threads use different prefixes."""
+    """Bot-app and Boi use different channel/MPIM conversation keys."""
     if not thread_ts:
         return []
-    return [f"ch:{channel}:{thread_ts}", f"mpim:{channel}:{thread_ts}"]
+    return [
+        f"ch:{channel}:{thread_ts}",
+        f"mpim:{channel}:{thread_ts}",
+        f"mpim:{channel}",
+        f"user_ch:{channel}:{thread_ts}",
+        f"user_mpim:{channel}",
+        f"user_mpim:{channel}:{thread_ts}",
+    ]
+
+
+def _dm_forget_keys(conversation: str, user: str) -> list[str]:
+    """Clear the managed bot chat and Boi's single DM conversation."""
+    keys = [conversation]
+    boi = f"user_dm:{user}"
+    if boi not in keys:
+        keys.append(boi)
+    return keys
 
 
 async def cmd_forget(ack, command, client) -> None:
@@ -288,9 +312,20 @@ async def cmd_forget(ack, command, client) -> None:
         from bot.features import dm_chats
 
         db = runtime.db
-        if target in {"all", "*", "everything"}:
+        if target == "everything":
+            await post_ephemeral(
+                client,
+                channel,
+                user,
+                "did you mean `/nugget forget everything about <topic>`? "
+                "use `/nugget forget all` to wipe every DM chat.",
+            )
+            return
+        if target in {"all", "*"}:
             cleared = db.clear_history(f"dm:{user}")
+            cleared += db.clear_history(f"user_dm:{user}")
             cleared += db.clear_history_prefix(f"dm:{user}:")
+            cleared += db.clear_history_prefix(f"user_dm:{user}:")
             cleared += dm_chats.clear_all_secret(user)
             for row in db.secret_threads(user, limit=100):
                 db.unmark_secret_thread(user, str(row["thread_ts"]))
@@ -305,16 +340,21 @@ async def cmd_forget(ack, command, client) -> None:
 
         active = db.active_dm_chat(user)
         thread_ts = str(command.get("thread_ts") or "").strip()
+        chats_enabled = bool(getattr(settings, "dm_chats", True))
         secret_thread = ""
-        if active and db.is_secret_thread(user, active):
-            secret_thread = str(active)
-        elif thread_ts and db.is_secret_thread(user, thread_ts):
+        if thread_ts and db.is_secret_thread(user, thread_ts):
             secret_thread = thread_ts
-        label = "this chat" if active else ("this thread" if thread_ts else "our DM")
+        elif active and db.is_secret_thread(user, active):
+            secret_thread = str(active)
         if secret_thread:
             chat = dm_chats.secret_chat(user, secret_thread)
             if raw:
                 count = _forget_count(raw)
+                if count is None and _looks_like_count(raw):
+                    await post_ephemeral(
+                        client, channel, user, "give me a number between 1 and 200."
+                    )
+                    return
                 if count is not None:
                     if count < 1 or count > 200:
                         await post_ephemeral(
@@ -353,21 +393,32 @@ async def cmd_forget(ack, command, client) -> None:
             )
             return
 
-        if active:
-            conversation = f"dm:{user}:{active}"
-        elif thread_ts:
+        if chats_enabled and thread_ts:
             conversation = f"dm:{user}:{thread_ts}"
+            label = "this thread"
+        elif chats_enabled and active:
+            conversation = f"dm:{user}:{active}"
+            label = "this chat"
         else:
             conversation = f"dm:{user}"
+            label = "our DM"
         private = _forget_private(user)
         count = _forget_count(raw)
+        if count is None and _looks_like_count(raw):
+            await post_ephemeral(
+                client, channel, user, "give me a number between 1 and 200."
+            )
+            return
         if count is not None:
             if count < 1 or count > 200:
                 await post_ephemeral(
                     client, channel, user, "give me a number between 1 and 200."
                 )
                 return
-            cleared = db.delete_recent_messages(conversation, count)
+            cleared = sum(
+                db.delete_recent_messages(key, count)
+                for key in _dm_forget_keys(conversation, user)
+            )
             await post_ephemeral(
                 client,
                 channel,
@@ -389,9 +440,13 @@ async def cmd_forget(ack, command, client) -> None:
             from bot.ai.tools import prune_note_bullets
 
             notes = db.delete_notes_matching(query) if private else 0
-            turns = db.delete_messages_matching(
-                query, None if all_scope else conversation
-            )
+            if all_scope:
+                turns = db.delete_messages_matching(query, None)
+            else:
+                turns = sum(
+                    db.delete_messages_matching(query, key)
+                    for key in _dm_forget_keys(conversation, user)
+                )
             md_pruned = prune_note_bullets(settings, query) if private else 0
             where = "every saved chat" if all_scope else label
             parts: list[str] = []
@@ -429,16 +484,35 @@ async def cmd_forget(ack, command, client) -> None:
     if not (user == getattr(settings, "owner_user_id", "") or settings.is_admin(user)):
         await post_ephemeral(client, channel, user, "only admins can wipe channel memory.")
         return
-    if target in {"all", "*", "everything"}:
+    if target == "everything":
+        await post_ephemeral(
+            client,
+            channel,
+            user,
+            "did you mean `/nugget forget everything about <topic>`? "
+            "use `/nugget forget` to wipe every ai thread in this channel.",
+        )
+        return
+    if target in {"all", "*"}:
         raw = ""
     private = _forget_private(user)
     thread_ts = str(command.get("thread_ts") or "").strip()
     conversations = _channel_thread_keys(channel, thread_ts)
     count = _forget_count(raw)
+    if count is None and _looks_like_count(raw):
+        await post_ephemeral(
+            client, channel, user, "give me a number between 1 and 200."
+        )
+        return
     if count is not None:
         if not conversations:
             await post_ephemeral(
-                client, channel, user, "run this inside the thread you want to trim."
+                client,
+                channel,
+                user,
+                "Slack can't run slash commands inside threads. mention me in "
+                "the thread and ask me to forget that, or use `/nugget forget` "
+                "to wipe every ai thread in this channel.",
             )
             return
         if count < 1 or count > 200:
@@ -457,25 +531,43 @@ async def cmd_forget(ack, command, client) -> None:
         )
         return
     if raw:
-        query, _ = _forget_query(raw)
-        if not conversations or not query:
+        query, all_scope = _forget_query(raw)
+        if not query:
             await post_ephemeral(
                 client,
                 channel,
                 user,
-                "run this inside a thread, or use `/nugget forget` to wipe the whole channel.",
+                "tell me what to forget, e.g. `/nugget forget about coffee`.",
+            )
+            return
+        if all_scope and not private:
+            all_scope = False
+        if not all_scope and not conversations:
+            await post_ephemeral(
+                client,
+                channel,
+                user,
+                "Slack can't run slash commands inside threads. mention me in "
+                "the thread and ask me to forget that, or use `/nugget forget` "
+                "to wipe every ai thread in this channel.",
             )
             return
         from bot.ai.tools import prune_note_bullets
 
         notes = runtime.db.delete_notes_matching(query) if private else 0
-        turns = sum(
-            runtime.db.delete_messages_matching(query, key) for key in conversations
-        )
+        if all_scope:
+            turns = runtime.db.delete_messages_matching(query, None)
+            where = "every saved chat"
+        else:
+            turns = sum(
+                runtime.db.delete_messages_matching(query, key)
+                for key in conversations
+            )
+            where = "this thread"
         md_pruned = prune_note_bullets(settings, query) if private else 0
         parts: list[str] = []
         if turns:
-            parts.append(f"*{turns}* stored turns from this thread")
+            parts.append(f"*{turns}* stored turns from {where}")
         if notes:
             parts.append(f"*{notes}* notes")
         if md_pruned:
@@ -492,11 +584,15 @@ async def cmd_forget(ack, command, client) -> None:
                 client,
                 channel,
                 user,
-                "nothing to forget was found in this thread.",
+                f"nothing to forget was found in {where}.",
             )
         return
     cleared = runtime.db.clear_history_prefix(f"ch:{channel}:")
+    cleared += runtime.db.clear_history_prefix(f"user_ch:{channel}:")
+    cleared += runtime.db.clear_history(f"mpim:{channel}")
     cleared += runtime.db.clear_history_prefix(f"mpim:{channel}:")
+    cleared += runtime.db.clear_history(f"user_mpim:{channel}")
+    cleared += runtime.db.clear_history_prefix(f"user_mpim:{channel}:")
     await post_ephemeral(
         client,
         channel,

@@ -217,6 +217,28 @@ def _rewrite_note_file(settings: Settings, f: Path, lines: list[str]) -> None:
     target.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def _drop_empty_note_file(f: Path, kept: list[str], had_bullets: bool) -> None:
+    """Remove a topic file that existed only for the bullets just deleted."""
+    if not had_bullets:
+        return
+    remaining = [
+        line
+        for line in kept
+        if line.strip()
+        and line.strip() != "---"
+        and not line.strip().lower().startswith("description:")
+        and not line.lstrip().startswith("#")
+    ]
+    if remaining:
+        return
+    # The file existed only for those bullets. Drop the empty topic too so the
+    # notes index stops advertising it.
+    try:
+        f.unlink()
+    except OSError as exc:
+        logger.debug("could not remove empty note file %s: %s", f.name, exc)
+
+
 def prune_note_bullets(settings: Settings, needle: str) -> int:
     """Remove markdown note bullets containing ``needle``. Returns lines pruned."""
     q_lower = needle.strip().lower()
@@ -235,24 +257,37 @@ def prune_note_bullets(settings: Settings, needle: str) -> int:
             if len(kept) != len(lines):
                 _rewrite_note_file(settings, f, kept)
                 pruned += len(lines) - len(kept)
-                remaining = [
-                    line
-                    for line in kept
-                    if line.strip()
-                    and line.strip() != "---"
-                    and not line.strip().lower().startswith("description:")
-                    and not line.lstrip().startswith("#")
-                ]
-                if had_bullets and not remaining:
-                    # The file existed only for the bullets just removed. Drop
-                    # the empty topic too so the notes index stops advertising it.
-                    try:
-                        f.unlink()
-                    except OSError as exc:
-                        logger.debug("could not remove empty note file %s: %s", f.name, exc)
+                _drop_empty_note_file(f, kept, had_bullets)
         except (OSError, UnicodeDecodeError) as exc:
             logger.debug("could not clean note file %s: %s", f.name, exc)
     return pruned
+
+
+def forget_note_bullet(settings: Settings, topic: str, text: str) -> int:
+    """Remove one exact bullet from one topic file. Returns lines pruned.
+
+    The note ID path must not scan every note file: short note text would
+    otherwise delete look-alike bullets from unrelated topics.
+    """
+    topic = _sanitize_topic(topic)
+    target = f"- {text.strip()}".strip()
+    if target == "-":
+        return 0
+    f = _notes_dir(settings) / f"{topic}.md"
+    if not f.exists() or f.is_symlink():
+        return 0
+    try:
+        lines = f.read_text(encoding="utf-8").splitlines()
+        had_bullets = any(line.strip().startswith("- ") for line in lines)
+        kept = [line for line in lines if line.strip() != target]
+        if len(kept) == len(lines):
+            return 0
+        _rewrite_note_file(settings, f, kept)
+        _drop_empty_note_file(f, kept, had_bullets)
+        return len(lines) - len(kept)
+    except (OSError, UnicodeDecodeError) as exc:
+        logger.debug("could not clean note file %s: %s", f.name, exc)
+        return 0
 
 
 def _notes_index(settings: Settings) -> list[dict[str, str]]:
@@ -4143,11 +4178,17 @@ class Toolbox:
                 return _error(f"invalid note_id: {note_id_raw}")
             note = ctx.db.get_note(nid)
             if note:
-                text_to_prune = note["text"]
+                raw_text = str(note["text"])
+                match = re.match(r"^\[([a-zA-Z0-9_\-]+)\]\s*(.*)$", raw_text)
+                if match:
+                    note_topic, note_text = match.group(1), match.group(2)
+                else:
+                    note_topic, note_text = "general", raw_text
                 ctx.db.delete_note(nid)
                 deleted_items.append(f"note #{nid}")
-                clean_target = re.sub(r"^\[.*?\]\s*", "", text_to_prune).strip().lower()
-                md_pruned = prune_note_bullets(ctx.settings, clean_target)
+                md_pruned = forget_note_bullet(
+                    ctx.settings, note_topic, note_text
+                )
                 if md_pruned:
                     deleted_items.append(
                         f"{md_pruned} matching bullet lines from markdown notes"
@@ -4165,7 +4206,9 @@ class Toolbox:
                 deleted_items.append(f"{removed} recent stored {noun} from this chat")
 
         if topic_arg:
-            topic = _sanitize_topic(topic_arg)
+            topic = re.sub(r"[^a-zA-Z0-9_\-]", "", topic_arg.strip().lower())
+            if not topic:
+                return _error("topic must contain letters, numbers, _ or -")
             note_file = _notes_dir(ctx.settings) / f"{topic}.md"
             if note_file.exists():
                 try:
@@ -4173,7 +4216,7 @@ class Toolbox:
                     deleted_items.append("a notes file")
                 except OSError as exc:
                     return _error(f"failed to delete notes/{topic}.md: {exc}")
-            note_count = ctx.db.delete_notes_matching(f"[{topic}]")
+            note_count = ctx.db.delete_notes_for_topic(topic)
             if note_count:
                 deleted_items.append(f"{note_count} database notes")
 
@@ -7541,7 +7584,16 @@ class Toolbox:
         raw = str(args.get("command") or "").strip()
         if not raw:
             return _error("command is required")
-        confirm = bool(args.get("confirm"))
+        raw_confirm = args.get("confirm")
+        confirm = (
+            bool(getattr(ctx, "approval_token", ""))
+            or raw_confirm is True
+            or raw_confirm == 1
+            or (
+                isinstance(raw_confirm, str)
+                and raw_confirm.strip().lower() in {"true", "1", "yes"}
+            )
+        )
 
         from bot import integrations as feature_integrations
         from bot.features import router as command_router
@@ -7624,7 +7676,6 @@ class Toolbox:
             "chat",
             "chats",
             "newchat",
-            "forget",
             "config",
             "settings",
             "imageaccess",

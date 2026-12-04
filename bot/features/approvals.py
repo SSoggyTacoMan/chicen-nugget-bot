@@ -21,7 +21,7 @@ from typing import Any
 from bot.db import iso, utcnow
 from bot.runtime import runtime
 from bot.slack_api import post, post_ephemeral, update
-from bot.utils.text import disarm_broadcasts
+from bot.utils.text import disarm_broadcasts, escape_mrkdwn
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +46,39 @@ def _mcp_reason(args: dict[str, Any], ctx: Any) -> str:
                 return ""
             return "call a mutating MCP tool"
     return "call an MCP tool"
+
+
+def _nugget_command_head(text: str) -> tuple[str, str]:
+    """Best-effort canonical head/rest for a nugget_command argument."""
+    raw = str(text or "").strip()
+    try:
+        from bot.features import router as command_router
+
+        canonical = command_router.normalize_message_command(raw, allow_bare=True) or ""
+    except Exception:  # noqa: BLE001 - a broken parser must not hide a card
+        canonical = raw.lower()
+        canonical = canonical.removeprefix("/nugget").removeprefix("nugget").strip()
+    head, _, rest = canonical.partition(" ")
+    return head.lower(), rest.strip()
+
+
+def _is_forget_command(name: str, args: dict[str, Any]) -> bool:
+    if name == "forget":
+        return True
+    if name != "nugget_command":
+        return False
+    head, _ = _nugget_command_head(str(args.get("command") or ""))
+    return head == "forget"
+
+
+def _action_is_forget(action: dict[str, Any]) -> bool:
+    try:
+        args = json.loads(action.get("args") or "{}")
+    except (TypeError, ValueError):
+        args = {}
+    if not isinstance(args, dict):
+        args = {}
+    return _is_forget_command(str(action.get("tool_name") or ""), args)
 
 
 def approval_reason(
@@ -91,8 +124,16 @@ def approval_reason(
     if name == "integration_setup":
         return "disconnect an integration" if action == "disconnect" else None
     if name == "nugget_command":
-        command_text = str(args.get("command") or "").strip().lower()
-        words = set(command_text.split())
+        command_text = str(args.get("command") or "").strip()
+        head, rest = _nugget_command_head(command_text)
+        if (
+            head == "forget"
+            or head == "pollclose"
+            or (head == "end" and "burn" in rest.lower())
+            or (head == "chat" and rest.lower().startswith("close"))
+        ):
+            return "run a destructive bot command"
+        words = set(command_text.lower().split())
         if "config" in words or "disconnect" in words:
             return "run a bot configuration command"
         return None
@@ -212,6 +253,8 @@ def _card_blocks(
     detail = disarm_broadcasts(json.dumps(_clean(args), ensure_ascii=False, default=str))
     if len(detail) > 900:
         detail = detail[:899] + "…"
+    safe_reason = escape_mrkdwn(disarm_broadcasts(reason))
+    safe_summary = escape_mrkdwn(summary)
     return [
         {
             "type": "header",
@@ -222,15 +265,17 @@ def _card_blocks(
             "text": {
                 "type": "mrkdwn",
                 "text": (
-                    f"*{tool_name}* · {disarm_broadcasts(reason)}\n"
-                    f"{summary}\n"
+                    f"*{tool_name}* · {safe_reason}\n"
+                    f"{safe_summary}\n"
                     f"requested by <@{user_id}>"
                 ),
             },
         },
         {
             "type": "section",
-            "text": {"type": "mrkdwn", "text": f"```{detail}```"},
+            # Plain text cannot break out of a markdown/code block or inject
+            # mentions/links through a crafted tool argument.
+            "text": {"type": "plain_text", "text": detail, "emoji": False},
         },
         {
             "type": "context",
@@ -355,7 +400,7 @@ async def maybe_require_approval(
     message_ts = response.get("ts") if isinstance(response, dict) else None
     if not message_ts:
         db.finish_pending_action(token, "failed", "could not post the approval card")
-        if name == "forget":
+        if _is_forget_command(name, visible_args):
             db.clear_pending_action_args(token)
         return json.dumps(
             {"error": "could not post the approval card; the action was not run"}
@@ -431,7 +476,7 @@ async def _decide(ack, body: dict[str, Any], client, approve: bool) -> None:
         return
     if _expired(action):
         db.finish_pending_action(token, "expired", "expired before a decision")
-        if action.get("tool_name") == "forget":
+        if _action_is_forget(action):
             db.clear_pending_action_args(token)
         await _update_card(
             client, channel, message_ts, "this approval expired and was not run.", token
@@ -450,7 +495,7 @@ async def _decide(ack, body: dict[str, Any], client, approve: bool) -> None:
 
     if not approve:
         db.decide_pending_action(token, "denied", user_id)
-        if action.get("tool_name") == "forget":
+        if _action_is_forget(action):
             db.clear_pending_action_args(token)
         await _update_card(
             client, channel, message_ts, f"denied by <@{user_id}>. nothing ran.", token
@@ -471,7 +516,7 @@ async def _decide(ack, body: dict[str, Any], client, approve: bool) -> None:
     if not isinstance(args, dict):
         args = {}
     conversation = str(args.pop("__conversation", "") or "")
-    if action.get("tool_name") == "forget":
+    if _is_forget_command(action["tool_name"], args):
         # The parsed args are in memory; don't keep the forgotten text on disk.
         db.clear_pending_action_args(token)
     agent = runtime.agent

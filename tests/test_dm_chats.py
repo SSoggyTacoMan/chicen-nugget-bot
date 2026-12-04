@@ -12,6 +12,22 @@ from bot.features import dm_chats
 from bot.runtime import runtime
 
 
+def test_conversation_for_channel_detects_mpim():
+    class FakeClient:
+        async def conversations_info(self, *, channel):
+            return {"channel": {"is_mpim": channel == "G1"}}
+
+    client = FakeClient()
+    assert (
+        asyncio.run(dm_chats.conversation_for_channel(client, "G1", "1.0"))
+        == "mpim:G1:1.0"
+    )
+    assert (
+        asyncio.run(dm_chats.conversation_for_channel(client, "C1", "1.0"))
+        == "ch:C1:1.0"
+    )
+
+
 def _settings(tmp_path, **overrides):
     values = dict(
         bot_name="nugget",

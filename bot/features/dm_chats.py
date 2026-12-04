@@ -22,7 +22,13 @@ from typing import Any
 
 from bot.db import iso, utcnow
 from bot.runtime import runtime
-from bot.slack_api import error_code, message_text, post, post_ephemeral
+from bot.slack_api import (
+    channel_info,
+    error_code,
+    message_text,
+    post,
+    post_ephemeral,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -402,6 +408,16 @@ def _new_normal_route(db, user_id: str, text: str, ts: str) -> DMRoute:
         chat_ts=ts,
         title=title,
     )
+
+
+async def conversation_for_channel(
+    client: Any, channel: str, root_ts: str
+) -> str:
+    """Conversation key for a channel/MPIM reaction or shortcut turn."""
+    info = await channel_info(client, channel)
+    is_mpim = bool(info.get("is_mpim")) if isinstance(info, dict) else False
+    prefix = "mpim" if is_mpim else "ch"
+    return f"{prefix}:{channel}:{root_ts}"
 
 
 async def route_dm(event: dict[str, Any]) -> DMRoute | None:

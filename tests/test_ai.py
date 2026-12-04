@@ -2441,6 +2441,54 @@ def test_forget_tool_and_memory_injection(tmp_path):
         assert f"note #{target_id}" in forget_id
         assert db.get_note(target_id) is None
 
+        # 4b. note_id only prunes its own topic file
+        await box.execute("remember", {"text": "apples", "topic": "a"}, ctx_owner)
+        await box.execute("remember", {"text": "apples", "topic": "b"}, ctx_owner)
+        a_note = next(
+            n for n in db.user_notes("U_OWNER") if n["text"].startswith("[a]")
+        )
+        b_note = next(
+            n for n in db.user_notes("U_OWNER") if n["text"].startswith("[b]")
+        )
+        await box.execute("forget", {"note_id": a_note["id"]}, ctx_owner)
+        assert db.get_note(a_note["id"]) is None
+        assert db.get_note(b_note["id"]) is not None
+        assert (tmp_path / "notes" / "b.md").exists()
+        assert "apples" in (tmp_path / "notes" / "b.md").read_text(encoding="utf-8")
+        assert not (tmp_path / "notes" / "a.md").exists()
+
+        # 4c. topic forget handles general notes and exact prefixes
+        general_id = db.add_note("U_OWNER", "general note")
+        general_file = tmp_path / "notes" / "general.md"
+        general_file.write_text(
+            "---\ndescription: general\n---\n\n## General\n- general note\n",
+            encoding="utf-8",
+        )
+        forget_general = await box.execute("forget", {"topic": "general"}, ctx_owner)
+        assert "notes file" in forget_general
+        assert db.get_note(general_id) is None
+        assert not general_file.exists()
+
+        rules_general_id = db.add_note("U_OWNER", "see [rules] for details")
+        await box.execute("remember", {"text": "rule two", "topic": "rules"}, ctx_owner)
+        forget_rules = await box.execute("forget", {"topic": "rules"}, ctx_owner)
+        assert "notes file" in forget_rules
+        assert db.get_note(rules_general_id) is not None
+        assert not any(
+            n["text"].startswith("[rules]") for n in db.user_notes("U_OWNER")
+        )
+
+        marker_id = db.add_note("U_OWNER", "general marker")
+        marker_file = tmp_path / "notes" / "general.md"
+        marker_file.write_text(
+            "---\ndescription: general\n---\n\n## General\n- general marker\n",
+            encoding="utf-8",
+        )
+        invalid = await box.execute("forget", {"topic": "!!!"}, ctx_owner)
+        assert "topic must contain" in invalid
+        assert db.get_note(marker_id) is not None
+        assert marker_file.exists()
+
         # 5. Guest denied forget
         guest_forget = await box.execute("forget", {"query": "anything"}, ctx_guest)
         assert "only the owner/admin" in guest_forget

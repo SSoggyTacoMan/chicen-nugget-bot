@@ -84,7 +84,7 @@ async def _run_shortcut(
         else:
             conversation = f"dm:{user_id}"
     else:
-        conversation = f"ch:{channel}:{root_ts}"
+        conversation = await dm_chats.conversation_for_channel(client, channel, root_ts)
     discreet = bool(
         secret is not None
         and getattr(runtime.settings, "secret_chat_discreet", True)

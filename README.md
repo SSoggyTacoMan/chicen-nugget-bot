@@ -397,7 +397,8 @@ DMs used to be one endless conversation. Now each DM chat is its own thread, roo
 - `/nugget chat new [title]` always starts a new thread. So does saying "new chat ...".
 - otherwise a main-DM message continues the active chat if it lands within `DM_THREAD_MINUTES` (default 5) and looks like a follow-up ("and...", "what about...", a short reply to a bot question). A cold or unrelated message starts a new thread. `DM_THREAD_CLASSIFIER=true` lets Jev decide the borderline ones.
 - replying inside a thread always stays in it.
-- `/nugget forget` wipes the active chat; `/nugget forget 10` wipes just its last 10 stored turns; `/nugget forget everything about <topic>` wipes matching notes and turns (for the owner: across every saved chat); `/nugget forget all` wipes every DM chat. The AI can do the same by calling `forget` with `count`, `query` (and `scope: "all"` for every saved chat), `note_id` or `topic`.
+- `/nugget forget` wipes the active chat; `/nugget forget 10` wipes just its last 10 stored turns (DMs — Slack does not run developer slash commands inside threads); `/nugget forget everything about <topic>` wipes matching notes and turns (for the owner: across every saved chat); `/nugget forget all` wipes every DM chat. The AI can do the same by calling `forget` with `count`, `query` (and `scope: "all"` for every saved chat), `note_id` or `topic`. These also clear Boi's parallel memory for the same chat.
+- Slack does not allow developer slash commands inside threads. In a channel, mention the bot in the thread and ask it to forget, or use `/nugget forget` to clear every AI thread in the channel.
 - `DM_CHATS=false` restores the old single-timeline DM behavior. Secret chats still work and stay secret.
 
 `/nugget secret [title]` starts a chat that is not saved. Plain words work too: "start a secret chat", "end the secret chat", "burn this chat".
