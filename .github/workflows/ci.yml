@@ -1,0 +1,48 @@
+name: ci
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: |
+            requirements.lock
+            requirements-dev.lock
+      - name: install
+        run: |
+          pip install --only-binary :all: --require-hashes -r requirements.lock -r requirements-dev.lock
+      - name: compile
+        run: python -m compileall -q bot main.py
+      - name: lint
+        run: ruff check bot tests --select E9,F63,F7,F82
+      - name: tests
+        run: |
+          set +e
+          pytest -q --tb=short --durations=10 2>&1 | tee pytest.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            # Put the failing tests in the check-run annotations. Workflow logs
+            # need repo admin rights, annotations are readable from the API.
+            summary=$(grep -E "^(FAILED|ERROR)|^=+ (FAILURES|ERRORS)" -A 20 pytest.log | tail -120 | tr '\n' ' ' | sed -e 's/%/%25/g' -e 's/\r//g' | cut -c1-6000)
+            echo "::error title=pytest failed (Python ${{ matrix.python-version }})::$summary"
+          fi
+          exit "$code"
