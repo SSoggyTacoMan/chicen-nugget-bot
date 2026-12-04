@@ -926,6 +926,64 @@ class Database:
             )
         return removed
 
+    def delete_recent_messages(
+        self,
+        conversation: str,
+        count: int,
+        *,
+        exclude_newest_user: bool = False,
+    ) -> int:
+        """Delete the newest stored turns in one conversation.
+
+        ``exclude_newest_user`` skips the turn that asked for the delete: tool
+        calls run after the user's message is already saved, so counting it
+        would remove one fewer message than the person asked for.
+        """
+        limit = max(1, min(200, int(count)))
+        rows = self._all(
+            "SELECT id, role FROM messages WHERE conversation = ? "
+            "ORDER BY id DESC LIMIT ?",
+            (conversation, limit + (1 if exclude_newest_user else 0)),
+        )
+        if exclude_newest_user and rows and str(rows[0].get("role")) == "user":
+            rows = rows[1:]
+        ids = [int(row["id"]) for row in rows[:limit]]
+        if not ids:
+            return 0
+        placeholders = ", ".join("?" for _ in ids)
+        self._execute(
+            f"DELETE FROM memory_vectors WHERE message_id IN ({placeholders})",
+            tuple(ids),
+        )
+        return self._execute(
+            f"DELETE FROM messages WHERE id IN ({placeholders})",
+            tuple(ids),
+        )
+
+    def delete_messages_matching(
+        self, query: str, conversation: str | None = None
+    ) -> int:
+        """Delete stored turns whose text contains ``query``.
+
+        ``conversation`` limits the delete to one chat. Without it every saved
+        conversation is searched, which is only exposed to the owner.
+        """
+        if not query.strip():
+            return 0
+        like = f"%{_like_escape(query)}%"
+        if conversation:
+            where = "conversation = ? AND text LIKE ? ESCAPE '\\'"
+            params: tuple[Any, ...] = (conversation, like)
+        else:
+            where = "text LIKE ? ESCAPE '\\'"
+            params = (like,)
+        self._execute(
+            "DELETE FROM memory_vectors WHERE message_id IN "
+            f"(SELECT id FROM messages WHERE {where})",
+            params,
+        )
+        return self._execute(f"DELETE FROM messages WHERE {where}", params)
+
     def clear_all_history(self) -> int:
         self._execute("DELETE FROM memory_vectors")
         return self._execute("DELETE FROM messages")

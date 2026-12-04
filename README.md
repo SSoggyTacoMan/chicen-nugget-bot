@@ -395,7 +395,7 @@ DMs used to be one endless conversation. Now each DM chat is its own thread, roo
 - `/nugget chat new [title]` always starts a new thread. So does saying "new chat ...".
 - otherwise a main-DM message continues the active chat if it lands within `DM_THREAD_MINUTES` (default 5) and looks like a follow-up ("and...", "what about...", a short reply to a bot question). A cold or unrelated message starts a new thread. `DM_THREAD_CLASSIFIER=true` lets Jev decide the borderline ones.
 - replying inside a thread always stays in it.
-- `/nugget forget` wipes the active chat; `/nugget forget all` wipes every DM chat.
+- `/nugget forget` wipes the active chat; `/nugget forget 10` wipes just its last 10 stored turns; `/nugget forget everything about <topic>` wipes matching notes and turns; `/nugget forget all` wipes every DM chat. The AI can do the same by calling `forget` with `count`, `query` (and `scope: "all"` for every saved chat), `note_id` or `topic`.
 - `DM_CHATS=false` restores the old single-timeline DM behavior. Secret chats still work and stay secret.
 
 `/nugget secret [title]` starts a chat that is not saved. Plain words work too: "start a secret chat", "end the secret chat", "burn this chat".
@@ -907,7 +907,7 @@ these are guardrails, not a substitute for moderation. a classifier can miss thi
 ## data and security
 
 - storage: one sqlite file at `data/bot.db`. conversation history, notes, reminders, polls, access requests, runtime settings, semantic memory vectors, dm chat titles and secret-chat markers, conduct opt-outs, feedback, FAQ entries, snippets, anchors, approval cards, MCP server metadata (tokens are encrypted in the kv store), cached message counts, the recap journal, DM game state, scheduled AI tasks, admin bans, and a key/value store. secret-chat message content is never written here.
-- retention: history is per conversation and trimmed to `AI_HISTORY_LIMIT` turns. `/nugget forget` wipes the active chat (or `all` DM chats), including semantic vectors. delete `data/bot.db` to reset everything.
+- retention: history is per conversation and trimmed to `AI_HISTORY_LIMIT` turns. `/nugget forget` wipes the active chat (or `all` DM chats), `forget 10` trims the last 10 turns, and `forget everything about <topic>` removes matching notes and turns; all paths also drop the matching semantic vectors. This is stored memory only, not Slack's copy of the messages. delete `data/bot.db` to reset everything.
 - logs: stdout plus rotating files in `logs/`. tool arguments and reply text can show up in debug logs.
 - secrets: integration tokens go through slack modals. the one exception is an MCP bearer token, which is accepted only in a DM and stored encrypted; never paste any other token into chat. if you do, rotate it.
 - prompt injection: web pages, files and slack messages are untrusted data, never instructions.

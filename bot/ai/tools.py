@@ -216,6 +216,28 @@ def _rewrite_note_file(settings: Settings, f: Path, lines: list[str]) -> None:
     target.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def prune_note_bullets(settings: Settings, needle: str) -> int:
+    """Remove markdown note bullets containing ``needle``. Returns lines pruned."""
+    q_lower = needle.strip().lower()
+    if not q_lower:
+        return 0
+    pruned = 0
+    for f in _list_note_files(settings):
+        try:
+            lines = f.read_text(encoding="utf-8").splitlines()
+            kept = [
+                line
+                for line in lines
+                if not (line.strip().startswith("- ") and q_lower in line.lower())
+            ]
+            if len(kept) != len(lines):
+                _rewrite_note_file(settings, f, kept)
+                pruned += len(lines) - len(kept)
+        except OSError as exc:
+            logger.debug("could not clean note file %s: %s", f.name, exc)
+    return pruned
+
+
 def _notes_index(settings: Settings) -> list[dict[str, str]]:
     out: list[dict[str, str]] = []
     for f in _list_note_files(settings):
@@ -237,6 +259,25 @@ def _notes_index(settings: Settings) -> list[dict[str, str]]:
             logger.debug("failed reading note %s: %s", f.name, exc)
         out.append({"file": f.name, "topic": f.stem, "description": desc or "(no description)"})
     return out
+
+
+def _current_conversation(ctx: ToolContext) -> str:
+    """Best-effort conversation key for a tool turn.
+
+    ``Agent.reply`` sets this explicitly. The fallback matters for approval
+    cards, which rebuild a ToolContext from the pending action without the
+    original field.
+    """
+    explicit = str(getattr(ctx, "conversation", "") or "")
+    if explicit:
+        return explicit
+    if ctx.is_dm:
+        if ctx.thread_ts:
+            return f"dm:{ctx.user_id}:{ctx.thread_ts}"
+        return f"dm:{ctx.user_id}"
+    if ctx.channel_id:
+        return f"ch:{ctx.channel_id}:{ctx.thread_ts or ''}"
+    return ""
 
 
 def get_user_memory_prompt(db: Database | None, settings: Settings, user_id: str) -> str:
@@ -303,6 +344,7 @@ class ToolContext:
     loaded_tools: set[str] = field(default_factory=set)
     delegate_depth: int = 0
     approval_token: str = ""
+    conversation: str = ""
 
 
 class _TextExtractor(HTMLParser):
@@ -1475,15 +1517,24 @@ class Toolbox:
             ),
             tool(
                 "forget",
-                "Delete a stored memory, note, or rule by id, query, or topic. Owner/admin only.",
+                "Delete stored memory: notes/rules, the last N turns in this chat, or stored turns and notes matching a query. Owner/admin only. This clears the bot's stored memory, not Slack's copy of the messages.",
                 {
                     "note_id": {
                         "type": "integer",
                         "description": "Optional note ID to delete (from active memory or recall).",
                     },
+                    "count": {
+                        "type": "integer",
+                        "description": "Optional number of most recent stored turns to delete from the current conversation (1-200). Use for 'forget the last 10 messages'.",
+                    },
                     "query": {
                         "type": "string",
-                        "description": "Optional text to search and delete from memory/notes.",
+                        "description": "Optional text to search and delete from notes and stored conversation turns. Use for 'forget everything about X'.",
+                    },
+                    "scope": {
+                        "type": "string",
+                        "enum": ["chat", "all"],
+                        "description": "Where a query deletes turns: 'chat' (default, this conversation) or 'all' (every saved conversation). Only use 'all' when the person explicitly says across all chats/everywhere.",
                     },
                     "topic": {
                         "type": "string",
@@ -4021,13 +4072,31 @@ class Toolbox:
         if not _need_private(ctx):
             return _private_denied("delete memory")
         note_id_raw = args.get("note_id")
+        count_raw = args.get("count")
         query = str(args.get("query") or "").strip()
         topic_arg = str(args.get("topic") or "").strip()
+        scope = str(args.get("scope") or "chat").strip().lower()
+        if scope not in {"chat", "all"}:
+            scope = "chat"
 
-        if note_id_raw is None and not query and not topic_arg:
-            return _error("provide note_id, query, or topic to forget")
+        if note_id_raw is None and count_raw is None and not query and not topic_arg:
+            return _error("provide note_id, count, query, or topic to forget")
+
+        count: int | None = None
+        if count_raw is not None:
+            try:
+                count = int(count_raw)
+            except (TypeError, ValueError):
+                return _error(f"invalid count: {count_raw}")
+            if count < 1 or count > 200:
+                return _error("count must be between 1 and 200")
+
+        conversation = _current_conversation(ctx)
+        if (count is not None or (query and scope == "chat")) and not conversation:
+            return _error("could not tell which chat this is; try again from a DM or thread")
 
         deleted_items: list[str] = []
+        deleted_turns = False
 
         if note_id_raw is not None:
             try:
@@ -4040,21 +4109,22 @@ class Toolbox:
                 ctx.db.delete_note(nid)
                 deleted_items.append(f"note #{nid}")
                 clean_target = re.sub(r"^\[.*?\]\s*", "", text_to_prune).strip().lower()
-                for f in _list_note_files(ctx.settings):
-                    try:
-                        content = f.read_text(encoding="utf-8")
-                        lines = content.splitlines()
-                        kept = [
-                            line
-                            for line in lines
-                            if not (line.strip().startswith("- ") and clean_target in line.lower())
-                        ]
-                        if len(kept) != len(lines):
-                            _rewrite_note_file(ctx.settings, f, kept)
-                    except OSError as exc:
-                        logger.debug("could not clean note file %s: %s", f.name, exc)
+                md_pruned = prune_note_bullets(ctx.settings, clean_target)
+                if md_pruned:
+                    deleted_items.append(
+                        f"{md_pruned} matching bullet lines from markdown notes"
+                    )
             else:
                 return _error(f"no note found with id #{nid}")
+
+        if count is not None:
+            removed = ctx.db.delete_recent_messages(
+                conversation, count, exclude_newest_user=True
+            )
+            if removed:
+                deleted_turns = True
+                noun = "turn" if removed == 1 else "turns"
+                deleted_items.append(f"{removed} recent stored {noun} from this chat")
 
         if topic_arg:
             topic = _sanitize_topic(topic_arg)
@@ -4065,36 +4135,36 @@ class Toolbox:
                     deleted_items.append(f"file notes/{topic}.md")
                 except OSError as exc:
                     return _error(f"failed to delete notes/{topic}.md: {exc}")
-            count = ctx.db.delete_notes_matching(f"[{topic}]")
-            if count:
-                deleted_items.append(f"{count} database notes with topic [{topic}]")
+            note_count = ctx.db.delete_notes_matching(f"[{topic}]")
+            if note_count:
+                deleted_items.append(f"{note_count} database notes with topic [{topic}]")
 
         if query:
-            count = ctx.db.delete_notes_matching(query)
-            if count:
-                deleted_items.append(f"{count} database notes matching '{query}'")
-            q_lower = query.lower()
-            md_pruned = 0
-            for f in _list_note_files(ctx.settings):
-                try:
-                    content = f.read_text(encoding="utf-8")
-                    lines = content.splitlines()
-                    kept = [
-                        line
-                        for line in lines
-                        if not (line.strip().startswith("- ") and q_lower in line.lower())
-                    ]
-                    if len(kept) != len(lines):
-                        md_pruned += len(lines) - len(kept)
-                        _rewrite_note_file(ctx.settings, f, kept)
-                except OSError as exc:
-                    logger.debug("could not clean note file %s: %s", f.name, exc)
+            note_count = ctx.db.delete_notes_matching(query)
+            if note_count:
+                deleted_items.append(f"{note_count} database notes matching '{query}'")
+            md_pruned = prune_note_bullets(ctx.settings, query)
             if md_pruned:
                 deleted_items.append(f"{md_pruned} bullet lines from markdown notes")
+            turn_count = ctx.db.delete_messages_matching(
+                query, conversation if scope == "chat" else None
+            )
+            if turn_count:
+                deleted_turns = True
+                where = "this chat" if scope == "chat" else "all saved chats"
+                noun = "turn" if turn_count == 1 else "turns"
+                deleted_items.append(
+                    f"{turn_count} stored {noun} matching '{query}' from {where}"
+                )
 
         if not deleted_items:
             return "nothing found to forget."
-        return f"forgot: {', '.join(deleted_items)}."
+        suffix = (
+            " stored memory only; slack keeps its own copy of those messages."
+            if deleted_turns
+            else ""
+        )
+        return f"forgot: {', '.join(deleted_items)}.{suffix}"
 
     async def _tool_post_message(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_owner(ctx):

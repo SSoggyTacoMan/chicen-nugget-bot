@@ -638,6 +638,7 @@ class Agent:
             trigger_text=trigger_text[:6000],
             context_text=context[:6000],
             message_ts=message_ts,
+            conversation=conversation,
         )
 
         answer = ""

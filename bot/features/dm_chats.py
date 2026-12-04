@@ -106,6 +106,28 @@ class SecretChat:
         if ts:
             self.bot_messages.append(str(ts))
 
+    def forget_recent(self, count: int) -> int:
+        removed = min(len(self.turns), max(1, int(count)))
+        if removed:
+            del self.turns[-removed:]
+        self.last_used = time.monotonic()
+        return removed
+
+    def forget_matching(self, query: str) -> int:
+        needle = query.strip().lower()
+        if not needle:
+            return 0
+        kept = [
+            turn
+            for turn in self.turns
+            if needle not in str(turn.get("text") or "").lower()
+        ]
+        removed = len(self.turns) - len(kept)
+        if removed:
+            self.turns[:] = kept
+        self.last_used = time.monotonic()
+        return removed
+
     def clear(self) -> None:
         self.turns.clear()
         self.bot_messages.clear()

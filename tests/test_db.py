@@ -119,6 +119,42 @@ def test_clear_ai_history(tmp_path):
     assert db.history("ch:C2:333", 10)
 
 
+def test_delete_recent_and_matching_messages(tmp_path):
+    db = make_db(tmp_path)
+    first = db.add_message("dm:U1", "user", "U1", "hello")
+    db.add_message("dm:U1", "assistant", "B1", "hi")
+    db.add_message("dm:U1", "user", "U1", "secret project x")
+    db.add_message("dm:U1", "assistant", "B1", "noted")
+    db.add_message("ch:C1:111", "user", "U1", "secret project x elsewhere")
+
+    db.add_memory_vector(first, "dm:U1", "user", "U1", "hello", "m", [1.0, 0.0])
+
+    # "forget the last 10" should not count the request itself.
+    db.add_message("dm:U2", "user", "U2", "old")
+    db.add_message("dm:U2", "assistant", "B1", "answer")
+    db.add_message("dm:U2", "user", "U2", "forget the last 1 message")
+    assert (
+        db.delete_recent_messages("dm:U2", 1, exclude_newest_user=True) == 1
+    )
+    assert [row["text"] for row in db.history("dm:U2", 10)] == [
+        "old",
+        "forget the last 1 message",
+    ]
+
+    assert db.delete_recent_messages("dm:U1", 2) == 2
+    assert [row["text"] for row in db.history("dm:U1", 10)] == [
+        "hello",
+        "hi",
+    ]
+    assert db.count_memory_vectors("m") == 1
+    db.add_message("dm:U1", "user", "U1", "secret project x later")
+    assert db.delete_messages_matching("secret project", "ch:C1:111") == 1
+    assert db.history("ch:C1:111", 10) == []
+    assert db.delete_messages_matching("secret project") == 1
+    assert [row["text"] for row in db.history("dm:U1", 10)] == ["hello", "hi"]
+    assert db.count_memory_vectors("m") == 1
+
+
 def test_notes_crud_and_matching(tmp_path):
     db = make_db(tmp_path)
     id1 = db.add_note("U1", "likes chocolate")

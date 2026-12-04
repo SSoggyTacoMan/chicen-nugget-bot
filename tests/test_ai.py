@@ -2385,7 +2385,54 @@ def test_forget_tool_and_memory_injection(tmp_path):
         guest_forget = await box.execute("forget", {"query": "anything"}, ctx_guest)
         assert "only the owner/admin" in guest_forget
 
-        # 6. Verify Agent.reply memory injection
+        # 6. Forget the last N stored turns, not counting the request itself
+        for role, text in [
+            ("user", "one"),
+            ("assistant", "two"),
+            ("user", "three"),
+            ("assistant", "four"),
+            ("user", "forget the last two messages"),
+        ]:
+            db.add_message(
+                "dm:U_OWNER",
+                role,
+                "U_OWNER" if role == "user" else "U_BOT",
+                text,
+            )
+        forget_count = await box.execute("forget", {"count": 2}, ctx_owner)
+        assert "2 recent stored turns" in forget_count
+        assert [row["text"] for row in db.history("dm:U_OWNER", 10)] == [
+            "one",
+            "two",
+            "forget the last two messages",
+        ]
+        assert "between 1 and 200" in await box.execute(
+            "forget", {"count": 0}, ctx_owner
+        )
+
+        # 7. Forget stored turns matching a query in this chat
+        db.add_message("dm:U_OWNER", "user", "U_OWNER", "project atlas details")
+        db.add_message("dm:U_OWNER", "assistant", "U_BOT", "noted project atlas")
+        forget_chat = await box.execute(
+            "forget", {"query": "project atlas"}, ctx_owner
+        )
+        assert "2 stored turns matching 'project atlas'" in forget_chat
+        assert "slack keeps its own copy" in forget_chat
+        assert [row["text"] for row in db.history("dm:U_OWNER", 10)] == [
+            "one",
+            "two",
+            "forget the last two messages",
+        ]
+
+        # 8. scope=all removes matches from other conversations
+        db.add_message("ch:C1:111", "user", "U_GUEST", "project atlas leak")
+        forget_all = await box.execute(
+            "forget", {"query": "project atlas", "scope": "all"}, ctx_owner
+        )
+        assert "1 stored turn matching 'project atlas' from all saved chats" in forget_all
+        assert db.history("ch:C1:111", 10) == []
+
+        # 9. Verify Agent.reply memory injection
         client = AsyncMock()
         client.conversations_info = AsyncMock(return_value={"channel": {"name": "general", "is_private": False}})
         agent = Agent(settings, db, client=client, user_client=None, bot_user_id="U_BOT")

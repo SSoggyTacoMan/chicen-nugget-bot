@@ -234,18 +234,37 @@ async def _fetch_transcript(client, channel: str, limit: int) -> list[str]:
 
 
 # ------------------------------------------------------------------- /forget
+def _forget_query(raw: str) -> tuple[str, bool]:
+    """Split 'everything about X' into (query, all_conversations)."""
+    match = re.match(
+        r"^(?:(everything|all)\s+about|about)\b\s*(.*)$", raw, re.IGNORECASE
+    )
+    if match:
+        return match.group(2).strip(), bool(match.group(1))
+    return raw.strip(), False
+
+
+def _forget_count(raw: str) -> int | None:
+    if not raw.isdigit():
+        return None
+    return int(raw)
+
+
 async def cmd_forget(ack, command, client) -> None:
     await ack()
     channel = command["channel_id"]
     user = command["user_id"]
     settings = runtime.settings
+    raw = (command.get("text") or "").strip()
+    target = raw.lower()
+
     if channel.startswith("D"):
         from bot.features import dm_chats
 
         db = runtime.db
-        target = (command.get("text") or "").strip().lower()
         if target in {"all", "*", "everything"}:
-            cleared = db.clear_history_prefix(f"dm:{user}")
+            cleared = db.clear_history(f"dm:{user}")
+            cleared += db.clear_history_prefix(f"dm:{user}:")
             cleared += dm_chats.clear_all_secret(user)
             for row in db.secret_threads(user, limit=100):
                 db.unmark_secret_thread(user, str(row["thread_ts"]))
@@ -257,8 +276,41 @@ async def cmd_forget(ack, command, client) -> None:
                 f"wiped *{cleared}* stored turns from every DM chat. notes are untouched. :broom:",
             )
             return
+
         active = db.active_dm_chat(user)
+        label = "this chat" if active else "our DM"
         if active and db.is_secret_thread(user, active):
+            chat = dm_chats.secret_chat(user, str(active))
+            if raw:
+                count = _forget_count(raw)
+                if count is not None:
+                    if count < 1 or count > 200:
+                        await post_ephemeral(
+                            client, channel, user, "give me a number between 1 and 200."
+                        )
+                        return
+                    removed = chat.forget_recent(count) if chat else 0
+                    await post_ephemeral(
+                        client,
+                        channel,
+                        user,
+                        f"wiped *{removed}* recent in-memory turns from this secret chat.",
+                    )
+                    return
+                query, _ = _forget_query(raw)
+                if not query:
+                    await post_ephemeral(
+                        client, channel, user, "tell me what to forget, e.g. `/nugget forget about coffee`."
+                    )
+                    return
+                removed = chat.forget_matching(query) if chat else 0
+                await post_ephemeral(
+                    client,
+                    channel,
+                    user,
+                    f"wiped *{removed}* in-memory turns matching '{query}' from this secret chat.",
+                )
+                return
             cleared = dm_chats.clear_secret(user, active)
             await post_ephemeral(
                 client,
@@ -268,9 +320,63 @@ async def cmd_forget(ack, command, client) -> None:
                 "it is still active; `/nugget end` also closes it.",
             )
             return
+
         conversation = f"dm:{user}:{active}" if active else f"dm:{user}"
+        count = _forget_count(raw)
+        if count is not None:
+            if count < 1 or count > 200:
+                await post_ephemeral(
+                    client, channel, user, "give me a number between 1 and 200."
+                )
+                return
+            cleared = db.delete_recent_messages(conversation, count)
+            await post_ephemeral(
+                client,
+                channel,
+                user,
+                f"wiped *{cleared}* most recent stored turns from {label}. "
+                "notes are untouched. :broom:",
+            )
+            return
+        if raw:
+            query, all_scope = _forget_query(raw)
+            if not query:
+                await post_ephemeral(
+                    client, channel, user, "tell me what to forget, e.g. `/nugget forget about coffee`."
+                )
+                return
+            from bot.ai.tools import prune_note_bullets
+
+            notes = db.delete_notes_matching(query)
+            turns = db.delete_messages_matching(
+                query, None if all_scope else conversation
+            )
+            md_pruned = prune_note_bullets(settings, query)
+            parts: list[str] = []
+            if turns:
+                parts.append(f"*{turns}* stored turns")
+            if notes:
+                parts.append(f"*{notes}* notes")
+            if md_pruned:
+                parts.append(f"*{md_pruned}* note lines")
+            where = "every saved chat" if all_scope else label
+            if parts:
+                await post_ephemeral(
+                    client,
+                    channel,
+                    user,
+                    f"wiped {' and '.join(parts)} matching '{query}' from {where}. "
+                    "slack still keeps its own copy. :broom:",
+                )
+            else:
+                await post_ephemeral(
+                    client,
+                    channel,
+                    user,
+                    f"nothing matching '{query}' found in {where}.",
+                )
+            return
         cleared = db.clear_history(conversation)
-        label = "this chat" if active else "our DM"
         await post_ephemeral(
             client,
             channel,
@@ -278,8 +384,68 @@ async def cmd_forget(ack, command, client) -> None:
             f"wiped *{cleared}* stored turns from {label}. notes are untouched. :broom:",
         )
         return
+
     if not settings.is_admin(user):
         await post_ephemeral(client, channel, user, "only admins can wipe channel memory.")
+        return
+    thread_ts = str(command.get("thread_ts") or "").strip()
+    conversation = f"ch:{channel}:{thread_ts}" if thread_ts else ""
+    count = _forget_count(raw)
+    if count is not None:
+        if not conversation:
+            await post_ephemeral(
+                client, channel, user, "run this inside the thread you want to trim."
+            )
+            return
+        if count < 1 or count > 200:
+            await post_ephemeral(
+                client, channel, user, "give me a number between 1 and 200."
+            )
+            return
+        cleared = runtime.db.delete_recent_messages(conversation, count)
+        await post_ephemeral(
+            client,
+            channel,
+            user,
+            f"wiped *{cleared}* most recent stored turns from this thread. :broom:",
+        )
+        return
+    if raw:
+        query, _ = _forget_query(raw)
+        if not conversation or not query:
+            await post_ephemeral(
+                client,
+                channel,
+                user,
+                "run this inside a thread, or use `/nugget forget` to wipe the whole channel.",
+            )
+            return
+        from bot.ai.tools import prune_note_bullets
+
+        notes = runtime.db.delete_notes_matching(query)
+        turns = runtime.db.delete_messages_matching(query, conversation)
+        md_pruned = prune_note_bullets(settings, query)
+        parts: list[str] = []
+        if turns:
+            parts.append(f"*{turns}* stored turns")
+        if notes:
+            parts.append(f"*{notes}* notes")
+        if md_pruned:
+            parts.append(f"*{md_pruned}* note lines")
+        if parts:
+            await post_ephemeral(
+                client,
+                channel,
+                user,
+                f"wiped {' and '.join(parts)} matching '{query}' from this thread. :broom:",
+            )
+        else:
+            await post_ephemeral(
+                client,
+                channel,
+                user,
+                f"nothing matching '{query}' found in this thread.",
+            )
         return
     cleared = runtime.db.clear_history_prefix(f"ch:{channel}:")
     await post_ephemeral(

@@ -170,6 +170,66 @@ def test_nugget_command_posts_with_the_active_identity():
     asyncio.run(run())
 
 
+def test_forget_command_trims_recent_and_topic_turns(tmp_path, monkeypatch):
+    from bot.db import Database
+    from bot.features import ai_commands
+    from bot.runtime import runtime
+
+    db = Database(str(tmp_path / "forget.db"))
+    db.init()
+    settings = MagicMock()
+    settings.data_dir = tmp_path
+    settings.is_admin.return_value = True
+    old = (runtime.db, runtime.settings)
+    runtime.db, runtime.settings = db, settings
+    posted = []
+
+    async def fake_post_ephemeral(client, channel, user, text):
+        posted.append(text)
+
+    monkeypatch.setattr(ai_commands, "post_ephemeral", fake_post_ephemeral)
+    try:
+        db.set_active_dm_chat("U_OWNER", "111.222")
+        conversation = "dm:U_OWNER:111.222"
+        db.add_message(conversation, "user", "U_OWNER", "one")
+        db.add_message(conversation, "assistant", "U_BOT", "two")
+        db.add_message(conversation, "user", "U_OWNER", "three")
+
+        asyncio.run(
+            ai_commands.cmd_forget(
+                AsyncMock(),
+                {"channel_id": "D1", "user_id": "U_OWNER", "text": "2"},
+                AsyncMock(),
+            )
+        )
+        assert "wiped *2* most recent stored turns" in posted[-1]
+        assert [row["text"] for row in db.history(conversation, 10)] == ["one"]
+
+        db.add_message(conversation, "user", "U_OWNER", "coffee order")
+        db.add_message(conversation, "assistant", "U_BOT", "noted coffee")
+        db.add_message("dm:U_OWNER:999.888", "user", "U_OWNER", "coffee elsewhere")
+        db.add_note("U_OWNER", "likes coffee")
+
+        asyncio.run(
+            ai_commands.cmd_forget(
+                AsyncMock(),
+                {
+                    "channel_id": "D1",
+                    "user_id": "U_OWNER",
+                    "text": "everything about coffee",
+                },
+                AsyncMock(),
+            )
+        )
+        assert "matching 'coffee'" in posted[-1]
+        assert "every saved chat" in posted[-1]
+        assert [row["text"] for row in db.history(conversation, 10)] == ["one"]
+        assert db.history("dm:U_OWNER:999.888", 10) == []
+        assert db.search_notes("coffee") == []
+    finally:
+        runtime.db, runtime.settings = old
+
+
 def test_dm_reminders_deliver_as_boi(monkeypatch):
     from bot.features import scheduler
     from bot.runtime import runtime

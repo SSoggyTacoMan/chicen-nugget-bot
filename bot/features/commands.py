@@ -145,6 +145,8 @@ HELP = """*{bot}: everything lives under `/nugget`*
 • `/nugget budget` - admin: today's ai spend and limits
 • `/nugget memory [status|search|backfill]` - admin: semantic memory
 • `/nugget forget` - wipe stored ai memory for this chat (DM or channel)
+• `/nugget forget 10` - wipe the last 10 stored turns in this chat/thread
+• `/nugget forget everything about <topic>` - wipe matching notes and turns
 • `/nugget forget all` - wipe every DM chat in your DMs
 
 *tasks*
