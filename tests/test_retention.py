@@ -1,0 +1,188 @@
+import asyncio
+import logging
+import time
+from types import SimpleNamespace
+
+from bot.db import Database
+from bot.features import retention
+from bot.runtime import runtime
+
+
+def _settings(tmp_path) -> SimpleNamespace:
+    return SimpleNamespace(
+        sandbox_dir=tmp_path / "sandboxes",
+        browser_dir=tmp_path / "browser",
+        log_dir=tmp_path / "logs",
+        data_dir=tmp_path / "data",
+        db_path=tmp_path / "data" / "bot.db",
+        sandbox_max_workspaces=5,
+        sandbox_exec_timeout=30,
+        sandbox_max_exec_timeout=60,
+        memory_retention_days=180,
+        sandbox_ttl_days=7,
+        storage_min_free_gb=1.0,
+    )
+
+
+def _db(tmp_path) -> Database:
+    settings = _settings(tmp_path)
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    db = Database(str(settings.db_path))
+    db.init()
+    return db
+
+
+def test_human_sizes_round_to_the_nearest_unit():
+    assert retention._human(0) == "0.0B"
+    assert retention._human(1023) == "1023.0B"
+    assert retention._human(1024) == "1.0KB"
+    assert retention._human(1024**3) == "1.0GB"
+    assert retention._human(1024**4) == "1.0TB"
+    assert retention._human(1024**5) == "1024.0TB"
+
+
+def test_dir_size_counts_files_but_not_symlinks(tmp_path):
+    root = tmp_path / "root"
+    (root / "nested").mkdir(parents=True)
+    (root / "a.txt").write_text("12345", encoding="utf-8")
+    (root / "nested" / "b.txt").write_text("123", encoding="utf-8")
+    (root / "link").symlink_to(root / "a.txt")
+
+    assert retention._dir_size(root) == 8
+    assert retention._dir_size(tmp_path / "missing") == 0
+
+
+def test_config_helpers_fall_back_on_missing_and_invalid_values(tmp_path):
+    db = _db(tmp_path)
+    assert retention._cfg_int(None, "missing", 7) == 7
+    assert retention._cfg_int(db, "missing", 7) == 7
+    assert retention._cfg_float(db, "missing", 1.5) == 1.5
+
+    db.kv_set("config:memory_retention_days", "30")
+    db.kv_set("config:storage_min_free_gb", "2.5")
+    assert retention._cfg_int(db, "memory_retention_days", 180) == 30
+    assert retention._cfg_float(db, "storage_min_free_gb", 1.0) == 2.5
+
+    db.kv_set("config:memory_retention_days", "not-a-number")
+    db.kv_set("config:storage_min_free_gb", "")
+    assert retention._cfg_int(db, "memory_retention_days", 180) == 180
+    assert retention._cfg_float(db, "storage_min_free_gb", 1.0) == 1.0
+
+
+def test_prune_now_reports_counts_and_removes_old_backups(tmp_path, monkeypatch):
+    settings = _settings(tmp_path)
+    db = _db(tmp_path)
+    (settings.data_dir / "bot.db.bak.old").write_text("old", encoding="utf-8")
+    old = time.time() - 8 * 86400
+    (settings.data_dir / "bot.db.bak.old").touch()
+    import os
+
+    os.utime(settings.data_dir / "bot.db.bak.old", (old, old))
+    (settings.data_dir / "bot.db.bak.new").write_text("new", encoding="utf-8")
+
+    monkeypatch.setattr(
+        "bot.features.dm_chats.prune_secret", lambda: None
+    )
+    result = retention.prune_now(db, settings)
+    assert result["messages"] == 0
+    assert result["vectors"] == 0
+    assert result["sandboxes"] == 0
+    assert result["backups"] == 1
+    assert not (settings.data_dir / "bot.db.bak.old").exists()
+    assert (settings.data_dir / "bot.db.bak.new").exists()
+
+
+def test_storage_report_lists_the_important_paths(tmp_path):
+    settings = _settings(tmp_path)
+    db = _db(tmp_path)
+    (settings.data_dir / "note.txt").write_text("hello", encoding="utf-8")
+
+    report = retention.storage_report(settings, db)
+    assert "*storage*" in report
+    assert "bot.db" in report
+    assert "sandboxes:" in report
+    assert "retention: history 180d · sandboxes 7d" in report
+
+
+def test_tick_prunes_once_per_day_and_warns_on_low_disk(
+    tmp_path, monkeypatch, caplog
+):
+    settings = _settings(tmp_path)
+    db = _db(tmp_path)
+    monkeypatch.setattr(retention, "runtime_db", lambda: db)
+    monkeypatch.setattr(retention, "runtime_settings", lambda: settings)
+    monkeypatch.setattr(retention, "_last_day", "")
+    prune_calls = []
+
+    def prune(*_args):
+        prune_calls.append(True)
+        return {
+            "messages": 1,
+            "vectors": 0,
+            "usage_rows": 0,
+            "reminders": 0,
+            "scheduled_tasks": 0,
+            "pending_actions": 0,
+            "anchor_proposals": 0,
+            "sandboxes": 0,
+            "backups": 0,
+            "dm_chats": 0,
+            "secret_markers": 0,
+        }
+
+    monkeypatch.setattr(retention, "prune_now", prune)
+    monkeypatch.setattr(
+        retention.shutil,
+        "disk_usage",
+        lambda _path: SimpleNamespace(free=10 * 1024**3),
+    )
+
+    with caplog.at_level(logging.INFO):
+        asyncio.run(retention.tick())
+    assert len(prune_calls) == 1
+    assert "storage prune" in caplog.text
+    assert retention._last_day
+
+    # A second tick on the same day does nothing.
+    asyncio.run(retention.tick())
+    assert len(prune_calls) == 1
+
+    monkeypatch.setattr(retention, "_last_day", "")
+    monkeypatch.setattr(
+        retention.shutil,
+        "disk_usage",
+        lambda _path: SimpleNamespace(free=0),
+    )
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(retention.tick())
+    assert "low disk" in caplog.text
+
+
+def test_tick_does_nothing_without_runtime_state(monkeypatch):
+    monkeypatch.setattr(retention, "runtime_db", lambda: None)
+    monkeypatch.setattr(retention, "runtime_settings", lambda: None)
+    monkeypatch.setattr(retention, "_last_day", "")
+    asyncio.run(retention.tick())
+    assert retention._last_day == ""
+
+
+def test_tick_keeps_the_day_marker_when_pruning_fails(tmp_path, monkeypatch):
+    settings = _settings(tmp_path)
+    monkeypatch.setattr(retention, "runtime_db", lambda: _db(tmp_path))
+    monkeypatch.setattr(retention, "runtime_settings", lambda: settings)
+    monkeypatch.setattr(retention, "_last_day", "")
+    monkeypatch.setattr(
+        retention, "prune_now", lambda *_args: (_ for _ in ()).throw(RuntimeError("boom"))
+    )
+    asyncio.run(retention.tick())
+    assert retention._last_day == ""
+
+
+def test_runtime_helpers_use_the_process_runtime(tmp_path):
+    old_db, old_settings = runtime.db, runtime.settings
+    try:
+        runtime.db, runtime.settings = "db", "settings"
+        assert retention.runtime_db() == "db"
+        assert retention.runtime_settings() == "settings"
+    finally:
+        runtime.db, runtime.settings = old_db, old_settings

@@ -1,0 +1,79 @@
+import logging
+from types import SimpleNamespace
+
+from bot import logging_setup
+
+
+def test_setup_logging_is_idempotent_and_writes_a_file(tmp_path, monkeypatch):
+    root = logging.getLogger()
+    old_handlers = list(root.handlers)
+    old_level = root.level
+    old_configured = logging_setup._CONFIGURED
+    old_levels = {
+        name: logging.getLogger(name).level
+        for name in ("slack_bolt", "slack_sdk", "httpx", "openai")
+    }
+    try:
+        for handler in list(root.handlers):
+            root.removeHandler(handler)
+        logging_setup._CONFIGURED = False
+        monkeypatch.setattr(
+            logging_setup, "settings", SimpleNamespace(log_dir=tmp_path)
+        )
+
+        logging_setup.setup_logging()
+        added = [handler for handler in root.handlers if handler not in old_handlers]
+        assert len(added) == 2
+        assert logging_setup._CONFIGURED is True
+        assert (tmp_path / "bot.log").exists()
+
+        logging.getLogger("bot.test").info("hello from the test")
+        assert "hello from the test" in (tmp_path / "bot.log").read_text(
+            encoding="utf-8"
+        )
+
+        logging_setup.setup_logging()
+        assert len([handler for handler in root.handlers if handler not in old_handlers]) == 2
+        assert logging.getLogger("slack_bolt").level == logging.WARNING
+        assert logging.getLogger("slack_sdk").level == logging.WARNING
+        assert logging.getLogger("httpx").level == logging.WARNING
+        assert logging.getLogger("openai").level == logging.WARNING
+    finally:
+        for handler in list(root.handlers):
+            if handler not in old_handlers:
+                root.removeHandler(handler)
+                handler.close()
+        for handler in old_handlers:
+            if handler not in root.handlers:
+                root.addHandler(handler)
+        root.setLevel(old_level)
+        logging_setup._CONFIGURED = old_configured
+        for name, level in old_levels.items():
+            logging.getLogger(name).setLevel(level)
+
+
+def test_setup_logging_survives_an_unwritable_log_dir(tmp_path, monkeypatch):
+    root = logging.getLogger()
+    old_handlers = list(root.handlers)
+    old_configured = logging_setup._CONFIGURED
+    blocker = tmp_path / "not-a-directory"
+    blocker.write_text("x", encoding="utf-8")
+    try:
+        for handler in list(root.handlers):
+            root.removeHandler(handler)
+        logging_setup._CONFIGURED = False
+        monkeypatch.setattr(
+            logging_setup, "settings", SimpleNamespace(log_dir=blocker / "logs")
+        )
+        logging_setup.setup_logging()
+        assert logging_setup._CONFIGURED is True
+        assert len(root.handlers) == 1  # console only
+    finally:
+        for handler in list(root.handlers):
+            if handler not in old_handlers:
+                root.removeHandler(handler)
+                handler.close()
+        for handler in old_handlers:
+            if handler not in root.handlers:
+                root.addHandler(handler)
+        logging_setup._CONFIGURED = old_configured
