@@ -123,9 +123,9 @@ def test_hackatime_tick_respects_enabled_and_interval(tmp_path, monkeypatch):
     runtime.client = SimpleNamespace()
     runtime.user_client = None
     try:
-        monkeypatch.setattr(hackatime_watch, "_last_check", 0.0)
+        monkeypatch.setattr(hackatime_watch, "_last_check", -1e9)
         asyncio.run(hackatime_watch.tick())
-        assert hackatime_watch._last_check == 0.0
+        assert hackatime_watch._last_check == -1e9
 
         db.kv_set("config:hackatime_watch", "true")
         db.kv_set("config:hackatime_interval", "300")
@@ -138,7 +138,7 @@ def test_hackatime_tick_respects_enabled_and_interval(tmp_path, monkeypatch):
         asyncio.run(hackatime_watch.tick())
         assert check.await_count == 1
 
-        monkeypatch.setattr(hackatime_watch, "_last_check", 0.0)
+        monkeypatch.setattr(hackatime_watch, "_last_check", -1e9)
         check.return_value = 12
         post = AsyncMock()
         monkeypatch.setattr(hackatime_watch, "post", post)
@@ -147,7 +147,7 @@ def test_hackatime_tick_respects_enabled_and_interval(tmp_path, monkeypatch):
         assert "12h" in post.await_args.args[2]
 
         runtime.settings = _settings(owner_user_id="")
-        monkeypatch.setattr(hackatime_watch, "_last_check", 0.0)
+        monkeypatch.setattr(hackatime_watch, "_last_check", -1e9)
         post.reset_mock()
         asyncio.run(hackatime_watch.tick())
         assert post.await_count == 0

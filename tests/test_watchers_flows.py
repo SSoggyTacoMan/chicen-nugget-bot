@@ -69,7 +69,7 @@ def test_github_notifications_baselines_then_reports_new_items(tmp_path, monkeyp
     runtime.db, runtime.settings = db, _settings()
     try:
         db.kv_set("config:watch_github_notifications", "true")
-        monkeypatch.setattr(watchers, "_last_notifications", 0.0)
+        monkeypatch.setattr(watchers, "_last_notifications", -1e9)
         monkeypatch.setattr(watchers, "_github_repo", lambda: ("token", "org/repo"))
         monkeypatch.setattr(watchers.httpx, "AsyncClient", FakeHttp)
         notify = AsyncMock(return_value=True)
@@ -89,7 +89,7 @@ def test_github_notifications_baselines_then_reports_new_items(tmp_path, monkeyp
         assert notify.await_count == 0
         assert watchers._seen(watchers.NOTIFY_SEEN_KEY) == {"n1"}
 
-        monkeypatch.setattr(watchers, "_last_notifications", 0.0)
+        monkeypatch.setattr(watchers, "_last_notifications", -1e9)
         FakeHttp.response = FakeResponse(
             payload=[
                 {
@@ -114,7 +114,7 @@ def test_github_notifications_skips_disabled_and_bad_responses(tmp_path, monkeyp
     old = (runtime.db, runtime.settings)
     runtime.db, runtime.settings = db, _settings()
     try:
-        monkeypatch.setattr(watchers, "_last_notifications", 0.0)
+        monkeypatch.setattr(watchers, "_last_notifications", -1e9)
         asyncio.run(watchers._github_notifications())
 
         db.kv_set("config:watch_github_notifications", "true")
@@ -122,11 +122,11 @@ def test_github_notifications_skips_disabled_and_bad_responses(tmp_path, monkeyp
         asyncio.run(watchers._github_notifications())
 
         monkeypatch.setattr(watchers, "_github_repo", lambda: ("token", "org/repo"))
-        monkeypatch.setattr(watchers, "_last_notifications", 0.0)
+        monkeypatch.setattr(watchers, "_last_notifications", -1e9)
         FakeHttp.response = FakeResponse(status=500)
         asyncio.run(watchers._github_notifications())
 
-        monkeypatch.setattr(watchers, "_last_notifications", 0.0)
+        monkeypatch.setattr(watchers, "_last_notifications", -1e9)
         FakeHttp.response = RuntimeError("offline")
         asyncio.run(watchers._github_notifications())
     finally:
@@ -139,7 +139,7 @@ def test_email_watcher_baselines_then_reports_new_mail(tmp_path, monkeypatch):
     runtime.db, runtime.settings = db, _settings()
     try:
         db.kv_set("config:watch_email", "true")
-        monkeypatch.setattr(watchers, "_last_email", 0.0)
+        monkeypatch.setattr(watchers, "_last_email", -1e9)
         monkeypatch.setattr(
             watchers.integrations,
             "imap_config",
@@ -157,7 +157,7 @@ def test_email_watcher_baselines_then_reports_new_mail(tmp_path, monkeypatch):
         assert notify.await_count == 0
         assert watchers._seen(watchers.EMAIL_SEEN_KEY) == {"1"}
 
-        monkeypatch.setattr(watchers, "_last_email", 0.0)
+        monkeypatch.setattr(watchers, "_last_email", -1e9)
         monkeypatch.setattr(
             watchers,
             "_fetch_unseen",
@@ -180,7 +180,7 @@ def test_email_watcher_skips_unconfigured_and_handles_failures(tmp_path, monkeyp
     old = (runtime.db, runtime.settings)
     runtime.db, runtime.settings = db, _settings()
     try:
-        monkeypatch.setattr(watchers, "_last_email", 0.0)
+        monkeypatch.setattr(watchers, "_last_email", -1e9)
         asyncio.run(watchers._email())
 
         db.kv_set("config:watch_email", "true")
@@ -215,7 +215,7 @@ def test_email_watcher_falls_back_when_fetched_messages_are_missing(
     try:
         db.kv_set("config:watch_email", "true")
         db.kv_set(watchers.EMAIL_SEEN_KEY, json.dumps(["0"]))
-        monkeypatch.setattr(watchers, "_last_email", 0.0)
+        monkeypatch.setattr(watchers, "_last_email", -1e9)
         monkeypatch.setattr(
             watchers.integrations,
             "imap_config",
@@ -241,7 +241,7 @@ def test_urls_watcher_records_baseline_and_reports_changes(tmp_path, monkeypatch
     runtime.db, runtime.settings = db, _settings()
     try:
         db.kv_set("config:watch_urls", "https://a.example,https://b.example")
-        monkeypatch.setattr(watchers, "_last_urls", 0.0)
+        monkeypatch.setattr(watchers, "_last_urls", -1e9)
         up = AsyncMock(return_value=True)
         monkeypatch.setattr(watchers, "_url_up", up)
         notify = AsyncMock(return_value=True)
@@ -252,7 +252,7 @@ def test_urls_watcher_records_baseline_and_reports_changes(tmp_path, monkeypatch
         state = json.loads(db.kv_get(watchers.URL_STATE_KEY))
         assert state == {"https://a.example": True, "https://b.example": True}
 
-        monkeypatch.setattr(watchers, "_last_urls", 0.0)
+        monkeypatch.setattr(watchers, "_last_urls", -1e9)
         up.side_effect = [False, True]
         asyncio.run(watchers._urls())
         assert notify.await_count == 1
@@ -260,7 +260,7 @@ def test_urls_watcher_records_baseline_and_reports_changes(tmp_path, monkeypatch
         state = json.loads(db.kv_get(watchers.URL_STATE_KEY))
         assert state["https://a.example"] is False
 
-        monkeypatch.setattr(watchers, "_last_urls", 0.0)
+        monkeypatch.setattr(watchers, "_last_urls", -1e9)
         up.side_effect = [True, True]
         asyncio.run(watchers._urls())
         assert notify.await_count == 2
@@ -276,7 +276,7 @@ def test_urls_watcher_ignores_invalid_urls_and_corrupt_state(tmp_path, monkeypat
     try:
         db.kv_set("config:watch_urls", "ftp://bad.example,https://good.example")
         db.kv_set(watchers.URL_STATE_KEY, "not json")
-        monkeypatch.setattr(watchers, "_last_urls", 0.0)
+        monkeypatch.setattr(watchers, "_last_urls", -1e9)
         up = AsyncMock(return_value=True)
         monkeypatch.setattr(watchers, "_url_up", up)
         asyncio.run(watchers._urls())
@@ -286,7 +286,7 @@ def test_urls_watcher_ignores_invalid_urls_and_corrupt_state(tmp_path, monkeypat
 
         # No configured URLs is a no-op.
         db.kv_set("config:watch_urls", "")
-        monkeypatch.setattr(watchers, "_last_urls", 0.0)
+        monkeypatch.setattr(watchers, "_last_urls", -1e9)
         up.reset_mock()
         asyncio.run(watchers._urls())
         assert up.await_count == 0

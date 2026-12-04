@@ -135,7 +135,7 @@ def test_github_ci_baselines_then_reports_failures(tmp_path, monkeypatch):
     runtime.db, runtime.settings = db, _settings()
     try:
         db.kv_set("config:watch_github_ci", "true")
-        monkeypatch.setattr(watchers, "_last_ci", 0.0)
+        monkeypatch.setattr(watchers, "_last_ci", -1e9)
         monkeypatch.setattr(watchers, "_github_repo", lambda: ("token", "org/repo"))
         notify = AsyncMock(return_value=True)
         monkeypatch.setattr(watchers, "_notify", notify)
@@ -169,7 +169,7 @@ def test_github_ci_baselines_then_reports_failures(tmp_path, monkeypatch):
         assert notify.await_count == 0
         assert watchers._seen(watchers.CI_SEEN_KEY) == {"1", "2"}
 
-        monkeypatch.setattr(watchers, "_last_ci", 0.0)
+        monkeypatch.setattr(watchers, "_last_ci", -1e9)
 
         class FailureResponse(Response):
             def json(self):
@@ -197,7 +197,7 @@ def test_github_ci_skips_disabled_missing_repo_and_errors(tmp_path, monkeypatch)
     old = (runtime.db, runtime.settings)
     runtime.db, runtime.settings = db, _settings()
     try:
-        monkeypatch.setattr(watchers, "_last_ci", 0.0)
+        monkeypatch.setattr(watchers, "_last_ci", -1e9)
         asyncio.run(watchers._github_ci())
 
         db.kv_set("config:watch_github_ci", "true")
@@ -205,7 +205,7 @@ def test_github_ci_skips_disabled_missing_repo_and_errors(tmp_path, monkeypatch)
         asyncio.run(watchers._github_ci())
 
         monkeypatch.setattr(watchers, "_github_repo", lambda: ("token", "org/repo"))
-        monkeypatch.setattr(watchers, "_last_ci", 0.0)
+        monkeypatch.setattr(watchers, "_last_ci", -1e9)
 
         class BrokenHttp:
             def __init__(self, *args, **kwargs):

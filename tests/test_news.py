@@ -163,9 +163,9 @@ def test_tick_respects_the_enabled_flag_interval_and_posts_new_items(
     runtime.user_client = None
     runtime.client = SimpleNamespace()
     try:
-        monkeypatch.setattr(news, "_last_check", 0.0)
+        monkeypatch.setattr(news, "_last_check", -1e9)
         asyncio.run(news.tick())
-        assert news._last_check == 0.0
+        assert news._last_check == -1e9
 
         db.kv_set("config:news", "true")
         db.kv_set("config:news_interval", "120")
@@ -181,7 +181,7 @@ def test_tick_respects_the_enabled_flag_interval_and_posts_new_items(
         asyncio.run(news.tick())
         assert check.await_count == 1  # throttled
 
-        monkeypatch.setattr(news, "_last_check", 0.0)
+        monkeypatch.setattr(news, "_last_check", -1e9)
         check.return_value = [
             {"guid": f"g{i}", "title": f"T{i}", "link": f"https://example.com/{i}"}
             for i in range(4)
