@@ -155,6 +155,35 @@ def test_delete_recent_and_matching_messages(tmp_path):
     assert db.count_memory_vectors("m") == 1
 
 
+def test_memory_vectors_require_a_live_message(tmp_path):
+    db = make_db(tmp_path)
+    message_id = db.add_message("dm:U1", "user", "U1", "deploy secret")
+    db.clear_history("dm:U1")
+
+    assert (
+        db.add_memory_vector(
+            message_id, "dm:U1", "user", "U1", "deploy secret", "m", [1.0, 0.0]
+        )
+        == 0
+    )
+    assert db.count_memory_vectors("m") == 0
+
+
+def test_search_memory_skips_orphan_vectors(tmp_path):
+    db = make_db(tmp_path)
+    message_id = db.add_message("dm:U1", "user", "U1", "deploy secret")
+    assert (
+        db.add_memory_vector(
+            message_id, "dm:U1", "user", "U1", "deploy secret", "m", [1.0, 0.0]
+        )
+        == 1
+    )
+
+    # Simulate an old crash/race that left the vector behind.
+    db._execute("DELETE FROM messages WHERE id = ?", (message_id,))
+    assert db.search_memory_vectors("m", [1.0, 0.0]) == []
+
+
 def test_notes_crud_and_matching(tmp_path):
     db = make_db(tmp_path)
     id1 = db.add_note("U1", "likes chocolate")

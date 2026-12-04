@@ -170,6 +170,20 @@ def test_nugget_command_posts_with_the_active_identity():
     asyncio.run(run())
 
 
+def test_forget_query_parsing():
+    from bot.features import ai_commands
+
+    assert ai_commands._forget_query("everything about coffee") == ("coffee", True)
+    assert ai_commands._forget_query("all about coffee") == ("coffee", True)
+    assert ai_commands._forget_query("about coffee") == ("coffee", False)
+    assert ai_commands._forget_query("coffee") == ("coffee", False)
+    assert ai_commands._forget_query("about") == ("", False)
+    assert ai_commands._forget_query("everything about coffee\nand tea") == (
+        "coffee\nand tea",
+        True,
+    )
+
+
 def test_forget_command_trims_recent_and_topic_turns(tmp_path, monkeypatch):
     from bot.db import Database
     from bot.features import ai_commands
@@ -180,6 +194,7 @@ def test_forget_command_trims_recent_and_topic_turns(tmp_path, monkeypatch):
     settings = MagicMock()
     settings.data_dir = tmp_path
     settings.is_admin.return_value = True
+    settings.private_access = lambda user: user == "U_OWNER"
     old = (runtime.db, runtime.settings)
     runtime.db, runtime.settings = db, settings
     posted = []
@@ -221,11 +236,158 @@ def test_forget_command_trims_recent_and_topic_turns(tmp_path, monkeypatch):
                 AsyncMock(),
             )
         )
-        assert "matching 'coffee'" in posted[-1]
+        assert "stored turns" in posted[-1]
         assert "every saved chat" in posted[-1]
+        assert "coffee" not in posted[-1]
         assert [row["text"] for row in db.history(conversation, 10)] == ["one"]
         assert db.history("dm:U_OWNER:999.888", 10) == []
         assert db.search_notes("coffee") == []
+    finally:
+        runtime.db, runtime.settings = old
+
+
+def test_forget_command_non_private_user_cannot_touch_other_chats_or_notes(
+    tmp_path, monkeypatch
+):
+    from bot.db import Database
+    from bot.features import ai_commands
+    from bot.runtime import runtime
+
+    db = Database(str(tmp_path / "forget_guest.db"))
+    db.init()
+    settings = MagicMock()
+    settings.data_dir = tmp_path
+    settings.is_admin.return_value = False
+    settings.private_access = lambda user: False
+    old = (runtime.db, runtime.settings)
+    runtime.db, runtime.settings = db, settings
+    posted = []
+
+    async def fake_post_ephemeral(client, channel, user, text):
+        posted.append(text)
+
+    monkeypatch.setattr(ai_commands, "post_ephemeral", fake_post_ephemeral)
+    try:
+        guest_chat = "dm:U_GUEST:222.333"
+        db.set_active_dm_chat("U_GUEST", "222.333")
+        db.add_message(guest_chat, "user", "U_GUEST", "coffee order")
+        db.add_message(guest_chat, "assistant", "U_BOT", "noted coffee")
+        db.add_message("dm:U_OWNER:111.222", "user", "U_OWNER", "coffee secret")
+        db.add_message("dm:U_GUEST:999.888", "user", "U_GUEST", "coffee elsewhere")
+        db.add_note("U_OWNER", "likes coffee")
+        db.add_note("U_GUEST", "guest coffee")
+
+        asyncio.run(
+            ai_commands.cmd_forget(
+                AsyncMock(),
+                {
+                    "channel_id": "D2",
+                    "user_id": "U_GUEST",
+                    "text": "everything about coffee",
+                },
+                AsyncMock(),
+            )
+        )
+
+        assert db.history(guest_chat, 10) == []
+        assert db.history("dm:U_OWNER:111.222", 10)
+        assert db.history("dm:U_GUEST:999.888", 10)
+        assert db.search_notes("coffee")
+        assert "every saved chat" not in posted[-1]
+    finally:
+        runtime.db, runtime.settings = old
+
+
+def test_forget_all_in_a_channel_still_wipes_the_whole_channel(tmp_path, monkeypatch):
+    from bot.db import Database
+    from bot.features import ai_commands
+    from bot.runtime import runtime
+
+    db = Database(str(tmp_path / "forget_channel.db"))
+    db.init()
+    settings = MagicMock()
+    settings.data_dir = tmp_path
+    settings.is_admin.return_value = True
+    settings.private_access = lambda user: False
+    old = (runtime.db, runtime.settings)
+    runtime.db, runtime.settings = db, settings
+    posted = []
+
+    async def fake_post_ephemeral(client, channel, user, text):
+        posted.append(text)
+
+    monkeypatch.setattr(ai_commands, "post_ephemeral", fake_post_ephemeral)
+    try:
+        db.add_message("ch:C1:111", "user", "U1", "thread one")
+        db.add_message("ch:C1:222", "user", "U1", "thread two")
+        db.add_message("ch:C2:333", "user", "U1", "other channel")
+        db.add_note("U_OWNER", "coffee note")
+
+        asyncio.run(
+            ai_commands.cmd_forget(
+                AsyncMock(),
+                {"channel_id": "C1", "user_id": "U_ADMIN", "text": "all"},
+                AsyncMock(),
+            )
+        )
+
+        assert db.history("ch:C1:111", 10) == []
+        assert db.history("ch:C1:222", 10) == []
+        assert db.history("ch:C2:333", 10)
+        assert db.search_notes("coffee")
+        assert "every ai thread" in posted[-1]
+    finally:
+        runtime.db, runtime.settings = old
+
+
+def test_forget_command_handles_mpim_threads(tmp_path, monkeypatch):
+    from bot.db import Database
+    from bot.features import ai_commands
+    from bot.runtime import runtime
+
+    db = Database(str(tmp_path / "forget_mpim.db"))
+    db.init()
+    settings = MagicMock()
+    settings.data_dir = tmp_path
+    settings.is_admin.return_value = True
+    settings.private_access = lambda user: False
+    old = (runtime.db, runtime.settings)
+    runtime.db, runtime.settings = db, settings
+    posted = []
+
+    async def fake_post_ephemeral(client, channel, user, text):
+        posted.append(text)
+
+    monkeypatch.setattr(ai_commands, "post_ephemeral", fake_post_ephemeral)
+    try:
+        db.add_message("mpim:G1:111", "user", "U1", "coffee one")
+        db.add_message("mpim:G1:111", "assistant", "B1", "coffee two")
+        db.add_message("mpim:G1:222", "user", "U1", "coffee three")
+
+        asyncio.run(
+            ai_commands.cmd_forget(
+                AsyncMock(),
+                {
+                    "channel_id": "G1",
+                    "user_id": "U_ADMIN",
+                    "thread_ts": "111",
+                    "text": "about coffee",
+                },
+                AsyncMock(),
+            )
+        )
+        assert db.history("mpim:G1:111", 10) == []
+        assert db.history("mpim:G1:222", 10)
+
+        asyncio.run(
+            ai_commands.cmd_forget(
+                AsyncMock(),
+                {"channel_id": "G1", "user_id": "U_ADMIN", "text": "all"},
+                AsyncMock(),
+            )
+        )
+        assert db.history("mpim:G1:222", 10) == []
+        assert "every ai thread" in posted[-1]
     finally:
         runtime.db, runtime.settings = old
 

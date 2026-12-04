@@ -50,7 +50,7 @@ def test_risky_call_creates_card_and_does_not_run(tmp_path):
     client = AsyncMock()
     client.chat_postMessage.return_value = SimpleNamespace(data={"ts": "9.9"})
     box = Toolbox(MagicMock(), db=db)
-    ctx = _ctx(db, client=client)
+    ctx = _ctx(db, client=client, conversation="ch:C1:1.0")
     result = json.loads(
         asyncio.run(box.execute("sandbox", {"action": "delete", "name": "work"}, ctx))
     )
@@ -59,10 +59,43 @@ def test_risky_call_creates_card_and_does_not_run(tmp_path):
     action = db.pending_action(result["id"])
     assert action["status"] == "pending"
     assert action["tool_name"] == "sandbox"
+    assert json.loads(action["args"])["__conversation"] == "ch:C1:1.0"
     client.chat_postMessage.assert_awaited_once()
     # Cards carry tool arguments, so they go to the requester's DM, not the
     # public channel where the turn happened.
     assert client.chat_postMessage.await_args.kwargs["channel"] == "U1"
+
+
+def test_approval_context_key_cannot_be_spoofed(tmp_path):
+    db = _db(tmp_path)
+    client = AsyncMock()
+    client.chat_postMessage.return_value = SimpleNamespace(data={"ts": "9.9"})
+    box = Toolbox(MagicMock(), db=db)
+    ctx = _ctx(db, client=client, conversation="ch:C1:1.0")
+    result = json.loads(
+        asyncio.run(
+            box.execute(
+                "forget",
+                {"query": "x", "__conversation": "dm:victim"},
+                ctx,
+            )
+        )
+    )
+    action = db.pending_action(result["id"])
+    assert json.loads(action["args"])["__conversation"] == "ch:C1:1.0"
+
+    ctx_no_conversation = _ctx(db, client=client, conversation="")
+    result = json.loads(
+        asyncio.run(
+            box.execute(
+                "forget",
+                {"query": "x", "__conversation": "dm:victim"},
+                ctx_no_conversation,
+            )
+        )
+    )
+    action = db.pending_action(result["id"])
+    assert "__conversation" not in json.loads(action["args"])
 
 
 def test_approve_runs_once_with_the_bypass_token(tmp_path):
@@ -74,7 +107,7 @@ def test_approve_runs_once_with_the_bypass_token(tmp_path):
         channel_id="C1",
         thread_ts="1.0",
         tool_name="forget",
-        args=json.dumps({"scope": "chat"}),
+        args=json.dumps({"scope": "chat", "__conversation": "mpim:G1:1.0"}),
         summary="delete memory",
         expires_at="2999-01-01T00:00:00+00:00",
     )
@@ -87,6 +120,7 @@ def test_approve_runs_once_with_the_bypass_token(tmp_path):
             called["name"] = name
             called["args"] = args
             called["token"] = ctx.approval_token
+            called["conversation"] = ctx.conversation
             return "memory cleared"
 
     settings = MagicMock()
@@ -106,8 +140,15 @@ def test_approve_runs_once_with_the_bypass_token(tmp_path):
             "message": {"ts": "9.9"},
         }
         asyncio.run(approvals.on_approve(AsyncMock(), body, client))
-        assert called == {"name": "forget", "args": {"scope": "chat"}, "token": token}
-        assert db.pending_action(token)["status"] == "done"
+        assert called == {
+            "name": "forget",
+            "args": {"scope": "chat"},
+            "token": token,
+            "conversation": "mpim:G1:1.0",
+        }
+        action = db.pending_action(token)
+        assert action["status"] == "done"
+        assert action["args"] == "{}"
         assert client.chat_update.await_count >= 1
     finally:
         runtime.db, runtime.settings, runtime.agent, runtime.client = old
@@ -188,7 +229,9 @@ def test_deny_never_runs(tmp_path):
         }
         asyncio.run(approvals.on_deny(AsyncMock(), body, AsyncMock()))
         assert called == []
-        assert db.pending_action(token)["status"] == "denied"
+        action = db.pending_action(token)
+        assert action["status"] == "denied"
+        assert action["args"] == "{}"
     finally:
         runtime.db, runtime.settings, runtime.agent = old
 
@@ -201,11 +244,14 @@ def test_expiry_sweep_marks_stale_pending_actions(tmp_path):
         channel_id="C1",
         thread_ts=None,
         tool_name="forget",
-        args="{}",
+        args=json.dumps({"query": "coffee"}),
         summary="delete memory",
         expires_at="2000-01-01T00:00:00+00:00",
     )
     assert db.expire_pending_actions() == 1
+    action = db.pending_action("old")
+    assert action["status"] == "expired"
+    assert action["args"] == "{}"
     assert db.pending_action("old")["status"] == "expired"
 
 

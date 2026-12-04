@@ -2288,6 +2288,32 @@ def test_all_users_cache_and_ratelimit_fallback():
     asyncio.run(run())
 
 
+def test_prune_note_bullets_removes_empty_topic_file(tmp_path):
+    from unittest.mock import MagicMock
+
+    from bot.ai.tools import prune_note_bullets
+
+    settings = MagicMock()
+    settings.data_dir = tmp_path
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    only = notes / "coffee.md"
+    only.write_text(
+        "---\ndescription: coffee\n---\n\n## Coffee\n- coffee order\n",
+        encoding="utf-8",
+    )
+    mixed = notes / "drinks.md"
+    mixed.write_text(
+        "---\ndescription: drinks\n---\n\n## Drinks\n- coffee order\n- tea order\n",
+        encoding="utf-8",
+    )
+
+    assert prune_note_bullets(settings, "coffee") == 2
+    assert not only.exists()
+    assert mixed.exists()
+    assert "tea order" in mixed.read_text(encoding="utf-8")
+
+
 def test_forget_tool_and_memory_injection(tmp_path):
     import asyncio
     from unittest.mock import AsyncMock, MagicMock
@@ -2365,12 +2391,12 @@ def test_forget_tool_and_memory_injection(tmp_path):
 
         # 2. Forget by query
         forget_query = await box.execute("forget", {"query": "iced coffee"}, ctx_owner)
-        assert "database notes matching 'iced coffee'" in forget_query
+        assert "database notes" in forget_query
         assert "likes iced coffee" not in get_user_memory_prompt(db, settings, "U_OWNER")
 
         # 3. Forget by topic
         forget_topic = await box.execute("forget", {"topic": "projects"}, ctx_owner)
-        assert "projects.md" in forget_topic
+        assert "a notes file" in forget_topic
         assert "projects" not in get_user_memory_prompt(db, settings, "U_OWNER")
 
         # 4. Forget by note_id
@@ -2416,7 +2442,7 @@ def test_forget_tool_and_memory_injection(tmp_path):
         forget_chat = await box.execute(
             "forget", {"query": "project atlas"}, ctx_owner
         )
-        assert "2 stored turns matching 'project atlas'" in forget_chat
+        assert "2 stored turns from this chat" in forget_chat
         assert "slack keeps its own copy" in forget_chat
         assert [row["text"] for row in db.history("dm:U_OWNER", 10)] == [
             "one",
@@ -2429,7 +2455,7 @@ def test_forget_tool_and_memory_injection(tmp_path):
         forget_all = await box.execute(
             "forget", {"query": "project atlas", "scope": "all"}, ctx_owner
         )
-        assert "1 stored turn matching 'project atlas' from all saved chats" in forget_all
+        assert "1 stored turn from all saved chats" in forget_all
         assert db.history("ch:C1:111", 10) == []
 
         # 9. Verify Agent.reply memory injection

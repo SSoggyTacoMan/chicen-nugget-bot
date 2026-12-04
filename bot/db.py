@@ -575,6 +575,28 @@ class Database:
             conn.commit()
             return max(0, int(cur.rowcount))
 
+    def _execute_many(
+        self, statements: Iterable[tuple[str, Iterable[Any]]]
+    ) -> list[int]:
+        """Run several writes under one lock/transaction.
+
+        Forgetting a turn must remove its message and embedding together. The
+        process-wide write lock also stops a background embedding task from
+        re-inserting a vector between the two deletes.
+        """
+        counts: list[int] = []
+        with self._write_lock:
+            conn = self._connect()
+            try:
+                for sql, params in statements:
+                    cur = conn.execute(sql, tuple(params))
+                    counts.append(max(0, int(cur.rowcount)))
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        return counts
+
     def _all(self, sql: str, params: Iterable[Any] = ()) -> list[dict[str, Any]]:
         conn = self._connect()
         return [dict(row) for row in conn.execute(sql, tuple(params)).fetchall()]
@@ -889,23 +911,35 @@ class Database:
         )
 
     def clear_history(self, conversation: str) -> int:
-        self._execute(
-            "DELETE FROM memory_vectors WHERE conversation = ?", (conversation,)
+        messages, _vectors = self._execute_many(
+            [
+                (
+                    "DELETE FROM messages WHERE conversation = ?",
+                    (conversation,),
+                ),
+                (
+                    "DELETE FROM memory_vectors WHERE conversation = ?",
+                    (conversation,),
+                ),
+            ]
         )
-        return self._execute(
-            "DELETE FROM messages WHERE conversation = ?", (conversation,)
-        )
+        return messages
 
     def clear_history_prefix(self, prefix: str) -> int:
         pattern = _like_escape(prefix) + "%"
-        self._execute(
-            "DELETE FROM memory_vectors WHERE conversation LIKE ? ESCAPE '\\'",
-            (pattern,),
+        messages, _vectors = self._execute_many(
+            [
+                (
+                    "DELETE FROM messages WHERE conversation LIKE ? ESCAPE '\\'",
+                    (pattern,),
+                ),
+                (
+                    "DELETE FROM memory_vectors WHERE conversation LIKE ? ESCAPE '\\'",
+                    (pattern,),
+                ),
+            ]
         )
-        return self._execute(
-            "DELETE FROM messages WHERE conversation LIKE ? ESCAPE '\\'",
-            (pattern,),
-        )
+        return messages
 
     def compact_history(self, conversation: str, summary: str, keep: int = 6) -> int:
         """Replace a conversation with a summary plus its last few turns."""
@@ -951,14 +985,19 @@ class Database:
         if not ids:
             return 0
         placeholders = ", ".join("?" for _ in ids)
-        self._execute(
-            f"DELETE FROM memory_vectors WHERE message_id IN ({placeholders})",
-            tuple(ids),
+        messages, _vectors = self._execute_many(
+            [
+                (
+                    f"DELETE FROM messages WHERE id IN ({placeholders})",
+                    tuple(ids),
+                ),
+                (
+                    f"DELETE FROM memory_vectors WHERE message_id IN ({placeholders})",
+                    tuple(ids),
+                ),
+            ]
         )
-        return self._execute(
-            f"DELETE FROM messages WHERE id IN ({placeholders})",
-            tuple(ids),
-        )
+        return messages
 
     def delete_messages_matching(
         self, query: str, conversation: str | None = None
@@ -977,16 +1016,26 @@ class Database:
         else:
             where = "text LIKE ? ESCAPE '\\'"
             params = (like,)
-        self._execute(
-            "DELETE FROM memory_vectors WHERE message_id IN "
-            f"(SELECT id FROM messages WHERE {where})",
-            params,
+        _vectors, messages = self._execute_many(
+            [
+                (
+                    "DELETE FROM memory_vectors WHERE message_id IN "
+                    f"(SELECT id FROM messages WHERE {where})",
+                    params,
+                ),
+                (f"DELETE FROM messages WHERE {where}", params),
+            ]
         )
-        return self._execute(f"DELETE FROM messages WHERE {where}", params)
+        return messages
 
     def clear_all_history(self) -> int:
-        self._execute("DELETE FROM memory_vectors")
-        return self._execute("DELETE FROM messages")
+        messages, _vectors = self._execute_many(
+            [
+                ("DELETE FROM messages", ()),
+                ("DELETE FROM memory_vectors", ()),
+            ]
+        )
+        return messages
 
     def prune_history(self, days: int) -> dict[str, int]:
         if days <= 0:
@@ -1020,10 +1069,11 @@ class Database:
         if not vector:
             return 0
         blob = struct.pack(f"{len(vector)}f", *[float(value) for value in vector])
-        return self._write(
+        return self._execute(
             "INSERT OR IGNORE INTO memory_vectors "
             "(message_id, conversation, role, user_id, text, model, dimensions, vector, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? "
+            "WHERE EXISTS (SELECT 1 FROM messages WHERE id = ?)",
             (
                 message_id,
                 conversation,
@@ -1034,6 +1084,7 @@ class Database:
                 len(vector),
                 sqlite3.Binary(blob),
                 iso(),
+                message_id,
             ),
         )
 
@@ -1044,7 +1095,9 @@ class Database:
             return []
         rows = self._all(
             "SELECT message_id, conversation, role, user_id, text, dimensions, vector, created_at "
-            "FROM memory_vectors WHERE model = ? ORDER BY id DESC LIMIT 5000",
+            "FROM memory_vectors WHERE model = ? "
+            "AND message_id IN (SELECT id FROM messages) "
+            "ORDER BY id DESC LIMIT 5000",
             (model,),
         )
         query_norm = sum(value * value for value in vector) ** 0.5
@@ -1099,7 +1152,9 @@ class Database:
 
     def count_memory_vectors(self, model: str) -> int:
         row = self._one(
-            "SELECT COUNT(*) AS n FROM memory_vectors WHERE model = ?", (model,)
+            "SELECT COUNT(*) AS n FROM memory_vectors WHERE model = ? "
+            "AND message_id IN (SELECT id FROM messages)",
+            (model,),
         )
         return int((row or {}).get("n") or 0)
 
@@ -2036,12 +2091,33 @@ class Database:
             (status, result[:8000], iso(), token),
         )
 
-    def expire_pending_actions(self, now: str | None = None) -> int:
-        return self._execute(
-            "UPDATE pending_actions SET status = 'expired', decided_at = ? "
-            "WHERE status = 'pending' AND expires_at < ?",
-            (now or iso(), now or iso()),
+    def clear_pending_action_args(self, token: str) -> None:
+        """Drop sensitive tool arguments after the action is decided."""
+        self._execute(
+            "UPDATE pending_actions SET args = '{}' WHERE id = ?", (token,)
         )
+
+    def expire_pending_actions(self, now: str | None = None) -> int:
+        cutoff = now or iso()
+        # The sweep may run long after the requester moved on; don't leave a
+        # forgotten query sitting in the pending-action row. Keep both updates
+        # together so a failure cannot clear args without marking the action.
+        _cleared, expired = self._execute_many(
+            [
+                (
+                    "UPDATE pending_actions SET args = '{}' "
+                    "WHERE status = 'pending' AND expires_at < ? "
+                    "AND tool_name = 'forget'",
+                    (cutoff,),
+                ),
+                (
+                    "UPDATE pending_actions SET status = 'expired', decided_at = ? "
+                    "WHERE status = 'pending' AND expires_at < ?",
+                    (cutoff, cutoff),
+                ),
+            ]
+        )
+        return expired
 
     # --------------------------------------------------------------- feedback
     def add_feedback(

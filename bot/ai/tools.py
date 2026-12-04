@@ -225,6 +225,7 @@ def prune_note_bullets(settings: Settings, needle: str) -> int:
     for f in _list_note_files(settings):
         try:
             lines = f.read_text(encoding="utf-8").splitlines()
+            had_bullets = any(line.strip().startswith("- ") for line in lines)
             kept = [
                 line
                 for line in lines
@@ -233,7 +234,22 @@ def prune_note_bullets(settings: Settings, needle: str) -> int:
             if len(kept) != len(lines):
                 _rewrite_note_file(settings, f, kept)
                 pruned += len(lines) - len(kept)
-        except OSError as exc:
+                remaining = [
+                    line
+                    for line in kept
+                    if line.strip()
+                    and line.strip() != "---"
+                    and not line.strip().lower().startswith("description:")
+                    and not line.lstrip().startswith("#")
+                ]
+                if had_bullets and not remaining:
+                    # The file existed only for the bullets just removed. Drop
+                    # the empty topic too so the notes index stops advertising it.
+                    try:
+                        f.unlink()
+                    except OSError as exc:
+                        logger.debug("could not remove empty note file %s: %s", f.name, exc)
+        except (OSError, UnicodeDecodeError) as exc:
             logger.debug("could not clean note file %s: %s", f.name, exc)
     return pruned
 
@@ -4132,17 +4148,18 @@ class Toolbox:
             if note_file.exists():
                 try:
                     note_file.unlink()
-                    deleted_items.append(f"file notes/{topic}.md")
+                    deleted_items.append("a notes file")
                 except OSError as exc:
                     return _error(f"failed to delete notes/{topic}.md: {exc}")
             note_count = ctx.db.delete_notes_matching(f"[{topic}]")
             if note_count:
-                deleted_items.append(f"{note_count} database notes with topic [{topic}]")
+                deleted_items.append(f"{note_count} database notes")
 
         if query:
             note_count = ctx.db.delete_notes_matching(query)
             if note_count:
-                deleted_items.append(f"{note_count} database notes matching '{query}'")
+                # Don't echo the forgotten text back into the reply/history.
+                deleted_items.append(f"{note_count} database notes")
             md_pruned = prune_note_bullets(ctx.settings, query)
             if md_pruned:
                 deleted_items.append(f"{md_pruned} bullet lines from markdown notes")
@@ -4153,9 +4170,7 @@ class Toolbox:
                 deleted_turns = True
                 where = "this chat" if scope == "chat" else "all saved chats"
                 noun = "turn" if turn_count == 1 else "turns"
-                deleted_items.append(
-                    f"{turn_count} stored {noun} matching '{query}' from {where}"
-                )
+                deleted_items.append(f"{turn_count} stored {noun} from {where}")
 
         if not deleted_items:
             return "nothing found to forget."
@@ -4164,7 +4179,10 @@ class Toolbox:
             if deleted_turns
             else ""
         )
-        return f"forgot: {', '.join(deleted_items)}.{suffix}"
+        return (
+            f"forgot: {', '.join(deleted_items)}.{suffix} "
+            "do not repeat the forgotten text or topic in your reply."
+        )
 
     async def _tool_post_message(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_owner(ctx):

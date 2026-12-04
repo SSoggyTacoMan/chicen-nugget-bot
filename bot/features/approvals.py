@@ -284,7 +284,16 @@ async def maybe_require_approval(
     minutes = _timeout_minutes(db)
     token = uuid.uuid4().hex[:24]
     expires_at = iso(utcnow() + timedelta(minutes=minutes))
-    summary = disarm_broadcasts(_summary(name, args))
+    visible_args = dict(args) if isinstance(args, dict) else {}
+    # Never trust or display a model-supplied value for the internal key.
+    visible_args.pop("__conversation", None)
+    summary = disarm_broadcasts(_summary(name, visible_args))
+    stored_args = dict(visible_args)
+    conversation = str(getattr(ctx, "conversation", "") or "")
+    if conversation:
+        # Approved tools run from a rebuilt ToolContext. Keep the exact chat
+        # so forget/count cannot drift to a different active DM or MPIM.
+        stored_args["__conversation"] = conversation
     try:
         db.create_pending_action(
             token=token,
@@ -292,7 +301,7 @@ async def maybe_require_approval(
             channel_id=channel,
             thread_ts=getattr(ctx, "thread_ts", None),
             tool_name=name,
-            args=json.dumps(args, ensure_ascii=False, default=str),
+            args=json.dumps(stored_args, ensure_ascii=False, default=str),
             summary=summary,
             expires_at=expires_at,
         )
@@ -307,7 +316,7 @@ async def maybe_require_approval(
             tool_name=name,
             reason=reason,
             summary=summary,
-            args=args,
+            args=visible_args,
             user_id=str(getattr(ctx, "user_id", "") or ""),
             minutes=minutes,
         ),
@@ -327,6 +336,8 @@ async def maybe_require_approval(
     message_ts = response.get("ts") if isinstance(response, dict) else None
     if not message_ts:
         db.finish_pending_action(token, "failed", "could not post the approval card")
+        if name == "forget":
+            db.clear_pending_action_args(token)
         return json.dumps(
             {"error": "could not post the approval card; the action was not run"}
         )
@@ -401,6 +412,8 @@ async def _decide(ack, body: dict[str, Any], client, approve: bool) -> None:
         return
     if _expired(action):
         db.finish_pending_action(token, "expired", "expired before a decision")
+        if action.get("tool_name") == "forget":
+            db.clear_pending_action_args(token)
         await _update_card(
             client, channel, message_ts, "this approval expired and was not run.", token
         )
@@ -418,6 +431,8 @@ async def _decide(ack, body: dict[str, Any], client, approve: bool) -> None:
 
     if not approve:
         db.decide_pending_action(token, "denied", user_id)
+        if action.get("tool_name") == "forget":
+            db.clear_pending_action_args(token)
         await _update_card(
             client, channel, message_ts, f"denied by <@{user_id}>. nothing ran.", token
         )
@@ -430,15 +445,21 @@ async def _decide(ack, body: dict[str, Any], client, approve: bool) -> None:
     await _update_card(
         client, channel, message_ts, f"approved by <@{user_id}>. running now…", token
     )
+    try:
+        args = json.loads(action.get("args") or "{}")
+    except (TypeError, ValueError):
+        args = {}
+    if not isinstance(args, dict):
+        args = {}
+    conversation = str(args.pop("__conversation", "") or "")
+    if action.get("tool_name") == "forget":
+        # The parsed args are in memory; don't keep the forgotten text on disk.
+        db.clear_pending_action_args(token)
     agent = runtime.agent
     if agent is None or not hasattr(agent, "toolbox"):
         db.finish_pending_action(token, "failed", "agent is not running")
         await post_ephemeral(client, channel or user_id, user_id, "the agent is not running; nothing ran.")
         return
-    try:
-        args = json.loads(action.get("args") or "{}")
-    except (TypeError, ValueError):
-        args = {}
     from bot.ai.tools import ToolContext
 
     original_channel = str(action.get("channel_id") or "") or channel
@@ -459,6 +480,7 @@ async def _decide(ack, body: dict[str, Any], client, approve: bool) -> None:
         owner_client=runtime.owner_client,
         assistant_user_id=runtime.user_id,
         approval_token=token,
+        conversation=conversation,
     )
     try:
         result = await agent.toolbox.execute(action["tool_name"], args, tool_ctx)
