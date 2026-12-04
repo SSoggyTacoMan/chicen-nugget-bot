@@ -334,6 +334,18 @@ class Settings:
             return True
         return self.is_admin(user_id) and self.admin_private_access
 
+    def dm_ai_allowed(self, user_id: str | None) -> bool:
+        """Whether this person may use the assistant in a direct message.
+
+        DMs use the owner's context and credentials, so they follow the same
+        owner/admin policy as normal DM conversations. ``AI_CHANNELS`` only
+        decides public channels.
+        """
+        return bool(user_id) and (
+            user_id == self.owner_user_id
+            or (self.ai_allow_admins and self.is_admin(user_id))
+        )
+
     def image_allowed(self, user_id: str | None) -> bool:
         """Admins always may; everyone else needs IMAGE_ALLOWED_USER_IDS."""
         return self.is_admin(user_id) or (
@@ -627,6 +639,20 @@ def _valid_hhmm(value: str) -> bool:
         return False
 
 
+def dm_ai_allowed(settings: Settings, user_id: str | None) -> bool:
+    """DM AI policy that also works with lightweight test settings."""
+    policy = getattr(settings, "dm_ai_allowed", None)
+    if callable(policy):
+        return bool(policy(user_id))
+    return bool(user_id) and (
+        user_id == getattr(settings, "owner_user_id", "")
+        or (
+            getattr(settings, "ai_allow_admins", False)
+            and settings.is_admin(user_id)
+        )
+    )
+
+
 def secure_runtime_paths(settings: Settings | None = None) -> None:
     """Tighten permissions on local secrets (best effort, POSIX only).
 
@@ -642,6 +668,9 @@ def secure_runtime_paths(settings: Settings | None = None) -> None:
         current.db_path,
         current.db_path.with_name(current.db_path.name + "-wal"),
         current.db_path.with_name(current.db_path.name + "-shm"),
+        # The fallback encryption key sits next to the database. It is created
+        # 0600, but an older copy may have wider permissions.
+        current.db_path.parent / ".kv.key",
         BASE_DIR / ".env",
     ]
     dirs = [

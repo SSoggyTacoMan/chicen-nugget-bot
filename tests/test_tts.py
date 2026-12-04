@@ -40,6 +40,27 @@ class _Response:
         return self._payload
 
 
+class _StreamResponse:
+    def __init__(self, response):
+        self.status_code = response.status_code
+        self.headers = response.headers
+        self._content = response.content
+
+    async def aiter_bytes(self):
+        yield self._content
+
+
+class _Stream:
+    def __init__(self, response):
+        self._response = response
+
+    async def __aenter__(self):
+        return _StreamResponse(self._response)
+
+    async def __aexit__(self, *args):
+        return False
+
+
 class _Client:
     def __init__(self, prediction=None, audio=None):
         self.prediction = prediction or {}
@@ -67,6 +88,17 @@ class _Client:
         self.get_url = url
         return self.audio
 
+    def stream(self, method, url):
+        self.get_url = url
+        return _Stream(self.audio)
+
+
+def _public_host(monkeypatch):
+    async def not_private(host):
+        return False
+
+    monkeypatch.setattr(tts, "is_private_host", not_private)
+
 
 def test_clip_text_keeps_short_text_and_trims_long_text():
     assert tts.clip_text("  hello   world  ", 50) == "hello world"
@@ -86,6 +118,7 @@ def test_synthesize_posts_qwen_payload_and_downloads_audio(monkeypatch):
     )
     client = _Client(prediction=prediction)
     monkeypatch.setattr(tts.httpx, "AsyncClient", lambda **kwargs: client)
+    _public_host(monkeypatch)
 
     audio, mime, extension = asyncio.run(
         tts.synthesize(
@@ -145,12 +178,35 @@ def test_synthesize_falls_back_for_unknown_voice_and_language(monkeypatch):
     )
     client = _Client(prediction=prediction)
     monkeypatch.setattr(tts.httpx, "AsyncClient", lambda **kwargs: client)
+    _public_host(monkeypatch)
 
     asyncio.run(
         tts.synthesize("hello", _settings(), voice="Nope", language="Klingon")
     )
     assert client.post_json["input"]["speaker"] == "Aiden"
     assert client.post_json["input"]["language"] == "auto"
+
+
+def test_synthesize_rejects_private_audio_urls(monkeypatch):
+    prediction = _Response(
+        200,
+        payload={
+            "status": "succeeded",
+            "output": "http://169.254.169.254/latest/meta-data/",
+        },
+    )
+    client = _Client(prediction=prediction)
+    monkeypatch.setattr(tts.httpx, "AsyncClient", lambda **kwargs: client)
+
+    async def private(host):
+        return True
+
+    monkeypatch.setattr(tts, "is_private_host", private)
+
+    with pytest.raises(tts.TTSError) as exc:
+        asyncio.run(tts.synthesize("hello", _settings()))
+    assert exc.value.status == 502
+    assert client.get_url == ""
 
 
 def test_voice_config_prefers_db_over_env(tmp_path):

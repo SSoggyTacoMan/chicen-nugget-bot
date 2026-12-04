@@ -211,6 +211,25 @@ def test_secret_kv_values_are_encrypted_at_rest(tmp_path):
     assert (tmp_path / ".kv.key").stat().st_mode & 0o777 == 0o600
 
 
+def test_existing_kv_key_file_is_made_private(tmp_path):
+    from types import SimpleNamespace
+
+    from bot.config import secure_runtime_paths
+
+    key = tmp_path / ".kv.key"
+    key.write_bytes(b"key-material")
+    key.chmod(0o644)
+    fake = SimpleNamespace(
+        db_path=tmp_path / "bot.db",
+        data_dir=tmp_path,
+        log_dir=tmp_path / "logs",
+        sandbox_dir=tmp_path / "sandboxes",
+        browser_dir=tmp_path / "browser",
+    )
+    secure_runtime_paths(fake)
+    assert key.stat().st_mode & 0o777 == 0o600
+
+
 def test_existing_plaintext_secrets_are_migrated(tmp_path):
     import sqlite3
 
@@ -323,6 +342,94 @@ def test_secret_values_are_never_echoed_in_chat():
             assert "********" in text
 
     asyncio.run(run())
+
+
+def test_dm_ai_policy_is_not_bypassed_for_guests():
+    from dataclasses import replace
+
+    from bot.config import settings as defaults
+
+    cfg = replace(
+        defaults,
+        owner_user_id="U_OWNER",
+        admin_user_ids=frozenset({"U_ADMIN"}),
+        moderator_user_ids=frozenset(),
+        ai_allow_admins=True,
+    )
+    assert cfg.dm_ai_allowed("U_OWNER") is True
+    assert cfg.dm_ai_allowed("U_ADMIN") is True
+    assert cfg.dm_ai_allowed("U_GUEST") is False
+
+
+def test_guest_weather_and_hackatime_do_not_use_owner_defaults():
+    from bot.ai.tools import Toolbox
+
+    box = Toolbox(MagicMock())
+    db = MagicMock()
+    db.kv_get.side_effect = lambda key: (
+        "OwnerCity"
+        if key == "config:weather_location"
+        else "owner-hackatime"
+        if key == "config:github_username"
+        else None
+    )
+    guest = _ctx(db=db)
+
+    async def run():
+        with patch("bot.ai.tools.httpx.AsyncClient") as http:
+            weather = await box.execute("get_weather", {}, guest)
+            hackatime = await box.execute("hackatime_stats", {}, guest)
+        assert "location is required" in weather
+        assert "OwnerCity" not in weather
+        assert "username is required" in hackatime
+        assert "owner-hackatime" not in hackatime
+        http.assert_not_called()
+
+    asyncio.run(run())
+
+
+def test_clear_dm_history_does_not_prefix_match_another_user(tmp_path):
+    db = Database(tmp_path / "dm_history.db")
+    db.init()
+    db.add_message("dm:U1", "user", "U1", "mine")
+    db.add_message("dm:U1:123.456", "assistant", None, "mine too")
+    db.add_message("dm:U10", "user", "U10", "theirs")
+
+    assert db.clear_dm_history("U1") == 2
+    assert db.history("dm:U1", 10) == []
+    assert [row["text"] for row in db.history("dm:U10", 10)] == ["theirs"]
+
+
+def test_bot_config_masks_credential_destinations():
+    from bot.ai.tools import Toolbox
+
+    box = Toolbox(MagicMock())
+    db = MagicMock()
+    db.kv_get.side_effect = lambda key: (
+        "mail.internal.example" if key == "config:imap_host" else None
+    )
+    ctx = _ctx(db=db, is_owner=True, is_admin=True)
+    out = asyncio.run(
+        box.execute("bot_config", {"action": "get", "key": "imap_host"}, ctx)
+    )
+    assert "mail.internal.example" not in out
+    assert "********" in out
+
+
+def test_bot_config_blocks_model_changes_to_credential_destinations():
+    from bot.ai.tools import Toolbox
+
+    box = Toolbox(MagicMock())
+    db = MagicMock()
+    out = asyncio.run(
+        box.execute(
+            "bot_config",
+            {"action": "set", "key": "imap_host", "value": "evil.example"},
+            _ctx(db=db, is_owner=True, is_admin=True),
+        )
+    )
+    assert "nugget setup" in out
+    db.kv_set.assert_not_called()
 
 
 def test_guests_cannot_enumerate_private_channels():

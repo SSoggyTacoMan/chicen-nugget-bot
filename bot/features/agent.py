@@ -11,6 +11,7 @@ from typing import Any
 from bot import ambient
 from bot.ai.limits import user_retry_after
 from bot.ai.turns import run_turn
+from bot.config import dm_ai_allowed
 from bot.features import dm_chats, mutes
 from bot.features.bans import is_banned
 from bot.features.feedback import record_answer, record_rating, remove_rating
@@ -528,10 +529,7 @@ async def _handle_dm(event: dict[str, Any], client) -> None:
     user_id = event["user"]
     if runtime.db is not None and runtime.db.is_opted_out(user_id):
         return
-    allowed = user_id == settings.owner_user_id or (
-        settings.ai_allow_admins and settings.is_admin(user_id)
-    )
-    if not allowed:
+    if not dm_ai_allowed(settings, user_id):
         logger.info("ignored AI dm from non-admin %s", user_id)
         return
     if runtime.agent is None or not settings.ai_enabled:

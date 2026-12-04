@@ -1,8 +1,9 @@
 """Tiny SQLite persistence layer.
 
-Everything is stored locally in `data/bot.db`. Each operation opens its own
-short-lived connection, which keeps the async handlers simple and avoids
-sharing a connection across threads/event-loop turns.
+Everything is stored locally in `data/bot.db`. Each thread keeps one long-lived
+connection (SQLite connections are not safe to share), while a process-wide lock
+serializes writes. That keeps the async handlers simple without opening a new
+connection for every query.
 """
 
 from __future__ import annotations
@@ -941,6 +942,21 @@ class Database:
         )
         return messages
 
+    def clear_dm_history(self, user_id: str) -> int:
+        """Delete one person's DM turns without prefix-matching another id."""
+        exact = f"dm:{user_id}"
+        pattern = _like_escape(f"{exact}:") + "%"
+        self._execute(
+            "DELETE FROM memory_vectors "
+            "WHERE conversation = ? OR conversation LIKE ? ESCAPE '\\'",
+            (exact, pattern),
+        )
+        return self._execute(
+            "DELETE FROM messages "
+            "WHERE conversation = ? OR conversation LIKE ? ESCAPE '\\'",
+            (exact, pattern),
+        )
+
     def compact_history(self, conversation: str, summary: str, keep: int = 6) -> int:
         """Replace a conversation with a summary plus its last few turns."""
         rows = self.history(conversation, max(1, keep))
@@ -1049,6 +1065,58 @@ class Database:
         )
         usage = self._execute("DELETE FROM ai_usage WHERE created_at < ?", (cutoff,))
         return {"messages": messages, "vectors": vectors, "usage": usage}
+
+    def prune_workflows(self, days: int) -> dict[str, int]:
+        """Drop terminal workflow rows that no longer need to be kept.
+
+        Reminders, scheduled tasks, approval cards and anchor proposals are all
+        append-only in normal use. Their completed rows can carry tool args and
+        a result, so keeping them forever grows the database even when history
+        retention is working.
+        """
+        keys = (
+            "reminders",
+            "scheduled_tasks",
+            "pending_actions",
+            "anchor_approvals",
+            "anchor_proposals",
+        )
+        if days <= 0:
+            return {key: 0 for key in keys}
+        now = utcnow() - timedelta(days=days)
+        cutoff_iso = iso(now)
+        cutoff_ts = now.timestamp()
+        counts = self._execute_many(
+            [
+                (
+                    "DELETE FROM reminders WHERE done = 1 "
+                    "AND last_run IS NOT NULL AND last_run < ?",
+                    (cutoff_ts,),
+                ),
+                (
+                    "DELETE FROM scheduled_tasks WHERE enabled = 0 "
+                    "AND last_run IS NOT NULL AND last_run < ?",
+                    (cutoff_ts,),
+                ),
+                (
+                    "DELETE FROM pending_actions WHERE status != 'pending' "
+                    "AND COALESCE(decided_at, created_at) < ?",
+                    (cutoff_iso,),
+                ),
+                (
+                    "DELETE FROM anchor_approvals WHERE proposal_id IN ("
+                    "SELECT id FROM anchor_proposals WHERE status != 'pending' "
+                    "AND COALESCE(decided_at, created_at) < ?)",
+                    (cutoff_iso,),
+                ),
+                (
+                    "DELETE FROM anchor_proposals WHERE status != 'pending' "
+                    "AND COALESCE(decided_at, created_at) < ?",
+                    (cutoff_iso,),
+                ),
+            ]
+        )
+        return dict(zip(keys, counts, strict=True))
 
     def vacuum(self) -> None:
         with self._write_lock:

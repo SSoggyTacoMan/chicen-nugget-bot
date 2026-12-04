@@ -59,6 +59,27 @@ SENSITIVE_CONFIG_KEYS = frozenset(
     }
 )
 
+# Settings whose value is prose (a welcome message, a city, a style, ...).
+# The command parser must keep the whole argument tail for these; taking only
+# the first token silently saved "Welcome" instead of "Welcome to #general!".
+FREE_TEXT_CONFIG_KEYS = frozenset(
+    {
+        "ai_router_models",
+        "github_username",
+        "holiday_country",
+        "repo_url",
+        "tts_style",
+        "usergroup_id",
+        "usergroup_prompt_text",
+        "watch_urls",
+        "weather_location",
+        "welcome_dm",
+        "welcome_message",
+        "welcome_ping",
+        "welcome_thread_text",
+    }
+)
+
 _background_tasks: set[asyncio.Task] = set()
 
 
@@ -900,11 +921,14 @@ async def cmd_config(ack, command, client) -> None:
         if key not in known_keys:
             await _say(client, command, f"unknown setting `{raw_key}`. valid settings: {', '.join(known_keys)}", ephemeral=True)
             return
-        if key in SENSITIVE_CONFIG_KEYS and not _private_access(user):
+        if (
+            key in SENSITIVE_CONFIG_KEYS
+            or key in integrations.SECRET_CONFIG_KEYS
+        ) and not _private_access(user):
             await _say(
                 client,
                 command,
-                "that setting decides where owner prompts or credentials go; only the owner can change it.",
+                "that setting holds or routes owner credentials; only the owner can reset it.",
                 ephemeral=True,
             )
             return
@@ -962,9 +986,12 @@ async def cmd_config(ack, command, client) -> None:
         raw_key, raw_val = parts[0].lower(), parts[1]
 
     key = key_aliases.get(raw_key, raw_key)
-    if key in {"ai_router_model_tools", "ai_router_models"}:
+    if key in FREE_TEXT_CONFIG_KEYS or key == "ai_router_model_tools":
         # These values can contain spaces; keep the whole tail, not one token.
-        raw_val = " ".join(parts[2:] if action == "set" else parts[1:]).strip()
+        tail = parts[2:] if action == "set" else parts[1:]
+        raw_val = " ".join(tail).strip()
+        if len(raw_val) >= 2 and raw_val[0] == raw_val[-1] and raw_val[0] in "\"'":
+            raw_val = raw_val[1:-1].strip()
     if key not in known_keys:
         await _say(client, command, f"unknown setting `{raw_key}`. valid settings: {', '.join(known_keys)}", ephemeral=True)
         return
@@ -1160,16 +1187,7 @@ async def cmd_config(ack, command, client) -> None:
                     ephemeral=True,
                 )
                 return
-    elif key in {
-        "usergroup_id",
-        "welcome_ping",
-        "weather_location",
-        "watch_urls",
-        "ai_router_models",
-        "tts_style",
-        "repo_url",
-        "github_username",
-    }:
+    elif key in FREE_TEXT_CONFIG_KEYS:
         # Free-text settings: "off" means clear, not the word "false".
         norm = (
             ""
@@ -1563,6 +1581,10 @@ async def cmd_storage(ack, command, client) -> None:
             f"\n• pruned: {result['messages']} messages, {result['vectors']} vectors, "
             f"{result['sandboxes']} sandboxes, {result['backups']} backups, "
             f"{result['dm_chats']} dm chats, {result['secret_markers']} secret markers"
+            f"\n• workflow rows: {result['reminders']} reminders, "
+            f"{result['scheduled_tasks']} scheduled tasks, "
+            f"{result['pending_actions']} approvals, "
+            f"{result['anchor_proposals']} anchor proposals"
         )
     else:
         report += "\n_`/nugget storage prune` to clear old history and stale sandboxes now_"

@@ -108,7 +108,14 @@ class TurnRegistry:
         if thread_ts:
             keys = [f"ch:{channel_id}:{thread_ts}"]
         elif channel_id.startswith("D"):
-            keys = [key for key in self._turns if key.startswith(f"dm:{user_id}")]
+            # DM conversations are ``dm:<user>`` or ``dm:<user>:<thread>``.
+            # Match the separator too: ``dm:U1`` must not also match ``dm:U10``.
+            dm_prefix = f"dm:{user_id}"
+            keys = [
+                key
+                for key in self._turns
+                if key == dm_prefix or key.startswith(f"{dm_prefix}:")
+            ]
         else:
             keys = [key for key in self._turns if key.startswith(f"ch:{channel_id}:")]
         cancelled = 0

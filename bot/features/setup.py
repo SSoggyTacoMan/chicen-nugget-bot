@@ -13,6 +13,7 @@ import secrets
 import time
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -2127,6 +2128,28 @@ async def on_mac_submit(ack, body, view, client) -> None:
     current = integrations.mac_config(runtime.db, runtime.settings)
     url = _merge(values.get("url", ""), current["url"])
     token = _merge(values.get("token", ""), current["token"])
+    if url:
+        parsed = urlparse(url)
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username
+            or parsed.password
+        ):
+            await _dm(client, user_id or "", "the mac bridge URL must be a plain http(s) URL.")
+            return
+        if parsed.scheme != "https" and parsed.hostname not in {
+            "localhost",
+            "127.0.0.1",
+            "::1",
+        }:
+            await _dm(
+                client,
+                user_id or "",
+                "use https for a remote bridge (cloudflared/ngrok); plain http is only "
+                "allowed for loopback.",
+            )
+            return
     _set("mac_bridge_url", url)
     _set("mac_bridge_token", token)
     if not url:

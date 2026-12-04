@@ -30,6 +30,7 @@ _REPOST_SUBTYPES = {"file_share", "me_message", "thread_broadcast"}
 
 _last_repost: dict[str, float] = {}
 _repost_tasks: dict[str, asyncio.Task[None]] = {}
+_apply_locks: dict[int, asyncio.Lock] = {}
 _LAST = float("-inf")
 
 
@@ -110,13 +111,6 @@ async def _apply(
         return False, "the proposal has no channel or text."
     old = db.anchor(channel) or {}
     old_ts = str(old.get("message_ts") or "")
-    db.upsert_anchor(
-        channel,
-        text,
-        enabled=True,
-        updated_by=applied_by or str(proposal.get("proposed_by") or ""),
-    )
-    db.set_anchor_posted_at(channel)
     posted = await post(
         client,
         channel,
@@ -126,6 +120,15 @@ async def _apply(
     new_ts = posted.get("ts") if isinstance(posted, dict) else None
     if not new_ts:
         return False, "could not post the new anchor; the old one is untouched."
+    # Only update the stored anchor after the new message exists. Otherwise a
+    # failed post leaves the database claiming text the channel never showed.
+    db.upsert_anchor(
+        channel,
+        text,
+        enabled=True,
+        updated_by=applied_by or str(proposal.get("proposed_by") or ""),
+    )
+    db.set_anchor_posted_at(channel)
     db.set_anchor_message(channel, str(new_ts))
     try:
         await client.pins_add(channel=channel, timestamp=str(new_ts))
@@ -225,15 +228,25 @@ async def _apply_if_ready(
     db = runtime.db
     if db is None:
         return False, "the database isn't ready."
-    required = _required(db)
-    count = db.anchor_approval_count(int(proposal["id"]))
-    if count < required:
-        return False, f"{count}/{required} approvals so far."
-    ok, message = await _apply(client, proposal, applied_by=applied_by)
-    if ok:
-        db.decide_anchor_proposal(int(proposal["id"]), "applied", applied_by)
-        await _update_review(client, proposal, f"applied by <@{applied_by}>. {message}")
-    return ok, message
+    proposal_id = int(proposal["id"])
+    # Two admins can approve the final vote at the same time. Serialize per
+    # proposal and re-read under the lock so only one request posts/pins.
+    lock = _apply_locks.setdefault(proposal_id, asyncio.Lock())
+    async with lock:
+        fresh = db.anchor_proposal(proposal_id)
+        if fresh is None or fresh.get("status") != "pending":
+            return False, "that proposal is no longer pending."
+        required = _required(db)
+        count = db.anchor_approval_count(proposal_id)
+        if count < required:
+            return False, f"{count}/{required} approvals so far."
+        ok, message = await _apply(client, fresh, applied_by=applied_by)
+        if ok:
+            db.decide_anchor_proposal(proposal_id, "applied", applied_by)
+            await _update_review(
+                client, fresh, f"applied by <@{applied_by}>. {message}"
+            )
+        return ok, message
 
 
 async def cmd_anchor(ack, command, client) -> None:

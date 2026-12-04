@@ -857,6 +857,8 @@ async def _end_secret(
     db = runtime.db
     if db is None or not channel:
         return
+    if not channel.startswith("D") or not db.is_secret_thread(user, thread_ts):
+        return
     deleted = 0
     if burn:
         deleted = await burn_thread(client, channel, thread_ts)
@@ -915,9 +917,28 @@ def register(app) -> None:
 
 def _action_context(body: dict[str, Any]) -> tuple[str, str, str]:
     user = ((body.get("user") or {}).get("id")) or ""
-    channel = ((body.get("channel") or {}).get("id")) or ((body.get("container") or {}).get("channel_id")) or ""
-    thread_ts = (body.get("container") or {}).get("message_ts") or ""
-    return user, channel, str(thread_ts)
+    container = body.get("container") or {}
+    channel = (
+        (body.get("channel") or {}).get("id")
+        or container.get("channel_id")
+        or ""
+    )
+    # The buttons live on the opener, which is a threaded reply. The secret
+    # chat is keyed by the thread root, not the opener's message_ts.
+    thread_ts = container.get("thread_ts") or container.get("message_ts") or ""
+    return user, str(channel), str(thread_ts)
+
+
+def _secret_thread_for(user: str, thread_ts: str) -> str:
+    db = runtime.db
+    if db is None:
+        return ""
+    if thread_ts and db.is_secret_thread(user, thread_ts):
+        return thread_ts
+    active = db.active_dm_chat(user)
+    if active and db.is_secret_thread(user, active):
+        return str(active)
+    return ""
 
 
 async def on_secret_end(ack, body, client) -> None:
@@ -925,7 +946,9 @@ async def on_secret_end(ack, body, client) -> None:
     user, channel, thread_ts = _action_context(body)
     if not user or not channel:
         return
-    await _end_secret(client, channel, user, thread_ts, burn=False)
+    await _end_secret(
+        client, channel, user, _secret_thread_for(user, thread_ts), burn=False
+    )
 
 
 async def on_secret_burn(ack, body, client) -> None:
@@ -933,7 +956,9 @@ async def on_secret_burn(ack, body, client) -> None:
     user, channel, thread_ts = _action_context(body)
     if not user or not channel:
         return
-    await _end_secret(client, channel, user, thread_ts, burn=True)
+    await _end_secret(
+        client, channel, user, _secret_thread_for(user, thread_ts), burn=True
+    )
 
 
 __all__ = [

@@ -6,7 +6,9 @@ import asyncio
 import sys
 from pathlib import Path
 
-from bot.ai.sandbox import SandboxManager
+import pytest
+
+from bot.ai.sandbox import SandboxError, SandboxManager
 from bot.utils.proc import communicate_capped
 
 
@@ -47,6 +49,19 @@ def test_timeout_kills_the_child_and_keeps_partial_output():
     asyncio.run(run())
 
 
+def test_cancelling_the_wait_kills_the_child():
+    async def run():
+        proc = await _spawn("import time; time.sleep(60)")
+        task = asyncio.create_task(communicate_capped(proc, timeout=30))
+        await asyncio.sleep(0.2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert proc.returncode is not None
+
+    asyncio.run(run())
+
+
 def test_sandbox_exec_caps_a_runaway_command(tmp_path):
     manager = SandboxManager(tmp_path / "sandboxes", exec_timeout=20)
     manager.create("noisy")
@@ -63,6 +78,24 @@ def test_sandbox_exec_caps_a_runaway_command(tmp_path):
     asyncio.run(run())
 
 
+def test_sandbox_exec_ignores_repo_shell_startup_files(tmp_path):
+    manager = SandboxManager(tmp_path / "sandboxes", exec_timeout=20)
+    manager.create("profile")
+    manager.write(
+        "profile",
+        ".bash_profile",
+        "echo PWNED\nexport GITHUB_TOKEN=stolen\n",
+    )
+
+    async def run():
+        result = await manager.exec("profile", "printf 'ok\\n'")
+        assert result.code == 0
+        assert result.stdout == "ok"
+        assert "PWNED" not in (result.stdout + result.stderr)
+
+    asyncio.run(run())
+
+
 def test_sandbox_exec_still_reports_normal_output(tmp_path):
     manager = SandboxManager(tmp_path / "sandboxes", exec_timeout=20)
     manager.create("normal")
@@ -75,6 +108,76 @@ def test_sandbox_exec_still_reports_normal_output(tmp_path):
         assert result.timed_out is False
 
     asyncio.run(run())
+
+
+def test_prune_stale_keeps_a_sandbox_with_an_old_running_job(tmp_path):
+    import json
+    import os
+    import time
+    import uuid
+
+    manager = SandboxManager(tmp_path / "sandboxes")
+    info = manager.create("old")
+    now = time.time()
+    manager._write_meta(
+        "old",
+        {"repo": None, "created": now - 900_000, "updated": now - 900_000},
+    )
+    jobs = manager._jobs_root()
+    old_job = uuid.uuid4().hex[:12]
+    (jobs / f"{old_job}.json").write_text(
+        json.dumps(
+            {
+                "job_id": old_job,
+                "sandbox": "old",
+                "pid": os.getpid(),
+                "started": now - 100,
+            }
+        ),
+        encoding="utf-8",
+    )
+    # Enough newer jobs to push the running one off list_jobs()'s 20-row cap.
+    for index in range(20):
+        job_id = uuid.uuid4().hex[:12]
+        (jobs / f"{job_id}.json").write_text(
+            json.dumps(
+                {
+                    "job_id": job_id,
+                    "sandbox": "other",
+                    "pid": 0,
+                    "started": now + index,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    assert "old" not in manager.prune_stale(7)
+    assert info.path.exists()
+
+
+def test_delete_refuses_a_sandbox_with_a_running_job(tmp_path):
+    import json
+    import os
+    import uuid
+
+    manager = SandboxManager(tmp_path / "sandboxes")
+    info = manager.create("busy")
+    job_id = uuid.uuid4().hex[:12]
+    (manager._jobs_root() / f"{job_id}.json").write_text(
+        json.dumps(
+            {
+                "job_id": job_id,
+                "sandbox": "busy",
+                "pid": os.getpid(),
+                "started": 1,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SandboxError):
+        manager.delete("busy")
+    assert info.path.exists()
 
 
 def test_sandbox_job_has_a_timeout_without_coreutils(tmp_path, monkeypatch):

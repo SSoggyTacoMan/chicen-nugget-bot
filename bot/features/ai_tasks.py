@@ -107,7 +107,17 @@ async def run_scheduled_task(task: dict[str, Any]) -> None:
                     thread_ts=str(thread_ts) if thread_ts else None,
                     meta=meta,
                 )
-            db.finish_scheduled_task(int(task["id"]), answer[:4000])
+                db.finish_scheduled_task(int(task["id"]), answer[:4000])
+            else:
+                db.finish_scheduled_task(
+                    int(task["id"]), "failed: slack did not accept the reply"
+                )
+                await post_ephemeral(
+                    client,
+                    channel,
+                    str(task["user_id"]),
+                    f"scheduled task #{task['id']} ran, but slack did not accept the reply.",
+                )
         else:
             db.finish_scheduled_task(int(task["id"]), "no reply")
     except Exception as exc:  # noqa: BLE001 - one task must not stop the scheduler

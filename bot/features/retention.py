@@ -70,6 +70,7 @@ def prune_now(db: Database, settings: Settings) -> dict[str, object]:
     retention_days = _cfg_int(db, "memory_retention_days", settings.memory_retention_days)
     sandbox_days = _cfg_int(db, "sandbox_ttl_days", settings.sandbox_ttl_days)
     counts = db.prune_history(retention_days)
+    workflows = db.prune_workflows(retention_days)
     chats_pruned = db.prune_old_dm_chats(retention_days)
     secret_markers = db.prune_secret_threads(retention_days)
     from bot.features import dm_chats
@@ -91,6 +92,10 @@ def prune_now(db: Database, settings: Settings) -> dict[str, object]:
         "messages": counts["messages"],
         "vectors": counts["vectors"],
         "usage_rows": counts["usage"],
+        "reminders": workflows["reminders"],
+        "scheduled_tasks": workflows["scheduled_tasks"],
+        "pending_actions": workflows["pending_actions"],
+        "anchor_proposals": workflows["anchor_proposals"],
         "sandboxes": len(removed),
         "backups": backups,
         "dm_chats": chats_pruned,

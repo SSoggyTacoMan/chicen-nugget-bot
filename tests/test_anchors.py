@@ -88,6 +88,30 @@ def test_propose_needs_a_second_approval_then_applies(tmp_path):
     asyncio.run(main())
 
 
+def test_failed_anchor_post_leaves_the_stored_text_alone(tmp_path):
+    db = _db(tmp_path)
+    db.upsert_anchor("C1", "old text", updated_by="U1")
+    db.set_anchor_message("C1", "1.1")
+    client = _client()
+    client.chat_postMessage.return_value = None
+    old_db = runtime.db
+    runtime.db = db
+    try:
+        ok, message = asyncio.run(
+            anchors._apply(
+                client,
+                {"id": 1, "channel_id": "C1", "text": "new text", "proposed_by": "U1"},
+                applied_by="U1",
+            )
+        )
+    finally:
+        runtime.db = old_db
+    assert ok is False
+    assert "old one is untouched" in message
+    assert db.anchor("C1")["text"] == "old text"
+    assert db.anchor("C1")["message_ts"] == "1.1"
+
+
 def test_deny_changes_nothing(tmp_path):
     async def main():
         _reset()

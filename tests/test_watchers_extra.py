@@ -11,6 +11,30 @@ def _db(tmp_path):
     return db
 
 
+def test_news_feed_rejects_dtd_and_oversized_payloads():
+    item = (
+        b"<rss><channel><item><title>Hello</title>"
+        b"<link>https://example.com/post</link><guid>post-1</guid>"
+        b"</item></channel></rss>"
+    )
+    assert news._parse_feed(item) == [
+        {
+            "guid": "post-1",
+            "title": "Hello",
+            "link": "https://example.com/post",
+        }
+    ]
+
+    # A DTD can declare entities that expand exponentially while parsing.
+    dtd = (
+        b'<?xml version="1.0"?><!DOCTYPE rss [<!ENTITY lol "lol">]>'
+        + item
+    )
+    assert news._parse_feed(dtd) == []
+    assert news._parse_feed(b"x" * (news.MAX_FEED_BYTES + 1)) == []
+    assert news._parse_feed(b"not xml") == []
+
+
 def test_news_baselines_then_reports_new(tmp_path):
     async def main():
         db = _db(tmp_path)

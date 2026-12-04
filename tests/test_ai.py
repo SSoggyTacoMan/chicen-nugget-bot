@@ -753,6 +753,31 @@ def test_cmd_config(tmp_path):
                 == "*=off,deepseek/deepseek-v4.1-flash:free=on"
             )
 
+            # Free-text settings keep the whole tail, not just the first word.
+            await cmd_config(
+                AsyncMock(),
+                {
+                    "user_id": "U_ADMIN",
+                    "text": "set welcome_message Welcome to {channel}, {user}!",
+                    "channel_id": "C1",
+                },
+                AsyncMock(),
+            )
+            assert (
+                db.kv_get("config:welcome_message")
+                == "Welcome to {channel}, {user}!"
+            )
+            await cmd_config(
+                AsyncMock(),
+                {
+                    "user_id": "U_ADMIN",
+                    "text": 'set weather_location "San Francisco"',
+                    "channel_id": "C1",
+                },
+                AsyncMock(),
+            )
+            assert db.kv_get("config:weather_location") == "San Francisco"
+
     asyncio.run(run())
     runtime.settings = old_settings
 
@@ -794,6 +819,15 @@ def test_cmd_config_keeps_credential_endpoints_owner_only(tmp_path):
             )
             assert "only the owner" in captured[-1]
             assert db.kv_get("config:ai_router_base_url") == "https://trusted.example/v1"
+
+            db.kv_set("config:github_token", "ghp_secret")
+            await cmd_config(
+                AsyncMock(),
+                {"user_id": "U_ADMIN", "text": "reset github_token", "channel_id": "C1"},
+                AsyncMock(),
+            )
+            assert "only the owner" in captured[-1]
+            assert db.kv_get("config:github_token") == "ghp_secret"
 
             await cmd_config(
                 AsyncMock(),
@@ -2712,7 +2746,7 @@ def test_personal_operator_tools(tmp_path):
         assert "only the owner/admin" in guest_mac
 
         # 8. mac_control mock local / bridge
-        async def fake_subproc(*cmd, stdin=None, stdout=None, stderr=None):
+        async def fake_subproc(*cmd, stdin=None, stdout=None, stderr=None, env=None):
             proc = MagicMock()
             proc.returncode = 0
             if cmd[0] == "pbpaste":

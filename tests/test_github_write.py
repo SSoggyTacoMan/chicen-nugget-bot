@@ -162,11 +162,16 @@ def test_github_write_pushes_sandbox_branch(tmp_path):
             ctx,
         )
         assert "pushed `boi/fix`" in pushed
-        assert manager.written[0] == ".tmp/git-askpass.sh"
-        assert any(
-            "push --no-verify https://github.com/owner/repo.git HEAD:refs/heads/boi/fix" in cmd
+        push_cmd = next(
+            cmd
             for cmd, _ in manager.commands
+            if cmd.startswith("git -c credential.helper=")
         )
+        assert "push --no-verify https://github.com/owner/repo.git HEAD:refs/heads/boi/fix" in push_cmd
+        # The askpass helper must live outside the repo/sandbox so repo code
+        # cannot replace the script that reads GITHUB_TOKEN.
+        assert "-c core.askPass=" in push_cmd
+        assert ".tmp/git-askpass.sh" not in push_cmd
 
     asyncio.run(run())
 

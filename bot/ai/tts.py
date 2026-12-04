@@ -17,10 +17,12 @@ import httpx
 
 from bot.config import Settings
 from bot.db import Database
+from bot.slack_api import _download_capped, is_private_host, ssrf_filter
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "qwen/qwen3-tts"
+MAX_AUDIO_BYTES = 25_000_000
 
 VOICES: tuple[tuple[str, str], ...] = (
     ("Aiden", "Aiden - English male (default)"),
@@ -225,15 +227,27 @@ async def synthesize(
         audio_url = _audio_url(payload)
         if not audio_url:
             raise TTSError(502, "tts returned no audio url")
+        parsed = urlparse(audio_url)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            raise TTSError(502, "tts returned an invalid audio url")
+        if await is_private_host(parsed.hostname):
+            raise TTSError(502, "tts returned an audio url pointing at a private host")
 
         try:
-            audio = await http.get(audio_url)
-        except httpx.HTTPError as exc:
+            async with httpx.AsyncClient(
+                timeout=60,
+                follow_redirects=True,
+                event_hooks={"request": [ssrf_filter]},
+            ) as audio_http:
+                status_code, audio, audio_headers = await _download_capped(
+                    audio_http, audio_url, MAX_AUDIO_BYTES
+                )
+        except (httpx.HTTPError, ValueError) as exc:
             raise TTSError(0, f"audio download failed: {exc}") from exc
-        if audio.status_code != 200 or not audio.content:
-            raise TTSError(audio.status_code, "audio download failed")
+        if status_code != 200 or not audio:
+            raise TTSError(status_code, "audio download failed")
 
-        content_type = audio.headers.get("content-type") or "audio/wav"
+        content_type = audio_headers.get("content-type") or "audio/wav"
         extension = _extension(content_type, audio_url)
         logger.info(
             "tts: model=%s voice=%s lang=%s chars=%s bytes=%s",
@@ -241,9 +255,9 @@ async def synthesize(
             speaker,
             lang,
             len(clean),
-            len(audio.content),
+            len(audio),
         )
-        return audio.content, content_type, extension
+        return audio, content_type, extension
 
 
 __all__ = [

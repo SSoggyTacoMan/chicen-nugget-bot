@@ -71,8 +71,12 @@ def approval_reason(
     if name == "mac_control":
         if action in {"run", "applescript", "open", "notify", "lock", "sleep", "say"}:
             return f"control the Mac ({action})"
-        if action == "clipboard" and args.get("text") is not None:
-            return "write the Mac clipboard"
+        if action == "clipboard":
+            return (
+                "write the Mac clipboard"
+                if args.get("text") is not None
+                else "read the Mac clipboard"
+            )
         if action == "volume" and args.get("level") is not None:
             return "change the Mac volume"
         return None
@@ -110,7 +114,22 @@ def approval_reason(
             return "run a shell command in the sandbox"
         return None
     if name == "bot_config":
-        return "change a bot setting" if action in {"set", "reset"} else None
+        if action not in {"set", "reset"}:
+            return None
+        key = str(args.get("key") or "").strip().lower()
+        if key in {
+            "ai_router_base_url",
+            "github_username",
+            "google_client_id",
+            "google_redirect_uri",
+            "imap_host",
+            "imap_port",
+            "imap_user",
+            "mac_bridge_url",
+            "repo_url",
+        }:
+            return "change where credentials or prompts are sent"
+        return "change a bot setting"
     if name == "image_access":
         return f"image access {action}" if action in {"add", "remove"} else None
     if name == "manage_channel":

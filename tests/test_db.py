@@ -207,6 +207,85 @@ def test_notes_crud_and_matching(tmp_path):
     assert db.get_note(id3) is not None
 
 
+def test_prune_workflows_removes_only_old_terminal_rows(tmp_path):
+    db = make_db(tmp_path)
+    old = datetime.now(timezone.utc) - timedelta(days=90)
+    old_iso = old.isoformat(timespec="seconds")
+    old_ts = old.timestamp()
+
+    done_reminder = db.add_reminder(
+        user_id="U1",
+        target="dm:U1",
+        text="old",
+        next_run=old,
+        recurrence=None,
+    )
+    db.advance_reminder(done_reminder, None)
+    db._execute(
+        "UPDATE reminders SET last_run = ? WHERE id = ?", (old_ts, done_reminder)
+    )
+    live_reminder = db.add_reminder(
+        user_id="U1",
+        target="dm:U1",
+        text="still pending",
+        next_run=datetime.now(timezone.utc) + timedelta(days=1),
+        recurrence=None,
+    )
+
+    task_id = db.add_scheduled_task(
+        user_id="U1",
+        channel_id="C1",
+        thread_ts=None,
+        prompt="old task",
+        next_run=0,
+        recurrence=None,
+    )
+    db.advance_scheduled_task(task_id, None)
+    db._execute(
+        "UPDATE scheduled_tasks SET last_run = ? WHERE id = ?", (old_ts, task_id)
+    )
+
+    token = db.create_pending_action(
+        token="old-token",
+        user_id="U1",
+        channel_id="C1",
+        thread_ts=None,
+        tool_name="sandbox",
+        args="{}",
+        summary="old action",
+        expires_at=old_iso,
+    )
+    db.decide_pending_action(token, "denied", "U1")
+    db._execute(
+        "UPDATE pending_actions SET created_at = ?, decided_at = ? WHERE id = ?",
+        (old_iso, old_iso, token),
+    )
+
+    proposal_id = db.create_anchor_proposal(
+        "C1", "old anchor", "U1", expires_at=old_iso
+    )
+    db.approve_anchor_proposal(proposal_id, "U1")
+    db.decide_anchor_proposal(proposal_id, "applied", "U1")
+    db._execute(
+        "UPDATE anchor_proposals SET created_at = ?, decided_at = ? WHERE id = ?",
+        (old_iso, old_iso, proposal_id),
+    )
+
+    counts = db.prune_workflows(30)
+    assert counts == {
+        "reminders": 1,
+        "scheduled_tasks": 1,
+        "pending_actions": 1,
+        "anchor_approvals": 1,
+        "anchor_proposals": 1,
+    }
+    assert db.reminder(done_reminder) is None
+    assert db.reminder(live_reminder) is not None
+    assert db.scheduled_task(task_id) is None
+    assert db.pending_action(token) is None
+    assert db.anchor_proposal(proposal_id) is None
+
+
 def test_optouts_are_durable(tmp_path):
     path = tmp_path / "test.db"
     db = Database(path)

@@ -147,6 +147,16 @@ class BrowserManager:
             return
         await route.continue_()
 
+    async def _guard_web_socket(self, route: Any) -> None:
+        parsed = urlparse(getattr(route, "url", ""))
+        if parsed.scheme not in {"ws", "wss"} or not parsed.hostname:
+            await route.close()
+            return
+        if await self._host_blocked(parsed.hostname):
+            await route.close()
+            return
+        await route.connect_to_server()
+
     # --------------------------------------------------------------- sessions
     async def _prune(self) -> None:
         now = time.monotonic()
@@ -188,6 +198,8 @@ class BrowserManager:
                 accept_downloads=False,
             )
             await context.route("**/*", self._guard_route)
+            if hasattr(context, "route_web_socket"):
+                await context.route_web_socket("**/*", self._guard_web_socket)
             page = await context.new_page()
             page.set_default_timeout(self.timeout * 1000)
             now = time.monotonic()

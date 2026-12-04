@@ -194,6 +194,8 @@ credentials still go through the modals. say `nugget setup github` and it dms yo
 
 settings land in sqlite (`data/bot.db`) and override env values. env stays as a fallback for fresh deploys and ci.
 
+the mac companion bridge carries a bearer token that can run commands on your mac. a remote bridge URL must use `https` (cloudflared or ngrok); plain `http` is accepted only for loopback.
+
 the panel also has AI & behavior, voice, images, welcome, fallback ai, watchers, storage and auto-join. those write runtime settings instead of requiring an env edit.
 
 ### voice
@@ -261,7 +263,7 @@ the cost field only affects the bot's internal `/nugget budget`, not the provide
 slack has no public api to start or join a huddle. the bot can read the post-huddle AI transcript instead:
 
 - `/nugget huddle` reads the latest huddle with AI notes in the current channel and summarizes it privately.
-- it uses the same `xoxc`/`xoxd` web session as boi (`SLACK_WEB_TOKEN` / `SLACK_WEB_COOKIE`, or `SLACK_USER_TOKEN` / `SLACK_USER_COOKIE`).
+- it uses the same `xoxc`/`xoxd` web session as boi (`SLACK_WEB_TOKEN` / `SLACK_WEB_COOKIE`, or `SLACK_USER_TOKEN` / `SLACK_USER_COOKIE`). because that session belongs to the owner, the command is owner-only; admins need `ADMIN_PRIVATE_ACCESS=true`.
 - it only works when someone turned on slack AI notes for that huddle. no notes means no transcript.
 - the endpoint is undocumented and can break if slack changes it.
 
@@ -794,7 +796,7 @@ everything lives under `/nugget`. `/nugget help` is the full list.
 | `/nugget emoji :peak: [--bg white] [--size 512]` | export with an optional background or size | anyone |
 | `/nugget imageaccess [list|add @user|remove @user]` | manage who may generate images | admin |
 | `/nugget speak <text>` | generate a qwen3 voice clip | admin |
-| `/nugget huddle` | summarize the last huddle with slack ai notes | admin |
+| `/nugget huddle` | summarize the last huddle with slack ai notes | owner (private access) |
 | `/nugget config` | runtime settings | admin |
 | `/nugget memory` | status, search or backfill semantic memory | admin |
 | `/nugget storage` | data usage, free disk, optional prune | admin |

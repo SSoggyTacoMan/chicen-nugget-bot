@@ -20,6 +20,7 @@ import os
 import random
 import re
 import shlex
+import shutil
 import sys
 import tempfile
 import time
@@ -685,6 +686,23 @@ def _need_private(ctx: ToolContext) -> bool:
 def _need_owner_only(ctx: ToolContext) -> bool:
     """Global configuration/integrations: never delegated to an admin."""
     return ctx.is_owner
+
+
+# Settings that decide where owner credentials are sent. The model may show
+# that they are configured, but should not echo the endpoint into chat.
+_CREDENTIAL_DESTINATION_KEYS = frozenset(
+    {
+        "ai_router_base_url",
+        "github_username",
+        "google_client_id",
+        "google_redirect_uri",
+        "imap_host",
+        "imap_port",
+        "imap_user",
+        "mac_bridge_url",
+        "repo_url",
+    }
+)
 
 
 def _private_denied(what: str) -> str:
@@ -3087,10 +3105,14 @@ class Toolbox:
         return await message_stats.format_stats(day=day, days=days)
 
     async def _tool_get_weather(self, args: dict[str, Any], ctx: ToolContext) -> str:
-        loc_setting = ctx.db.kv_get("config:weather_location") if ctx.db else None
-        location = (args.get("location") or loc_setting or self.settings.weather_default_location or "").strip()
+        location = str(args.get("location") or "").strip()
+        if not location and _need_private(ctx):
+            # The configured home location is owner-private. A guest must ask
+            # for an explicit place instead of getting the owner's city.
+            loc_setting = ctx.db.kv_get("config:weather_location") if ctx.db else None
+            location = str(loc_setting or self.settings.weather_default_location or "").strip()
         if not location:
-            return _error("no location given and WEATHER_DEFAULT_LOCATION is not set")
+            return _error("location is required")
         days = max(1, min(7, int(args.get("days") or 3)))
 
         async with httpx.AsyncClient(timeout=15, headers={"User-Agent": "chicen-nugget-bot"}) as http:
@@ -4794,11 +4816,27 @@ class Toolbox:
     async def _tool_mac_control(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_private(ctx):
             return _private_denied("control the Mac")
+        if not ctx.is_dm:
+            return _error("mac_control is only permitted in direct messages")
         mac = integrations.mac_config(ctx.db, ctx.settings)
         bridge_url = mac["url"]
         bridge_token = mac["token"]
 
         if bridge_url:
+            parsed = urlparse(bridge_url)
+            if (
+                parsed.scheme not in {"http", "https"}
+                or not parsed.hostname
+                or parsed.username
+                or parsed.password
+            ):
+                return _error("the Mac bridge URL must be a plain http(s) URL")
+            if parsed.scheme != "https" and parsed.hostname not in {
+                "localhost",
+                "127.0.0.1",
+                "::1",
+            }:
+                return _error("the Mac bridge URL must use https unless it is loopback")
             headers = {"Authorization": f"Bearer {bridge_token}"} if bridge_token else {}
             try:
                 async with httpx.AsyncClient(timeout=20, headers=headers) as http:
@@ -4818,6 +4856,7 @@ class Toolbox:
                 stdin=asyncio.subprocess.PIPE if stdin_data is not None else None,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                env=safe_env(),
             )
             try:
                 out_b, err_b = await asyncio.wait_for(proc.communicate(stdin_data), timeout=timeout)
@@ -5723,18 +5762,16 @@ class Toolbox:
         )
 
     async def _tool_hackatime_stats(self, args: dict[str, Any], ctx: ToolContext) -> str:
-        username = str(
-            args.get("username")
-            or (ctx.db.kv_get("config:github_username") if ctx.db else "")
-            or ctx.settings.github_username
-            or ""
-        ).strip()
+        username = str(args.get("username") or "").strip()
+        if not username and _need_private(ctx):
+            username = str(
+                (ctx.db.kv_get("config:github_username") if ctx.db else "")
+                or ctx.settings.github_username
+                or ""
+            ).strip()
         if not username:
-            return _error(
-                "username is required. set a default with "
-                "`/nugget config github_username <your-hackatime-username>` first"
-            )
-        url = f"https://hackatime.hackclub.com/api/v1/users/{quote(username)}/stats"
+            return _error("username is required")
+        url = f"https://hackatime.hackclub.com/api/v1/users/{quote(username, safe='')}/stats"
         try:
             async with httpx.AsyncClient(timeout=10, headers={"User-Agent": "chicen-nugget-bot"}) as http:
                 resp = await http.get(url)
@@ -6068,13 +6105,13 @@ class Toolbox:
                 f"git commit failed: {(commit.stderr or commit.stdout)[:800]}"
             )
 
-        askpass = info.path / ".tmp" / "git-askpass.sh"
-        manager.write(
-            sandbox_name,
-            ".tmp/git-askpass.sh",
-            ASKPASS_SCRIPT,
-        )
-        await manager.exec(sandbox_name, "chmod 700 .tmp/git-askpass.sh", timeout=10)
+        # Keep the askpass helper outside the sandbox: repo code or a
+        # background job must not be able to replace the script that reads
+        # GITHUB_TOKEN.
+        askpass_dir = Path(tempfile.mkdtemp(prefix="nugget-askpass-"))
+        askpass = askpass_dir / "git-askpass.sh"
+        askpass.write_text(ASKPASS_SCRIPT, encoding="utf-8")
+        askpass.chmod(0o700)
         try:
             push = await manager.exec(
                 sandbox_name,
@@ -6097,7 +6134,7 @@ class Toolbox:
                 },
             )
         finally:
-            await manager.exec(sandbox_name, "rm -f .tmp/git-askpass.sh", timeout=10)
+            shutil.rmtree(askpass_dir, ignore_errors=True)
         if push.code != 0:
             return _error(f"git push failed: {(push.stderr or push.stdout)[:1000]}")
 
@@ -6435,6 +6472,8 @@ class Toolbox:
                 "core.symlinks=false",
                 "-c",
                 "protocol.file.allow=never",
+                "-c",
+                "http.followRedirects=false",
                 "clone",
                 "--depth",
                 "1",
@@ -7130,7 +7169,9 @@ class Toolbox:
             lines = ["current bot runtime settings:"]
             for k in known_keys:
                 db_val = ctx.db.kv_get(f"config:{k}")
-                if db_val is not None and k in secret_keys:
+                if db_val is not None and (
+                    k in secret_keys or k in _CREDENTIAL_DESTINATION_KEYS
+                ):
                     status = integrations.mask_secret(db_val)
                 elif db_val is not None:
                     status = f"`{db_val}`"
@@ -7147,6 +7188,11 @@ class Toolbox:
             return _error("key is required for get/set/reset")
         if key not in known_keys:
             return _error(f"unknown setting '{raw_key}'. valid settings: {', '.join(known_keys)}")
+        if action in {"set", "reset"} and key in _CREDENTIAL_DESTINATION_KEYS:
+            return _error(
+                "that setting decides where owner credentials are sent, so it "
+                "can only be changed through `/nugget setup` in the owner account."
+            )
         if action == "set" and key in secret_keys:
             return _error(
                 "secrets can't be set in chat. "
@@ -7197,9 +7243,12 @@ class Toolbox:
                     )
             if db_val is None:
                 return f"setting *{key}* is not set (using default)."
-            if key in secret_keys:
+            if key in secret_keys or key in _CREDENTIAL_DESTINATION_KEYS:
                 masked = integrations.mask_secret(db_val)
-                return f"setting *{key}* is currently {masked}."
+                return (
+                    f"setting *{key}* is currently {masked}. "
+                    "the endpoint itself stays out of chat; use `/nugget setup` to inspect it."
+                )
             return f"setting *{key}* is currently `{db_val}`."
 
         if action == "reset":

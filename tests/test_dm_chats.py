@@ -330,6 +330,28 @@ def test_handle_dm_plain_secret_start_threads_on_the_message(env):
         runtime.agent = old_agent
 
 
+def test_secret_buttons_target_the_thread_root(env):
+    from bot.features import dm_chats
+
+    env.mark_secret_thread(
+        "U_OWNER", "9.0", expires_at=iso(utcnow() + timedelta(minutes=10))
+    )
+    env.set_active_dm_chat("U_OWNER", "9.0")
+    body = {
+        "user": {"id": "U_OWNER"},
+        "channel": {"id": "D1"},
+        "container": {
+            "channel_id": "D1",
+            "thread_ts": "9.0",
+            "message_ts": "9.1",
+        },
+    }
+    assert dm_chats._action_context(body) == ("U_OWNER", "D1", "9.0")
+    # If Slack omits thread_ts, fall back to the stored active thread rather
+    # than the opener's message_ts.
+    assert dm_chats._secret_thread_for("U_OWNER", "9.1") == "9.0"
+
+
 def test_secret_tools_are_read_only(db):
     toolbox = Toolbox(SimpleNamespace(secret_chat_tools="web"), db)
     names = {

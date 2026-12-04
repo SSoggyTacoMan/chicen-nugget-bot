@@ -41,7 +41,7 @@ async def total_seconds() -> int | None:
     try:
         async with httpx.AsyncClient(timeout=10, headers={"User-Agent": "chicen-nugget-bot"}) as http:
             response = await http.get(
-                f"https://hackatime.hackclub.com/api/v1/users/{quote(username)}/stats"
+                f"https://hackatime.hackclub.com/api/v1/users/{quote(username, safe='')}/stats"
             )
             if response.status_code != 200:
                 return None

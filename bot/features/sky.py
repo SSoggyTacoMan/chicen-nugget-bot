@@ -134,6 +134,9 @@ async def cmd_sky(ack, command, client) -> None:
     await ack()
     user_id = command.get("user_id") or ""
     channel_id = command.get("channel_id") or user_id
+    if user_id != runtime.settings.owner_user_id:
+        await post_ephemeral(client, channel_id, user_id, "only the owner can trigger the sky check.")
+        return
     text = await build_sky()
     await post_ephemeral(
         client,

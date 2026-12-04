@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 import xml.etree.ElementTree as ET
 from typing import Any
@@ -11,24 +12,32 @@ from typing import Any
 import httpx
 
 from bot.runtime import runtime
-from bot.slack_api import post, post_ephemeral
+from bot.slack_api import _download_capped, post, post_ephemeral, ssrf_filter
 
 logger = logging.getLogger(__name__)
 
 FEED_URL = "https://news.hackclub.com/feed.xml"
 SEEN_KEY = "cache:hackclub_news_seen"
 DEFAULT_INTERVAL = 900
+MAX_FEED_BYTES = 2_000_000
+# ElementTree still parses internal entity declarations, which are the basis
+# of billion-laughs/quadratic-blowup attacks. An RSS feed never needs a DTD.
+_FORBIDDEN_XML = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 _last_check = 0.0
 
 
-async def fetch_items() -> list[dict[str, str]]:
+def _parse_feed(content: bytes) -> list[dict[str, str]]:
+    """Parse RSS bytes with size and DTD/entity guards."""
+    if not content or len(content) > MAX_FEED_BYTES:
+        logger.warning("hack club news feed is empty or too large (%s bytes)", len(content))
+        return []
+    if _FORBIDDEN_XML.search(content):
+        logger.warning("refusing hack club news feed with a DTD or entity declaration")
+        return []
     try:
-        async with httpx.AsyncClient(timeout=10, headers={"User-Agent": "chicen-nugget-bot"}) as http:
-            response = await http.get(FEED_URL)
-            response.raise_for_status()
-            root = ET.fromstring(response.content)
-    except Exception:  # noqa: BLE001
-        logger.warning("hack club news fetch failed", exc_info=True)
+        root = ET.fromstring(content)
+    except ET.ParseError:
+        logger.warning("hack club news feed is not valid XML", exc_info=True)
         return []
     items = []
     for item in root.findall("./channel/item"):
@@ -38,6 +47,26 @@ async def fetch_items() -> list[dict[str, str]]:
         if guid and title:
             items.append({"guid": guid, "title": title, "link": link})
     return items
+
+
+async def fetch_items() -> list[dict[str, str]]:
+    try:
+        async with httpx.AsyncClient(
+            timeout=10,
+            follow_redirects=False,
+            event_hooks={"request": [ssrf_filter]},
+            headers={"User-Agent": "chicen-nugget-bot"},
+        ) as http:
+            status, content, _headers = await _download_capped(
+                http, FEED_URL, MAX_FEED_BYTES
+            )
+    except Exception:  # noqa: BLE001
+        logger.warning("hack club news fetch failed", exc_info=True)
+        return []
+    if status != 200 or not content:
+        logger.warning("hack club news feed returned HTTP %s", status)
+        return []
+    return _parse_feed(content)
 
 
 async def check() -> list[dict[str, str]]:

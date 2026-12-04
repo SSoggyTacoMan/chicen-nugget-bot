@@ -58,8 +58,14 @@ async def _get(method: str, **extra: Any) -> dict[str, Any] | None:
             response = await http.get(API_URL, params=params)
             response.raise_for_status()
             data = response.json()
-    except Exception:  # noqa: BLE001
-        logger.warning("last.fm %s failed", method, exc_info=True)
+    except httpx.HTTPStatusError as exc:
+        # The request URL carries api_key in its query string.
+        logger.warning(
+            "last.fm %s failed: HTTP %s", method, exc.response.status_code
+        )
+        return None
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("last.fm %s failed: %s", method, type(exc).__name__)
         return None
     return data if isinstance(data, dict) else None
 

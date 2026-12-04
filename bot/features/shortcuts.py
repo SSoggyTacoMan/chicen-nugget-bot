@@ -8,6 +8,7 @@ from typing import Any
 
 from bot.ai.limits import user_retry_after
 from bot.ai.turns import run_turn
+from bot.config import dm_ai_allowed
 from bot.features import dm_chats
 from bot.features.bans import is_banned
 from bot.features.feedback import record_answer
@@ -73,6 +74,8 @@ async def _run_shortcut(
 
     root_ts = message.get("thread_ts") or ts
     is_dm = channel.startswith("D")
+    if is_dm and not dm_ai_allowed(runtime.settings, user_id):
+        return
     secret = None
     if is_dm:
         resolved = dm_chats.chat_for_thread(user_id, root_ts)

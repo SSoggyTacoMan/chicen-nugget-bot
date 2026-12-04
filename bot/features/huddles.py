@@ -215,9 +215,13 @@ async def cmd_huddle(ack, command, client) -> None:
     channel = command["channel_id"]
     user = command["user_id"]
     settings = runtime.settings
-    if not settings.is_admin(user):
+    if not settings.private_access(user):
         await post_ephemeral(
-            client, channel, user, "huddle summaries are admin-only."
+            client,
+            channel,
+            user,
+            "huddle summaries use the owner's Slack session; only the owner can read them "
+            "(admins need ADMIN_PRIVATE_ACCESS=true).",
         )
         return
     credentials = _credentials()
@@ -233,7 +237,7 @@ async def cmd_huddle(ack, command, client) -> None:
     await post_ephemeral(client, channel, user, ":headphones: reading the last huddle…")
     token, cookie = credentials
     try:
-        async with httpx.AsyncClient(timeout=30, follow_redirects=True) as http:
+        async with httpx.AsyncClient(timeout=30, follow_redirects=False) as http:
             huddle = await latest_huddle(http, token, cookie, channel)
             if huddle is None:
                 await post_ephemeral(

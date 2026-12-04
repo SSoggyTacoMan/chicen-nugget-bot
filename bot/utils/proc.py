@@ -94,6 +94,13 @@ async def _communicate_fallback(
         except Exception:  # noqa: BLE001
             stdout, stderr = b"", b""
         return CappedOutput(stdout or b"", stderr or b"", True, False)
+    except asyncio.CancelledError:
+        kill_process_tree(proc, group=kill_group)
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=_KILL_GRACE_SECONDS)
+        except (TimeoutError, asyncio.CancelledError):
+            pass
+        raise
 
 
 async def communicate_capped(
@@ -123,32 +130,49 @@ async def communicate_capped(
     pending: set[asyncio.Task[tuple[bytes, bool]]] = set()
     timed_out = False
 
-    _, pending = await asyncio.wait({out_task, err_task}, timeout=max(0.0, timeout))
-    if pending:
-        timed_out = True
+    try:
+        _, pending = await asyncio.wait(
+            {out_task, err_task}, timeout=max(0.0, timeout)
+        )
+        if pending:
+            timed_out = True
+            kill_process_tree(proc, group=kill_group)
+            # Give the pipes a moment to close after the kill. A grandchild that
+            # escaped the group can hold them open forever, so never wait unbounded.
+            _, pending = await asyncio.wait(pending, timeout=_KILL_GRACE_SECONDS)
+
+        if pending:
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+
+        stdout, out_truncated = await _result(out_task)
+        stderr, err_truncated = await _result(err_task)
+        if proc.returncode is None:
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=_KILL_GRACE_SECONDS)
+            except TimeoutError:
+                pass
+        return CappedOutput(
+            stdout=stdout,
+            stderr=stderr,
+            timed_out=timed_out,
+            truncated=out_truncated or err_truncated,
+        )
+    except asyncio.CancelledError:
+        # /nugget stop cancels the turn that is awaiting us. The child must not
+        # keep running after the user is told it stopped.
         kill_process_tree(proc, group=kill_group)
-        # Give the pipes a moment to close after the kill. A grandchild that
-        # escaped the group can hold them open forever, so never wait unbounded.
-        _, pending = await asyncio.wait(pending, timeout=_KILL_GRACE_SECONDS)
-
-    if pending:
-        for task in pending:
-            task.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)
-
-    stdout, out_truncated = await _result(out_task)
-    stderr, err_truncated = await _result(err_task)
-    if proc.returncode is None:
-        try:
-            await asyncio.wait_for(proc.wait(), timeout=_KILL_GRACE_SECONDS)
-        except TimeoutError:
-            pass
-    return CappedOutput(
-        stdout=stdout,
-        stderr=stderr,
-        timed_out=timed_out,
-        truncated=out_truncated or err_truncated,
-    )
+        for task in (out_task, err_task):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(out_task, err_task, return_exceptions=True)
+        if proc.returncode is None:
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=_KILL_GRACE_SECONDS)
+            except (TimeoutError, asyncio.CancelledError):
+                pass
+        raise
 
 
 __all__ = [

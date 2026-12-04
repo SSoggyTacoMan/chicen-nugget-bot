@@ -36,13 +36,22 @@ async def stop() -> None:
         with suppress(asyncio.CancelledError):
             await _task
     _task = None
+    # Let in-flight scheduled turns finish cancelling before app.run closes
+    # the database underneath them.
+    jobs = list(_scheduled_jobs)
+    for job in jobs:
+        job.cancel()
+    if jobs:
+        await asyncio.gather(*jobs, return_exceptions=True)
 
 
 async def _loop() -> None:
-    _ensure_digest_job()
-    _ensure_recap_jobs()
     while True:
         try:
+            # Re-check every tick, not just at startup: an .env rewrite or
+            # /nugget config change must move an existing recurring job.
+            _ensure_digest_job()
+            _ensure_recap_jobs()
             _ensure_optional_jobs()
             await _tick()
             await watchers.tick()
@@ -67,6 +76,17 @@ def _personal_updates_on() -> bool:
     return not runtime.db or runtime.db.kv_get("config:personal_updates") != "false"
 
 
+def _recurring_matches(
+    existing: dict | None, *, recurrence: str | None, target: str
+) -> bool:
+    """True when an existing job already has the wanted schedule and target."""
+    return bool(
+        existing
+        and existing.get("recurrence") == recurrence
+        and existing.get("target") == target
+    )
+
+
 def _ensure_digest_job() -> None:
     if (runtime.db and runtime.db.kv_get("config:daily_digest") == "false") or not _personal_updates_on():
         if runtime.db:
@@ -75,21 +95,25 @@ def _ensure_digest_job() -> None:
     settings = runtime.settings
     if not settings.daily_digest_time or not settings.owner_user_id:
         return
-    existing = runtime.db.find_recurring("digest", settings.owner_user_id)
-    if existing:
-        return
-    parsed = parse_when(f"daily {settings.daily_digest_time} daily digest", tz=tzinfo())
+    tz = tzinfo()
+    parsed = parse_when(f"daily {settings.daily_digest_time} daily digest", tz=tz)
     if not parsed:
         logger.warning("could not parse DAILY_DIGEST_TIME=%s", settings.daily_digest_time)
         return
+    target = dm_target(settings.owner_user_id)
+    existing = runtime.db.find_recurring("digest", settings.owner_user_id)
+    if _recurring_matches(existing, recurrence=parsed.recurrence, target=target):
+        return
+    if existing:
+        runtime.db.cancel_reminders_by_kind("digest")
     reminder = create_reminder(
         runtime.db,
         settings,
         user_id=settings.owner_user_id,
-        target=dm_target(settings.owner_user_id),
+        target=target,
         parsed=parsed,
         text="daily digest",
-        tz=tzinfo(),
+        tz=tz,
         kind="digest",
     )
     if reminder:
@@ -106,15 +130,14 @@ def _ensure_recap_jobs() -> None:
         return
     tz = tzinfo()
 
-    existing = runtime.db.find_recurring("recap_public", settings.owner_user_id) if runtime.db else None
-    if existing and existing.get("target") != channel:
-        if runtime.db:
-            runtime.db.cancel_reminders_by_kind("recap_public")
-        existing = None
-
-    if not existing:
-        parsed = parse_when(f"daily {settings.recap_time} daily recap", tz=tz)
-        if parsed:
+    parsed = parse_when(f"daily {settings.recap_time} daily recap", tz=tz)
+    if parsed:
+        existing = runtime.db.find_recurring("recap_public", settings.owner_user_id)
+        if not _recurring_matches(
+            existing, recurrence=parsed.recurrence, target=channel
+        ):
+            if existing:
+                runtime.db.cancel_reminders_by_kind("recap_public")
             reminder = create_reminder(
                 runtime.db,
                 settings,
@@ -127,23 +150,27 @@ def _ensure_recap_jobs() -> None:
             )
             if reminder:
                 logger.info("daily recap scheduled for %s in %s", settings.recap_time, channel)
-        else:
-            logger.warning("could not parse RECAP_TIME=%s", settings.recap_time)
+    else:
+        logger.warning("could not parse RECAP_TIME=%s", settings.recap_time)
 
     if not settings.recap_reminder_minutes or not _personal_updates_on():
-        return
-    if runtime.db and runtime.db.find_recurring("recap_reminder", settings.owner_user_id):
         return
     reminder_time = _shift_hhmm(settings.recap_time or "00:00", -settings.recap_reminder_minutes)
     parsed = parse_when(f"daily {reminder_time} recap reminder", tz=tz)
     if not parsed:
         logger.warning("could not parse recap reminder time %s", reminder_time)
         return
+    target = dm_target(settings.owner_user_id)
+    existing = runtime.db.find_recurring("recap_reminder", settings.owner_user_id)
+    if _recurring_matches(existing, recurrence=parsed.recurrence, target=target):
+        return
+    if existing:
+        runtime.db.cancel_reminders_by_kind("recap_reminder")
     reminder = create_reminder(
         runtime.db,
         settings,
         user_id=settings.owner_user_id,
-        target=dm_target(settings.owner_user_id),
+        target=target,
         parsed=parsed,
         text=(
             f"your daily recap is in {settings.recap_reminder_minutes} minutes: "
@@ -184,23 +211,28 @@ def _ensure_optional_job(
         if db.find_recurring(kind, settings.owner_user_id):
             db.cancel_reminders_by_kind(kind)
         return
-    if db.find_recurring(kind, settings.owner_user_id):
-        return
     when = str(db.kv_get(f"config:{time_key}") or default_time).strip()
     if not _valid_hhmm(when):
         logger.warning("invalid %s time %r", kind, when)
         return
-    parsed = parse_when(f"daily {when} {label}", tz=tzinfo())
+    tz = tzinfo()
+    parsed = parse_when(f"daily {when} {label}", tz=tz)
     if not parsed:
         return
+    target = dm_target(settings.owner_user_id)
+    existing = db.find_recurring(kind, settings.owner_user_id)
+    if _recurring_matches(existing, recurrence=parsed.recurrence, target=target):
+        return
+    if existing:
+        db.cancel_reminders_by_kind(kind)
     reminder = create_reminder(
         db,
         settings,
         user_id=settings.owner_user_id,
-        target=dm_target(settings.owner_user_id),
+        target=target,
         parsed=parsed,
         text=label,
-        tz=tzinfo(),
+        tz=tz,
         kind=kind,
     )
     if reminder:
@@ -241,21 +273,26 @@ def _ensure_weekly_job() -> None:
         if db.find_recurring("weekly", settings.owner_user_id):
             db.cancel_reminders_by_kind("weekly")
         return
-    if db.find_recurring("weekly", settings.owner_user_id):
-        return
     when = str(db.kv_get("config:weekly_time") or "mon 09:00").strip()
-    parsed = parse_when(f"weekly {when} weekly recap", tz=tzinfo())
+    tz = tzinfo()
+    parsed = parse_when(f"weekly {when} weekly recap", tz=tz)
     if not parsed:
         logger.warning("invalid weekly recap time %r", when)
         return
+    target = dm_target(settings.owner_user_id)
+    existing = db.find_recurring("weekly", settings.owner_user_id)
+    if _recurring_matches(existing, recurrence=parsed.recurrence, target=target):
+        return
+    if existing:
+        db.cancel_reminders_by_kind("weekly")
     reminder = create_reminder(
         db,
         settings,
         user_id=settings.owner_user_id,
-        target=dm_target(settings.owner_user_id),
+        target=target,
         parsed=parsed,
         text="weekly recap",
-        tz=tzinfo(),
+        tz=tz,
         kind="weekly",
     )
     if reminder:
@@ -291,37 +328,53 @@ async def _tick() -> None:
         following = next_occurrence(recurrence, now, tzinfo()) if recurrence else None
         # advance first, so a crash mid-send never double-fires the same reminder
         runtime.db.advance_reminder(reminder["id"], following)
+        error = ""
         try:
-            await _deliver(reminder)
+            delivered = await _deliver(reminder)
         except Exception as exc:  # noqa: BLE001
+            delivered = False
+            error = str(exc)
             logger.warning("reminder %s failed: %s", reminder["id"], exc)
+        if not delivered:
+            # A one-shot is already marked done, so keep the failure visible
+            # in its error column instead of silently claiming success.
             if not recurrence:
-                runtime.db.finish_reminder(reminder["id"], str(exc)[:500])
+                runtime.db.finish_reminder(
+                    reminder["id"], (error or "slack did not deliver the reminder")[:500]
+                )
+            else:
+                logger.warning(
+                    "reminder %s was not delivered; the next occurrence stays scheduled",
+                    reminder["id"],
+                )
 
 
-async def _deliver(reminder: dict) -> None:
+async def _deliver(reminder: dict) -> bool:
     client = runtime.client
     if client is None:
-        return
+        return False
     if reminder.get("kind") == "recap_public":
         target = reminder.get("target") or recaps.recap_channel_id()
         if not target or (runtime.db and (runtime.db.kv_get("config:recaps") == "false" or runtime.db.kv_get(f"config:recaps:{target}") == "false")):
             logger.info("skipped recap_public: recaps disabled")
-            return
-        await recaps.post_public_prompt(client, target_channel=target)
-        logger.info("delivered daily recap prompt to %s", target)
-        return
+            return True
+        sent = await recaps.post_public_prompt(client, target_channel=target)
+        if sent:
+            logger.info("delivered daily recap prompt to %s", target)
+        else:
+            logger.warning("could not deliver daily recap prompt to %s", target)
+        return bool(sent)
     if reminder.get("kind") == "recap_reminder":
         if runtime.db and runtime.db.kv_get("config:recaps") == "false":
             logger.info("skipped recap_reminder: recaps disabled via config")
-            return
+            return True
         if not _personal_updates_on():
             logger.info("skipped recap_reminder: personal updates disabled")
-            return
+            return True
     if reminder.get("kind") in {"wrapup", "morning", "sky", "weekly"}:
         if not _personal_updates_on():
             logger.info("skipped %s: personal updates disabled", reminder.get("kind"))
-            return
+            return True
         enabled_key = {
             "wrapup": "wrapup",
             "morning": "morning",
@@ -332,7 +385,7 @@ async def _deliver(reminder: dict) -> None:
             runtime.db.kv_get(f"config:{enabled_key}")
         ):
             logger.info("skipped %s: disabled via config", reminder.get("kind"))
-            return
+            return True
         try:
             if reminder.get("kind") == "wrapup":
                 text = await wrapup.build_wrapup()
@@ -344,30 +397,36 @@ async def _deliver(reminder: dict) -> None:
                 text = await sky.build_sky()
         except Exception:  # noqa: BLE001
             logger.exception("%s build failed", reminder.get("kind"))
-            return
+            return False
         if not text:
             logger.info("skipped %s: nothing to say", reminder.get("kind"))
-            return
+            return True
     elif reminder.get("kind") == "digest":
         if runtime.db and runtime.db.kv_get("config:daily_digest") == "false":
             logger.info("skipped digest: daily digest disabled via config")
-            return
+            return True
         if not _personal_updates_on():
             logger.info("skipped digest: personal updates disabled")
-            return
+            return True
         text = build_digest(runtime.db, runtime.settings, tzinfo())
     else:
         text = reminder["text"]
 
     target = reminder["target"]
+    delivered = False
     if target.startswith("dm:"):
         # DMs follow the identity the owner actually talks to: Boi when the
         # assistant account is configured, the bot app otherwise. Falling back
         # keeps reminders working if the user token loses chat:write.
         dm_client = runtime.user_client or client
         sent = await post(dm_client, target[3:], text)
-        if not sent and dm_client is not client:
-            await post(client, target[3:], text)
+        delivered = bool(sent)
+        if not delivered and dm_client is not client:
+            delivered = bool(await post(client, target[3:], text))
     else:
-        await post(client, target, text)
-    logger.info("delivered reminder %s to %s", reminder["id"], target)
+        delivered = bool(await post(client, target, text))
+    if delivered:
+        logger.info("delivered reminder %s to %s", reminder["id"], target)
+    else:
+        logger.warning("could not deliver reminder %s to %s", reminder["id"], target)
+    return delivered

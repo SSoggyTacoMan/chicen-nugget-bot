@@ -150,11 +150,16 @@ class ProgressReporter:
     async def finish(self, text: str | None = None) -> bool:
         self._finished = True
         if self._task is not None and not self._task.done():
-            self._task.cancel()
-            try:
-                await self._task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
+            # Do not cancel a post that is already in flight: Slack may have
+            # accepted the message, and the response (with its ts) is the only
+            # way to delete it. Waiting for the lock lets that post finish;
+            # a task still sleeping is cancelled before it can post.
+            async with self._lock:
+                self._task.cancel()
+                try:
+                    await self._task
+                except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                    pass
         self._task = None
         ts = self._message_ts
         self._message_ts = None

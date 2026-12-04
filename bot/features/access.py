@@ -490,8 +490,10 @@ async def on_deny_submit(ack, body, view, client) -> None:
         metadata = json.loads(view.get("private_metadata") or "{}")
     except json.JSONDecodeError:
         return
-    admin_id = metadata.get("admin") or (body.get("user") or {}).get("id")
-    if not runtime.settings.can_moderate(admin_id):
+    # The submitter is authenticated by Slack; private_metadata only carries
+    # the request and card location. Never let it choose the acting admin.
+    admin_id = str((body.get("user") or {}).get("id") or "")
+    if not admin_id or not runtime.settings.can_moderate(admin_id):
         return
     request_id = metadata.get("id")
     request = runtime.db.access_request(int(request_id)) if request_id else None

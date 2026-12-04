@@ -95,6 +95,38 @@ def test_registry_dm_scan_only_hits_the_caller():
     asyncio.run(main())
 
 
+def test_registry_dm_scan_does_not_prefix_match_another_user():
+    async def main():
+        registry.reset()
+        started = asyncio.Event()
+
+        async def work():
+            started.set()
+            await asyncio.Event().wait()
+
+        mine = asyncio.create_task(work())
+        theirs = asyncio.create_task(work())
+        await started.wait()
+        registry.register(
+            "dm:U1", mine, user_id="U1", channel_id="D1", thread_ts=None
+        )
+        registry.register(
+            "dm:U10", theirs, user_id="U10", channel_id="D10", thread_ts=None
+        )
+        assert registry.cancel_for(
+            channel_id="D1", thread_ts=None, user_id="U1"
+        ) == 1
+        with pytest.raises(asyncio.CancelledError):
+            await mine
+        assert theirs.cancelled() is False
+        theirs.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await theirs
+        registry.reset()
+
+    asyncio.run(main())
+
+
 def test_run_turn_unregisters_when_done():
     async def main():
         registry.reset()

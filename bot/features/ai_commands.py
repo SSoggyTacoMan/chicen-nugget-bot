@@ -19,6 +19,7 @@ from bot.ai import images as image_settings
 from bot.ai import tts
 from bot.ai.gate import IMAGE_CHECK_DOWN, SAFETY_CHECK_DOWN, Gate, SafetyVerdict
 from bot.ai.limits import user_retry_after
+from bot.config import dm_ai_allowed
 from bot.runtime import runtime
 from bot.slack_api import (
     _download_capped,
@@ -61,12 +62,13 @@ async def cmd_ask(ack, command, client) -> None:
     question = (command.get("text") or "").strip()
     if not await _ai_ready(client, channel, user):
         return
-    if not _ai_allowed(channel):
+    if not _ai_allowed(channel, user):
         await post_ephemeral(
             client,
             channel,
             user,
-            "i'm not allowed to use ai in this channel. add it to `AI_CHANNELS` first.",
+            "i'm not allowed to use ai here. add this channel to `AI_CHANNELS`, "
+            "or ask the owner for DM access.",
         )
         return
     if not question:
@@ -137,7 +139,7 @@ async def cmd_summarize(ack, command, client) -> None:
     if channel.startswith("D"):
         await post_ephemeral(client, channel, user, "run `/summarize` in a channel, not in DMs.")
         return
-    if not _ai_allowed(channel):
+    if not _ai_allowed(channel, user):
         await post_ephemeral(
             client,
             channel,
@@ -626,7 +628,7 @@ async def cmd_speak(ack, command, client) -> None:
         return
     if not await _ai_ready(client, channel, user):
         return
-    if not _ai_allowed(channel):
+    if not _ai_allowed(channel, user):
         await post_ephemeral(
             client,
             channel,
@@ -929,8 +931,11 @@ async def _budget_blocked(client, channel: str, user: str) -> bool:
     return False
 
 
-def _ai_allowed(channel: str) -> bool:
-    return channel.startswith("D") or runtime.settings.ai_allowed(channel)
+def _ai_allowed(channel: str, user_id: str = "") -> bool:
+    settings = runtime.settings
+    if channel.startswith("D"):
+        return dm_ai_allowed(settings, user_id)
+    return settings.ai_allowed(channel)
 
 
 __all__ = ["_parse_imagine", "_summary_limit"]

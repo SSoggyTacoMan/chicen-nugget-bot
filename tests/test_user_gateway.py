@@ -1,8 +1,31 @@
 import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 from bot.runtime import runtime
 from bot.user_gateway import UserGateway, _last_thread
+
+
+@pytest.fixture(autouse=True)
+def _restore_runtime_after_each_test():
+    old = (
+        runtime.agent,
+        runtime.db,
+        runtime.settings,
+        runtime.bot_user_id,
+        runtime.user_id,
+        runtime.gate,
+    )
+    yield
+    (
+        runtime.agent,
+        runtime.db,
+        runtime.settings,
+        runtime.bot_user_id,
+        runtime.user_id,
+        runtime.gate,
+    ) = old
 
 
 def test_user_gateway_init():
@@ -46,6 +69,26 @@ def test_user_gateway_handle_reconnect_and_ping():
         # ping frame
         await gw._handle_event({"type": "ping", "id": 1234})
         mock_ws.send_json.assert_called_with({"type": "pong", "reply_to": 1234})
+
+    asyncio.run(run())
+
+
+def test_user_gateway_rejects_foreign_urls_and_redacts_tokens():
+    from bot.user_gateway import _redact_gateway_error, _safe_ws_url
+
+    assert _safe_ws_url("wss://wss-primary.slack.com/link/?token=x")
+    assert not _safe_ws_url("wss://evil.example/link/?token=x")
+    assert not _safe_ws_url("https://slack.com/not-a-websocket")
+    assert "secret" not in _redact_gateway_error(
+        "403 for url wss://x.slack.com/?token=secret&foo=1"
+    )
+
+    async def run():
+        gw = UserGateway(token="xoxc-test", cookie="xoxd-test", user_id="U_ALT")
+        await gw._handle_event(
+            {"type": "reconnect_url", "url": "wss://evil.example/?token=leak"}
+        )
+        assert gw._reconnect_url is None
 
     asyncio.run(run())
 
@@ -119,6 +162,7 @@ def test_user_gateway_channel_mention():
         gw = UserGateway(token="xoxc-test", cookie="xoxd-test", user_id="U_ALT", user_client=mock_client)
         mock_agent = AsyncMock()
         mock_agent.reply = AsyncMock(return_value="channel mention response")
+        old_agent, old_db = runtime.agent, runtime.db
         runtime.agent = mock_agent
 
         mock_db = MagicMock()
@@ -152,7 +196,11 @@ def test_user_gateway_channel_mention():
             mock_client.chat_postMessage.assert_called_once()
             assert mock_client.chat_postMessage.call_args[1]["unfurl_links"] is False
         finally:
-            runtime.settings = old_settings
+            runtime.agent, runtime.db, runtime.settings = (
+                old_agent,
+                old_db,
+                old_settings,
+            )
 
     asyncio.run(run())
 

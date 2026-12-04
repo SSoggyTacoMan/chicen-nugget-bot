@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 import urllib.parse
 from collections import deque
@@ -47,6 +48,22 @@ _last_thread: dict[tuple[str, str], float] = {}
 _THREAD_TRACKING_MAX = 500
 # Reaction boi adds while it works on a message; doubles as the cross-process claim.
 CLAIM_EMOJI = "eyes"
+
+
+def _safe_ws_url(url: str) -> str:
+    """Only let Slack gateway URLs receive the xoxc/xoxd credentials."""
+    parsed = urllib.parse.urlparse(url or "")
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme not in {"wss", "ws"} or not host or parsed.username or parsed.password:
+        return ""
+    if host != "slack.com" and not host.endswith(".slack.com"):
+        return ""
+    return url
+
+
+def _redact_gateway_error(value: object) -> str:
+    """Exception strings can include the websocket URL and its token query."""
+    return re.sub(r"(token=)[^&\s]+", r"\1***", str(value))
 
 
 def _slack_error(exc: Exception) -> str:
@@ -201,7 +218,7 @@ class UserGateway:
 
         while self._running:
             try:
-                ws_url = self._reconnect_url
+                ws_url = _safe_ws_url(self._reconnect_url or "")
                 self._reconnect_url = None
 
                 async with aiohttp.ClientSession(headers=headers) as session:
@@ -219,7 +236,14 @@ class UserGateway:
                             backoff = min(backoff * 2, 30.0)
                             continue
 
-                        primary_ws = data.get("primary_websocket_url")
+                        primary_ws = _safe_ws_url(
+                            str(data.get("primary_websocket_url") or "")
+                        )
+                        if not primary_ws:
+                            logger.warning("slack returned an unsafe gateway websocket URL")
+                            await asyncio.sleep(backoff)
+                            backoff = min(backoff * 2, 30.0)
+                            continue
                         routing_context = data.get("routing_context")
                         params = {
                             "token": self.token,
@@ -272,7 +296,11 @@ class UserGateway:
                 raise
             except Exception as exc:  # noqa: BLE001
                 if self._running:
-                    logger.warning("user gateway connection error: %s (reconnecting in %.1fs)", exc, backoff)
+                    logger.warning(
+                        "user gateway connection error: %s (reconnecting in %.1fs)",
+                        _redact_gateway_error(exc),
+                        backoff,
+                    )
                     await asyncio.sleep(backoff)
                     backoff = min(backoff * 2, 30.0)
 
@@ -295,9 +323,11 @@ class UserGateway:
 
         # Fast reconnect URL cache
         if event_type == "reconnect_url":
-            url = event.get("url")
+            url = _safe_ws_url(str(event.get("url") or ""))
             if url:
                 self._reconnect_url = url
+            elif event.get("url"):
+                logger.warning("ignored an unsafe gateway reconnect URL")
             return
 
         # Handle ping frame from gateway

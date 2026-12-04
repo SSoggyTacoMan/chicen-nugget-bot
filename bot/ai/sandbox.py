@@ -229,6 +229,10 @@ class SandboxManager:
             raise SandboxError(f"sandbox {name!r} does not exist")
         if path.is_symlink():
             raise SandboxError("refusing to delete a symlinked sandbox")
+        if name in self._running_job_sandboxes():
+            raise SandboxError(
+                f"sandbox {name!r} still has a running background job; wait for it to finish"
+            )
         shutil.rmtree(path)
         self._delete_jobs(name)
         try:
@@ -284,6 +288,8 @@ class SandboxManager:
                 "PIP_DISABLE_PIP_VERSION_CHECK": "1",
                 "GIT_TERMINAL_PROMPT": "0",
                 "GIT_CONFIG_NOSYSTEM": "1",
+                "BASH_ENV": "/dev/null",
+                "ENV": "/dev/null",
                 "LANG": "C.UTF-8",
                 "LC_ALL": "C.UTF-8",
                 "TERM": "dumb",
@@ -301,10 +307,15 @@ class SandboxManager:
         (info.path / ".tmp").mkdir(exist_ok=True)
 
         shell = shutil.which("bash") or shutil.which("sh") or "/bin/sh"
+        shell_args = [shell]
+        if os.path.basename(shell) == "bash":
+            # A login shell would source .bash_profile/.profile from the
+            # sandbox, which is repo-controlled. The push path passes
+            # GITHUB_TOKEN to this process; never execute repo startup files.
+            shell_args.extend(["--noprofile", "--norc"])
+        shell_args.extend(["-c", command])
         proc = await asyncio.create_subprocess_exec(
-            shell,
-            "-lc",
-            command,
+            *shell_args,
             cwd=str(workdir),
             env=env,
             stdout=asyncio.subprocess.PIPE,
@@ -465,6 +476,8 @@ class SandboxManager:
                 "PIP_DISABLE_PIP_VERSION_CHECK": "1",
                 "GIT_TERMINAL_PROMPT": "0",
                 "GIT_CONFIG_NOSYSTEM": "1",
+                "BASH_ENV": "/dev/null",
+                "ENV": "/dev/null",
                 "LANG": "C.UTF-8",
                 "LC_ALL": "C.UTF-8",
                 "TERM": "dumb",
@@ -480,7 +493,9 @@ class SandboxManager:
         )
         proc = await asyncio.create_subprocess_exec(
             "bash",
-            "-lc",
+            "--noprofile",
+            "--norc",
+            "-c",
             wrapper,
             cwd=str(workdir),
             env=env,
@@ -595,15 +610,44 @@ class SandboxManager:
         jobs.sort(key=lambda item: float(item.get("started") or 0), reverse=True)
         return jobs[:20]
 
+    def _running_job_sandboxes(self) -> set[str]:
+        """Every sandbox with a live job, not just the newest 20 jobs.
+
+        ``list_jobs`` truncates its display output. Using it for the safety
+        check would let an old running job fall off the list and get its
+        sandbox deleted by retention.
+        """
+        running: set[str] = set()
+        jobs = self._jobs_root()
+        for path in jobs.glob("*.json"):
+            try:
+                meta = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(meta, dict):
+                continue
+            sandbox = meta.get("sandbox")
+            if not isinstance(sandbox, str) or not sandbox:
+                continue
+            if (jobs / f"{path.stem}.exit").is_file():
+                continue
+            pid = int(meta.get("pid") or 0)
+            if pid <= 0:
+                continue
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                continue
+            except PermissionError:
+                pass
+            running.add(sandbox)
+        return running
+
     def prune_stale(self, days: int) -> list[str]:
         if days <= 0:
             return []
         cutoff = time.time() - days * 86400
-        running = {
-            str(job.get("sandbox"))
-            for job in self.list_jobs()
-            if job.get("status") == "running"
-        }
+        running = self._running_job_sandboxes()
         removed: list[str] = []
         for info in self.list():
             if info.name in running or info.updated >= cutoff:
