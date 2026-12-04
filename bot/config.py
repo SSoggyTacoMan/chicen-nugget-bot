@@ -121,6 +121,7 @@ class Settings:
     ai_router_api_key: str | None
     ai_router_models: tuple[str, ...]
     ai_router_provider: str
+    ai_jev_fallback_models: tuple[str, ...]
     ai_router_supports_tools: bool
     ai_router_model_tools: str
     ai_max_tokens: int
@@ -475,6 +476,7 @@ def load_settings() -> Settings:
         ai_router_api_key=_str("AI_ROUTER_API_KEY") or None,
         ai_router_models=router_models,
         ai_router_provider=_str("AI_ROUTER_PROVIDER", "auto") or "auto",
+        ai_jev_fallback_models=_list("AI_JEV_FALLBACK_MODELS"),
         ai_router_supports_tools=_bool("AI_ROUTER_SUPPORTS_TOOLS", False),
         ai_router_model_tools=_str("AI_ROUTER_MODEL_TOOLS"),
         ai_max_tokens=_int("AI_MAX_TOKENS", 1200),

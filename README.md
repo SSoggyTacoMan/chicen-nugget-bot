@@ -356,7 +356,7 @@ the main chat endpoint (`AI_BASE_URL`) and the fallback can each speak either pr
 
 `AI_PROVIDER=auto` (default) detects the protocol from the URL: anything containing `anthropic` or ending in `/messages` uses Messages, everything else uses chat completions. set `AI_PROVIDER=openai` or `AI_PROVIDER=anthropic` to force it, and use the same choice in `/nugget setup ai`. Anthropic base URLs may include or omit `/v1`; the bot normalizes them. tool calling, images and multi-round agent turns work on both protocols.
 
-voice, images, the Jev gate and web-search helpers are Hack Club AI features. if the main provider is not HCAI, those tools degrade or stay off; semantic memory also needs an OpenAI-compatible embeddings host (`AI_EMBEDDING_BASE_URL` / `AI_EMBEDDING_API_KEY`).
+voice, images and web-search helpers are Hack Club AI features (the Jev gate is too, but has its own fallback, see below). if the main provider is not HCAI, those tools degrade or stay off; semantic memory also needs an OpenAI-compatible embeddings host (`AI_EMBEDDING_BASE_URL` / `AI_EMBEDDING_API_KEY`).
 
 ### fallback ai
 
@@ -717,7 +717,18 @@ assist = kind is help/feedback, or a question that needs live data/tools
 
 a message aimed at another person never triggers an agent turn unless the bot is also addressed. short follow-ups in a thread where the bot spoke last bypass the gate. `needs_tools` becomes a hint so the model fetches data instead of guessing.
 
-the `safe` question is also run on the bot's own public replies and generated posts before posting (`AI_GATE_SAFETY_THRESHOLD`, default `0.5`). a confident "not appropriate" suppresses the message instead of broadcasting it. this is a filter on top of the prompt, not a replacement for it: if jev is unreachable the reply is allowed through, because the ambient gate already fails closed and going silent on every classifier hiccup would break mentions. turning `AI_GATE_ENABLED=false` turns off the screen as well.
+### jev fallback
+
+if Hack Club AI's Jev fails (402/401/403 billing or auth, 429, 5xx, timeout), the gate tries the fallback router's `/systemone` route instead of going silent. it is a separate chain from the chat fallback: chat models and Jev models don't share a list, only the endpoint and key. order: HCAI Jev, then `oc/jev-1.13-free` (OpenCode free), then `openrouter/typesafe/jev-1.13`.
+
+- needs the fallback endpoint (`AI_ROUTER_BASE_URL` + `AI_ROUTER_API_KEY`, same as fallback ai). the router must serve `POST /systemone` (9router does). without them the chain is HCAI only.
+- `AI_JEV_FALLBACK_MODELS` (comma-separated, tried in order) overrides the list. runtime: `/nugget config ai_jev_fallback_models <a,b>` (alias `jev_fallback`), `/nugget setup fallback`, or ask the bot in chat. `skip` turns the fallback off; `off` resets to the default list.
+- each target pauses on its own after a billing/auth/rate-limit error, so a dead HCAI is skipped for the cooldown instead of being retried on every message. it resumes by itself.
+- the gate and the public safety review both use the chain, so a Hack Club AI outage no longer holds public replies. `/nugget status` and `/nugget doctor` show the active chain.
+- different Jev versions score slightly differently; if the fallback feels too chatty or too quiet, tune `AI_GATE_MIN_CONFIDENCE` / `AI_GATE_SPAM_THRESHOLD`.
+- fallback usage is charged at the Jev rate in `/nugget budget`, and the `-free` model is priced at zero.
+
+the `safe` question is also run on the bot's own public replies and generated posts before posting (`AI_GATE_SAFETY_THRESHOLD`, default `0.5`). a confident "not appropriate" suppresses the message instead of broadcasting it. this is a filter on top of the prompt, not a replacement for it: if every jev target is unreachable (HCAI and the fallbacks above) the public reply is held and the bot says its safety check is down, rather than posting unchecked text. turning `AI_GATE_ENABLED=false` turns off the screen as well.
 
 mentions carry the last few channel or thread lines as context, so a tagged one-word message ("advice?") can still see what it refers to. thread follow-ups work the same way, with a cooldown (`AI_THREAD_COOLDOWN`) and the same "is this actually for me" checks (`bot/features/followup.py`).
 

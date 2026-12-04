@@ -6,6 +6,8 @@ That makes it the right tool for "should the bot do X?" decisions: no prompt
 parsing, no truncated answers, no invented options.
 
 Hack Club AI serves it at `<AI_BASE_URL>/jev/systemone` with model `jev-latest`.
+When that fails, `ai_jev_fallback_models` are tried in order against the fallback
+router's `/systemone` route (see `bot.ai.providers.jev_fallbacks`).
 """
 
 from __future__ import annotations
@@ -131,37 +133,60 @@ def _cooldown_for(status: int, retry_after: str | None) -> float:
     return _COOLDOWN_SECONDS.get(status, 0.0)
 
 
+@dataclass(frozen=True)
+class _Target:
+    url: str
+    key: str
+    model: str
+
+
 class Jev:
-    def __init__(self, settings: Settings, *, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self, settings: Settings, *, clock: Callable[[], float] = time.monotonic
+    ) -> None:
         self.settings = settings
         self._clock = clock
-        self._paused_until = 0.0
-        self._pause_reason = ""
-        self._tripped = False
-
-    @property
-    def paused_reason(self) -> str:
-        """Why Jev is being skipped right now, or "" when it is callable."""
-        return self._pause_reason if self._clock() < self._paused_until else ""
-
-    def _pause(self, status: int, retry_after: str | None, detail: str) -> None:
-        seconds = _cooldown_for(status, retry_after)
-        if seconds <= 0:
-            return
-        self._paused_until = self._clock() + seconds
-        self._pause_reason = f"jev returned {status}: {detail[:160]}"
-        self._tripped = True
-        logger.warning(
-            "%s; skipping jev for %.0fs (gate fails closed meanwhile)",
-            self._pause_reason,
-            seconds,
-        )
+        # Per-target pause so a dead HCAI does not stop the fallbacks.
+        self._paused: dict[_Target, tuple[float, str]] = {}
+        self._tripped: set[_Target] = set()
 
     @property
     def url(self) -> str:
         if self.settings.ai_jev_url:
             return self.settings.ai_jev_url.rstrip("/")
         return f"{self.settings.ai_base_url}/jev/systemone"
+
+    def _targets(self) -> list[_Target]:
+        from bot.ai.providers import jev_fallbacks
+        from bot.runtime import runtime
+
+        primary = _Target(self.url, self.settings.ai_api_key or "", self.settings.ai_gate_model)
+        try:
+            extra = [_Target(*t) for t in jev_fallbacks(self.settings, runtime.db)]
+        except Exception:  # noqa: BLE001 - a bad fallback config must not break the primary
+            logger.exception("jev fallback config unreadable; using the primary only")
+            extra = []
+        return [primary, *extra]
+
+    def _pause_left(self, target: _Target) -> str:
+        until, reason = self._paused.get(target, (0.0, ""))
+        return reason if self._clock() < until else ""
+
+    @property
+    def paused_reason(self) -> str:
+        """Why Jev is skipped right now, or "" while any target is callable."""
+        targets = self._targets()
+        reasons = [self._pause_left(t) for t in targets]
+        return reasons[0] if all(reasons) else ""
+
+    def _pause(self, target: _Target, status: int, retry_after: str | None, detail: str) -> None:
+        seconds = _cooldown_for(status, retry_after)
+        if seconds <= 0:
+            return
+        reason = f"jev {target.model} returned {status}: {detail[:160]}"
+        self._paused[target] = (self._clock() + seconds, reason)
+        self._tripped.add(target)
+        logger.warning("%s; skipping it for %.0fs", reason, seconds)
 
     async def ask(
         self,
@@ -170,50 +195,74 @@ class Jev:
         questions: dict[str, dict[str, Any]],
         timeout: float | None = None,
     ) -> JevResult | None:
-        """Ask Jev every question at once. Returns None on any failure."""
-        if self.paused_reason:
-            logger.debug("jev paused: %s", self._pause_reason)
+        """Ask Jev every question at once. Returns None when every target fails."""
+        live = [t for t in self._targets() if not self._pause_left(t)]
+        if not live:
+            logger.debug("jev paused: every target is cooling down")
             return None
-        body = {
-            "model": self.settings.ai_gate_model,
-            "state": state,
-            "questions": questions,
-        }
+        # The gate wraps this call in one timeout: half for the primary, the
+        # rest split between fallbacks, so the whole chain fits inside it.
+        total = timeout or self.settings.ai_gate_timeout
+        fallbacks = [t for t in live if t.url != self.url]
+        for target in live:
+            if len(live) == 1:
+                share = total
+            elif target.url == self.url:
+                share = total / 2
+            else:
+                share = total / 2 / len(fallbacks)
+            result = await self._ask_one(target, state, questions, share)
+            if result is not None:
+                if target.url != self.url:
+                    logger.warning("jev answered via fallback %s", target.model)
+                return result
+        return None
+
+    async def _ask_one(
+        self,
+        target: _Target,
+        state: str,
+        questions: dict[str, dict[str, Any]],
+        timeout: float,
+    ) -> JevResult | None:
+        body = {"model": target.model, "state": state, "questions": questions}
         headers = {
-            "Authorization": f"Bearer {self.settings.ai_api_key}",
+            "Authorization": f"Bearer {target.key}",
             "Content-Type": "application/json",
         }
         try:
-            async with httpx.AsyncClient(timeout=timeout or self.settings.ai_gate_timeout) as client:
-                response = await client.post(self.url, headers=headers, json=body)
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.post(target.url, headers=headers, json=body)
             if response.status_code != 200:
                 if _cooldown_for(response.status_code, None) > 0:
                     self._pause(
+                        target,
                         response.status_code,
                         response.headers.get("retry-after"),
                         response.text,
                     )
                 else:
                     logger.warning(
-                        "jev returned %s: %s", response.status_code, response.text[:200]
+                        "jev %s returned %s: %s",
+                        target.model,
+                        response.status_code,
+                        response.text[:200],
                     )
                 return None
             payload = response.json()
-            if self._tripped:
-                self._tripped = False
-                self._pause_reason = ""
-                logger.warning(
-                    "jev answered again; the gate and public safety review are back"
-                )
+            if target in self._tripped:
+                self._tripped.discard(target)
+                self._paused.pop(target, None)
+                logger.warning("jev %s answered again", target.model)
             usage = payload.get("usage") or {}
             return JevResult(
                 answers=parse_answers(payload),
-                model=str(payload.get("model") or self.settings.ai_gate_model),
+                model=str(payload.get("model") or target.model),
                 prompt_tokens=_as_int(usage.get("input_tokens")),
                 completion_tokens=_as_int(usage.get("output_tokens")),
             )
         except Exception as exc:  # noqa: BLE001 - callers fail closed
-            logger.warning("jev request failed: %s", exc)
+            logger.warning("jev %s request failed: %s", target.model, exc)
             return None
 
 

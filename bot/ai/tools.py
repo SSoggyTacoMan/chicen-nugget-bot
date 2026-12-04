@@ -2159,7 +2159,7 @@ class Toolbox:
             ),
             tool(
                 "bot_config",
-                "View or change bot runtime settings. Covers recaps/welcome/ambient settings and AI settings (ai_model, ai_provider, ai_fallback_model, ai_assistant_model, ai_code_model, ai_router_models, ai_router_provider, ai_router_supports_tools, ai_router_model_tools). Owner/admin only. For fallback tools, set key='ai_router_model_tools': value='deepseek 4.1 flash free' (no '=') turns tools on only for the matching configured fallback models and off for every other; value='provider/model=off' disables one explicitly; value='off' clears. ai_router_supports_tools is only the default for models without a per-model rule. Use ambient_ai=off for ping-only mode (mentions, name calls, DMs and threads the bot is already in still work). ambient_channels is the unprompted-reply whitelist: channel ids or #names, '*' for everywhere, or 'none'. Setting a non-empty whitelist turns ambient replies on.",
+                "View or change bot runtime settings. Covers recaps/welcome/ambient settings and AI settings (ai_model, ai_provider, ai_fallback_model, ai_assistant_model, ai_code_model, ai_router_models, ai_jev_fallback_models, ai_router_provider, ai_router_supports_tools, ai_router_model_tools). Owner/admin only. ai_jev_fallback_models is the ordered Jev decision-model list tried on the fallback router when Hack Club AI's Jev fails (value 'skip' turns it off, 'off' resets to the default oc/jev-1.13-free then openrouter/typesafe/jev-1.13). For fallback tools, set key='ai_router_model_tools': value='deepseek 4.1 flash free' (no '=') turns tools on only for the matching configured fallback models and off for every other; value='provider/model=off' disables one explicitly; value='off' clears. ai_router_supports_tools is only the default for models without a per-model rule. Use ambient_ai=off for ping-only mode (mentions, name calls, DMs and threads the bot is already in still work). ambient_channels is the unprompted-reply whitelist: channel ids or #names, '*' for everywhere, or 'none'. Setting a non-empty whitelist turns ambient replies on.",
                 {
                     "action": {
                         "type": "string",
@@ -7058,6 +7058,7 @@ class Toolbox:
             "fallback_model": "ai_fallback_model",
             "fallback_provider": "ai_router_provider",
             "router_provider": "ai_router_provider",
+            "jev_fallback": "ai_jev_fallback_models",
             "fallback_tools": "ai_router_model_tools",
             "fallback_default_tools": "ai_router_supports_tools",
             "fallback_model_tools": "ai_router_model_tools",
@@ -7147,6 +7148,7 @@ class Toolbox:
             "ai_code_fallback_model",
             "ai_router_base_url",
             "ai_router_models",
+            "ai_jev_fallback_models",
             "ai_router_provider",
             "ai_router_supports_tools",
             "ai_router_model_tools",
@@ -7427,6 +7429,7 @@ class Toolbox:
                 "weather_location",
                 "watch_urls",
                 "ai_router_models",
+                "ai_jev_fallback_models",
                 "tts_style",
                 "repo_url",
                 "github_username",

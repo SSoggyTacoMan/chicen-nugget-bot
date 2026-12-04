@@ -76,6 +76,8 @@ PRICES: dict[str, Price] = {
     "perplexity/sonar-pro": Price(3.00, 15.00),
     "jev-latest": Price(0.042, 0.0),
     "jev-": Price(0.042, 0.0),
+    "typesafe/jev-": Price(0.042, 0.0),
+    "openrouter/typesafe/jev-": Price(0.042, 0.0),
     "kgw/kilo-auto/free": Price(0.0, 0.0),
     # Free models on the owner's router. Keep these at zero so a fallback
     # outage cannot spend someone's daily budget.

@@ -110,6 +110,20 @@ async def cmd_doctor(ack, command, client) -> None:
         hacai_state = quota_description(runtime.db)
         if hacai_state:
             lines.append(f"{warn} {hacai_state}")
+        if settings.ai_gate_enabled:
+            from bot.ai.providers import jev_fallbacks
+
+            jev_models = [m for _, _, m in jev_fallbacks(settings, runtime.db)]
+            if jev_models:
+                lines.append(
+                    f"{ok} jev fallback: "
+                    + ", ".join(f"`{m}`" for m in jev_models)
+                )
+            else:
+                lines.append(
+                    f"{warn} jev fallback: off (needs the fallback endpoint and key, "
+                    "and `ai_jev_fallback_models` not `skip`)"
+                )
     except Exception as exc:  # noqa: BLE001
         lines.append(f"{warn} fallback ai: {exc}")
 

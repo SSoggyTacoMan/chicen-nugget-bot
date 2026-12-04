@@ -43,6 +43,7 @@ SENSITIVE_CONFIG_KEYS = frozenset(
     {
         "ai_router_base_url",
         "ai_router_models",
+        "ai_jev_fallback_models",
         "ai_router_model_tools",
         "ai_router_provider",
         "ai_router_supports_tools",
@@ -65,6 +66,7 @@ SENSITIVE_CONFIG_KEYS = frozenset(
 FREE_TEXT_CONFIG_KEYS = frozenset(
     {
         "ai_router_models",
+        "ai_jev_fallback_models",
         "github_username",
         "holiday_country",
         "repo_url",
@@ -659,6 +661,18 @@ async def cmd_budget(ack, command, client) -> None:
         lines.append(f"• fallback ai: {router_models} ready{router_mode}")
     else:
         lines.append("• fallback ai: not configured (`/nugget setup fallback`)")
+    try:
+        from bot.ai.providers import jev_fallbacks
+
+        if runtime.settings.ai_gate_enabled:
+            jev_models = [m for _, _, m in jev_fallbacks(runtime.settings, runtime.db)]
+            lines.append(
+                "• jev fallback: " + ", ".join(f"`{m}`" for m in jev_models)
+                if jev_models
+                else "• jev fallback: off"
+            )
+    except Exception:  # noqa: BLE001 - status must not fail on a config read
+        pass
 
     rows = runtime.db.ai_usage(status.day, user_id=user)
     if rows:
@@ -741,6 +755,7 @@ async def cmd_config(ack, command, client) -> None:
         "fallback_model": "ai_fallback_model",
         "fallback_provider": "ai_router_provider",
         "router_provider": "ai_router_provider",
+        "jev_fallback": "ai_jev_fallback_models",
         "fallback_tools": "ai_router_model_tools",
         "fallback_default_tools": "ai_router_supports_tools",
         "fallback_model_tools": "ai_router_model_tools",
@@ -830,6 +845,7 @@ async def cmd_config(ack, command, client) -> None:
         "ai_code_fallback_model",
         "ai_router_base_url",
         "ai_router_models",
+        "ai_jev_fallback_models",
         "ai_router_provider",
         "ai_router_supports_tools",
         "ai_router_model_tools",

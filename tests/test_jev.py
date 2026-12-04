@@ -187,3 +187,106 @@ def test_jev_resumes_by_itself_after_the_pause(monkeypatch):
     assert result is not None and result.answers["safe"].noul == 0.9
     assert jev.paused_reason == ""
     assert len(calls) == 2
+
+
+def _chain_settings(**extra):
+    return SimpleNamespace(
+        ai_jev_url="https://hc.test/jev/systemone",
+        ai_base_url="ignored",
+        ai_gate_model="jev-latest",
+        ai_api_key="hc-key",
+        ai_gate_timeout=8.0,
+        ai_router_base_url="https://router.test/v1",
+        ai_router_api_key="router-key",
+        ai_jev_fallback_models=(),
+        **extra,
+    )
+
+
+def _patch_routes(monkeypatch, routes):
+    """routes: {(url, model): status}; records (url, model) per call."""
+    import httpx
+
+    calls = []
+    ok = {"answers": {"safe": {"type": "noul", "noul": 0.9}}, "model": "served"}
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            calls.append((url, json["model"]))
+            status = routes.get((url, json["model"]), 200)
+            return httpx.Response(
+                status,
+                json=ok if status == 200 else {"error": "x"},
+                request=httpx.Request("POST", url),
+            )
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+    return calls
+
+
+def test_jev_falls_back_to_oc_then_openrouter(monkeypatch):
+    import asyncio
+
+    hc = ("https://hc.test/jev/systemone", "jev-latest")
+    oc = ("https://router.test/v1/systemone", "oc/jev-1.13-free")
+    orr = ("https://router.test/v1/systemone", "openrouter/typesafe/jev-1.13")
+
+    calls = _patch_routes(monkeypatch, {hc: 402})
+    jev = Jev(_chain_settings(), clock=_Clock())
+    assert asyncio.run(jev.ask(state="s", questions={})) is not None
+    assert calls == [hc, oc]
+    # HC is paused; the next call goes straight to the fallback.
+    asyncio.run(jev.ask(state="s", questions={}))
+    assert calls[2:] == [oc]
+    assert jev.paused_reason == ""
+
+    calls = _patch_routes(monkeypatch, {hc: 503, oc: 503})
+    jev = Jev(_chain_settings(), clock=_Clock())
+    assert asyncio.run(jev.ask(state="s", questions={})) is not None
+    assert calls == [hc, oc, orr]
+
+    calls = _patch_routes(monkeypatch, {hc: 503, oc: 503, orr: 503})
+    jev = Jev(_chain_settings(), clock=_Clock())
+    assert asyncio.run(jev.ask(state="s", questions={})) is None
+
+
+def test_jev_fallback_off_without_router_or_when_skipped(monkeypatch):
+    import asyncio
+
+    from bot.ai.providers import jev_fallbacks
+
+    hc = ("https://hc.test/jev/systemone", "jev-latest")
+    base = _chain_settings()
+    assert [m for _, _, m in jev_fallbacks(base)] == [
+        "oc/jev-1.13-free",
+        "openrouter/typesafe/jev-1.13",
+    ]
+    assert jev_fallbacks(_chain_settings().__class__(**{**vars(base), "ai_router_api_key": ""})) == []
+    custom = _chain_settings()
+    custom.ai_jev_fallback_models = ("oc/jev-x",)
+    assert [m for _, _, m in jev_fallbacks(custom)] == ["oc/jev-x"]
+
+    class Db:
+        def kv_get(self, key):
+            return {"config:ai_jev_fallback_models": "skip"}.get(key)
+
+    assert jev_fallbacks(base, Db()) == []
+    calls = _patch_routes(monkeypatch, {hc: 503})
+    from bot.runtime import runtime
+
+    saved = runtime.db
+    runtime.db = Db()
+    try:
+        assert asyncio.run(Jev(base, clock=_Clock()).ask(state="s", questions={})) is None
+    finally:
+        runtime.db = saved
+    assert calls == [hc]

@@ -677,6 +677,7 @@ def test_advanced_config_submissions_write_overrides(tmp_path, monkeypatch):
                     "ai_router_models": "kgw/kilo-auto/free\nbackup/model",
                     "ai_router_model_tools": "kgw/kilo-auto/free=on\nbackup/model=off",
                     "ai_router_api_key": "test-router-key",
+                    "ai_jev_fallback_models": "oc/jev-1.13-free\nopenrouter/typesafe/jev-1.13",
                 },
                 {"ai_router_supports_tools": ["true"]},
             ),
@@ -743,6 +744,10 @@ def test_advanced_config_submissions_write_overrides(tmp_path, monkeypatch):
         == "kgw/kilo-auto/free=on,backup/model=off"
     )
     assert db.kv_get("config:ai_router_api_key") == "test-router-key"
+    assert (
+        db.kv_get("config:ai_jev_fallback_models")
+        == "oc/jev-1.13-free,openrouter/typesafe/jev-1.13"
+    )
     assert db.kv_get("config:ai_router_supports_tools") == "true"
     assert db.kv_get("config:watched_channel_ids") == "C0123ABCD"
     assert db.kv_get("config:welcome_message") == "welcome {user}"

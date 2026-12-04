@@ -284,6 +284,11 @@ CHAT_SETUP_AREAS: dict[str, SetupGuide] = {
                 "one model id per line",
             ),
             SetupQuestion(
+                "ai_jev_fallback_models",
+                "which Jev decision models should the gate try on the fallback endpoint when Hack Club AI's Jev is down?",
+                "one model id per line, `skip` to turn it off, or `-` for the default (oc/jev-1.13-free, then openrouter/typesafe/jev-1.13)",
+            ),
+            SetupQuestion(
                 "ai_router_model_tools",
                 "which models should get tools?",
                 "one `model=on` or `model=off` per line, or `off` to skip",
@@ -1488,6 +1493,17 @@ def _config_modal(integration: str) -> dict[str, Any] | None:
                     max_length=1000,
                 ),
                 _input(
+                    "ai_jev_fallback_models",
+                    "Jev fallback models (in order)",
+                    placeholder=(
+                        "blank = oc/jev-1.13-free, openrouter/typesafe/jev-1.13\n"
+                        "skip = no Jev fallback"
+                    ),
+                    initial=_current("ai_jev_fallback_models"),
+                    multiline=True,
+                    max_length=500,
+                ),
+                _input(
                     "ai_router_model_tools",
                     "Tool calling per model",
                     placeholder=(
@@ -2047,6 +2063,16 @@ async def on_fallback_ai_submit(ack, body, view, client) -> None:
             if models:
                 _set("ai_router_models", ",".join(models))
         _set("ai_router_model", "")
+    raw_jev = values.get("ai_jev_fallback_models", "")
+    if raw_jev:
+        from bot.ai.providers import parse_models
+
+        if raw_jev.strip() == "-":
+            _set("ai_jev_fallback_models", "")
+        elif raw_jev.strip().lower() == "skip":
+            _set("ai_jev_fallback_models", "skip")
+        else:
+            _set("ai_jev_fallback_models", ",".join(parse_models(raw_jev)))
     raw_tools = values.get("ai_router_model_tools", "")
     if raw_tools:
         from bot.ai.providers import normalize_tool_policy

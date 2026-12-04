@@ -247,6 +247,35 @@ def fallback_provider(
     )
 
 
+# Jev decision models on the fallback router (9router): OpenCode's free one,
+# then OpenRouter's. Tried in order when the main Jev endpoint fails.
+DEFAULT_JEV_FALLBACKS = ("oc/jev-1.13-free", "openrouter/typesafe/jev-1.13")
+
+
+def jev_fallbacks(
+    settings: Settings, db: Database | None = None
+) -> list[tuple[str, str, str]]:
+    """``(url, api_key, model)`` per Jev fallback, from the fallback router.
+
+    Uses the same router URL and key as ``fallback_provider``; only the model
+    list is separate (``ai_jev_fallback_models``, ``none`` turns it off).
+    """
+    base_url = _raw(db, "ai_router_base_url") or _text(settings, "ai_router_base_url")
+    api_key = _raw(db, "ai_router_api_key") or _text(settings, "ai_router_api_key")
+    if not base_url or not api_key:
+        return []
+    raw = _raw(db, "ai_jev_fallback_models")
+    if raw.lower() == "skip":
+        return []
+    models = (
+        parse_models(raw)
+        or _models(settings, "ai_jev_fallback_models")
+        or DEFAULT_JEV_FALLBACKS
+    )
+    url = f"{base_url.rstrip('/')}/systemone"
+    return [(url, api_key, model) for model in models]
+
+
 def describe_provider(provider: str) -> str:
     """Short human label for status/doctor output."""
     return {
@@ -256,10 +285,12 @@ def describe_provider(provider: str) -> str:
 
 
 __all__ = [
+    "DEFAULT_JEV_FALLBACKS",
     "DEFAULT_MODELS",
     "FallbackProvider",
     "describe_provider",
     "fallback_provider",
+    "jev_fallbacks",
     "main_provider",
     "normalize_tool_policy",
     "only_tools_policy",
