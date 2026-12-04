@@ -182,7 +182,7 @@ async def cmd_mcp(ack, command, client) -> None:
             client,
             channel_id,
             user_id,
-            f"token stored. " + (f"loaded {message}." if ok else f"could not load tools: {message}"),
+            "token stored. " + (f"loaded {message}." if ok else f"could not load tools: {message}"),
         )
         return
 

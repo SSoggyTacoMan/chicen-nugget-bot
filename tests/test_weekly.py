@@ -1,7 +1,6 @@
 import asyncio
-from datetime import timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 from bot.db import Database
 from bot.features import weekly

@@ -7,11 +7,9 @@ live Kp index and a short meteor-shower calendar, and skips overcast nights.
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 import httpx
-
-from datetime import datetime, timedelta, timezone
 
 from bot import weather
 from bot.runtime import runtime

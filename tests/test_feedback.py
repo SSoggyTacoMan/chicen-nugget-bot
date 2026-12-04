@@ -1,10 +1,8 @@
 import asyncio
 import json
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 from bot.db import Database
-from bot.features import feedback
 from bot.features.feedback import format_quality, record_answer, record_rating
 from bot.runtime import runtime
 

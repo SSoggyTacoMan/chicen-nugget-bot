@@ -48,7 +48,6 @@ def expand(body: str, *, user_id: str, channel_id: str) -> str:
 
 async def cmd_snippet(ack, command, client) -> None:
     await ack()
-    settings = runtime.settings
     user_id = command.get("user_id") or ""
     channel_id = command.get("channel_id") or user_id
     db = runtime.db

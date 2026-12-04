@@ -1,9 +1,8 @@
 import asyncio
-from datetime import date
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from bot import almanac, freedom, games, lastfm, message_stats
+from bot import almanac, freedom, games, lastfm
 from bot.db import Database
 from bot.features import morning, sky, wrapup
 from bot.runtime import runtime

@@ -238,7 +238,6 @@ async def _apply_if_ready(
 
 async def cmd_anchor(ack, command, client) -> None:
     await ack()
-    settings = runtime.settings
     user_id = command.get("user_id") or ""
     channel_id = command.get("channel_id") or user_id
     db = runtime.db
