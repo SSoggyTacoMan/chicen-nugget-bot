@@ -36,13 +36,6 @@ BEHAVIOR_TOGGLES: tuple[tuple[str, str], ...] = (
     ("personal_updates", "owner digest DMs"),
 )
 
-# Buttons reuse the `setup_open_*` handlers in bot/features/setup.py.
-SETUP_EXTRAS: tuple[tuple[str, str], ...] = (
-    ("welcome", "Welcome"),
-    ("voice", "Voice"),
-    ("images", "Images"),
-)
-
 TASK_INPUT_BLOCK = "nugget_home_task_input"
 TASK_INPUT_ACTION = "nugget_home_task_text"
 TASK_ADD_ACTION = "nugget_home_task_add"
@@ -51,6 +44,7 @@ REMIND_INPUT_ACTION = "nugget_home_remind_text"
 REMIND_ADD_ACTION = "nugget_home_remind_add"
 REMINDER_NEW_ACTION = "nugget_home_reminder_new"
 REMINDER_MODAL_CALLBACK = "nugget_home_reminder_modal"
+STATUS_ACTION = "nugget_home_status"
 REMINDER_MODAL_TEXT = "nugget_home_reminder_modal_text"
 REMINDER_MODAL_WHEN = "nugget_home_reminder_modal_when"
 
@@ -73,13 +67,6 @@ def _model(db: Any, settings: Any, key: str, default: str = "") -> str:
 def _short(text: str, limit: int = 120) -> str:
     clean = " ".join((text or "").split())
     return clean if len(clean) <= limit else clean[: limit - 1].rstrip() + "…"
-
-
-def _flag(db: Any, key: str, default: bool = True) -> bool:
-    raw = db.kv_get(f"config:{key}") if db is not None else None
-    if raw is None:
-        return default
-    return str(raw).strip().lower() not in {"false", "0", "no", "off", "disabled"}
 
 
 _NAME_CACHE: dict[str, tuple[float, str]] = {}
@@ -277,76 +264,23 @@ def _progress_bar(done: int, total: int, width: int = 8) -> str:
 def _snapshot_blocks(
     db: Any, user_id: str, now: datetime
 ) -> list[dict[str, Any]]:
+    """A single line of task activity for the last seven days."""
     if db is None or not user_id:
         return []
-    try:
-        tasks = db.list_tasks(user_id)
-    except Exception:  # noqa: BLE001
-        tasks = []
-    try:
-        reminders = db.list_reminders(user_id)
-    except Exception:  # noqa: BLE001
-        reminders = []
-
-    next_label = "none"
-    for row in reminders:
-        try:
-            when = datetime.fromtimestamp(
-                float(row.get("next_run") or 0), now.tzinfo
-            )
-        except (TypeError, ValueError, OSError):
-            continue
-        if when >= now:
-            text = _short(str(row.get("text") or "reminder"), 40)
-            next_label = f"{text} · {_relative_when(when, now)}"
-            break
-    else:
-        if reminders:
-            next_label = "none upcoming"
-
     done, added, streak = _task_activity(db, user_id, now)
-    fields: list[dict[str, Any]] = []
-    if reminders:
-        fields.append(
-            {"type": "mrkdwn", "text": f"*next reminder*\n{next_label}"}
-        )
-        fields.append(
-            {
-                "type": "mrkdwn",
-                "text": f"*reminders*\n{len(reminders)} active",
-            }
-        )
-    if tasks or done or added:
-        bar = _progress_bar(done, max(done, added, 1))
-        week = (
-            f"{bar} {done} done · {added} added"
-            if added
-            else f"{done} done · 0 added"
-        )
-        if streak >= 2:
-            week += f" · 🔥 {streak}d"
-        fields.append(
-            {"type": "mrkdwn", "text": f"*open tasks*\n{len(tasks)}"}
-        )
-        fields.append(
-            {"type": "mrkdwn", "text": f"*done this week*\n{week}"}
-        )
-    running = _running_turns(user_id)
-    if running:
-        fields.append(
-            {
-                "type": "mrkdwn",
-                "text": f"*running now*\n{running} turn{'s' if running != 1 else ''}",
-            }
-        )
-    if not fields:
+    if not done and not added:
         return []
-    heading = "*snapshot* · your last 7 days" if tasks else "*snapshot*"
+    bar = _progress_bar(done, max(done, added, 1))
+    week = f"{bar} {done} done · {added} added" if added else f"{done} done · 0 added"
+    if streak >= 2:
+        week += f" · 🔥 {streak}d"
     return [
         {
             "type": "section",
-            "text": {"type": "mrkdwn", "text": heading},
-            "fields": fields,
+            "text": {
+                "type": "mrkdwn",
+                "text": f"*this week* · {week}",
+            },
         }
     ]
 
@@ -640,85 +574,53 @@ def _connection_states(
     ]
 
 
-def _connection_lines(states: list[dict[str, Any]]) -> str:
-    first = " · ".join(
-        f"{state['key']}: {state['state']}" for state in states[:3]
-    )
-    second = " · ".join(
-        f"{state['key']}: {state['state']}" for state in states[3:]
-    )
-    return f"• {first}\n• {second}"
-
-
-def _behavior_blocks(db: Any) -> list[dict[str, Any]]:
-    options = [
-        {"text": {"type": "plain_text", "text": label}, "value": key}
-        for key, label in BEHAVIOR_TOGGLES
-    ]
-    element: dict[str, Any] = {
-        "type": "checkboxes",
-        "action_id": "nugget_home_behavior",
-        "options": options,
-    }
-    selected = [item for item in options if _flag(db, item["value"])]
-    if selected:
-        element["initial_options"] = selected
-    return [
-        {
-            "type": "section",
-            "text": {
-                "type": "mrkdwn",
-                "text": "*quick toggles* · check or uncheck, saves instantly",
-            },
-        },
-        {"type": "actions", "elements": [element]},
-    ]
-
-
-def _setup_button(key: str, label: str) -> dict[str, Any]:
-    return {
-        "type": "button",
-        "text": {"type": "plain_text", "text": label},
-        "action_id": f"setup_open_{key}",
-        "value": key,
-    }
-
-
-def _setup_blocks(db: Any, settings: Any) -> list[dict[str, Any]]:
+def _admin_blocks(
+    db: Any, settings: Any, *, can_configure: bool
+) -> list[dict[str, Any]]:
+    """One compact, clearly separated card for admin-only setup and diagnostics."""
     states = _connection_states(db, settings)
     connected = sum(1 for state in states if state["connected"])
     missing = [state for state in states if not state["connected"]]
-    if missing:
-        heading = f"*setup* · {connected}/{len(states)} connected"
-    else:
-        heading = "*setup* · everything is connected ✓"
-
-    buttons = [_setup_button("ai", "AI & models")]
-    for state in missing:
-        if state["key"] in {"ai", "boi"}:
-            continue
-        buttons.append(_setup_button(state["key"], state["label"]))
-    for key, label in SETUP_EXTRAS:
-        buttons.append(_setup_button(key, label))
-    buttons.append(
-        {
-            "type": "button",
-            "text": {"type": "plain_text", "text": "More setup"},
-            "action_id": "nugget_home_setup_more",
-        }
+    setup_line = (
+        f"{connected}/{len(states)} connected"
+        if missing
+        else "everything is connected ✓"
     )
 
+    day = utc_day()
+    spent = db.ai_spend(day) if db is not None else 0.0
+    calls = db.ai_calls(day) if db is not None else 0
+    limit = float(getattr(settings, "ai_daily_budget_usd", 0) or 0)
+    cap = f" / ${limit:.2f}" if limit else ""
+
+    text = (
+        "*admin* · setup and diagnostics · admins only\n"
+        f"*setup* {setup_line}\n"
+        f"*spend today* ${spent:.2f}{cap} · {calls} calls"
+    )
+    actions: list[dict[str, Any]] = []
+    if can_configure:
+        actions.append(
+            {
+                "type": "button",
+                "action_id": "nugget_home_setup_more",
+                "text": {"type": "plain_text", "text": "Setup"},
+            }
+        )
+    actions.append(
+        {
+            "type": "button",
+            "action_id": STATUS_ACTION,
+            "text": {"type": "plain_text", "text": "Status"},
+        }
+    )
     blocks: list[dict[str, Any]] = [
         {
             "type": "section",
-            "text": {
-                "type": "mrkdwn",
-                "text": heading + "\n" + _connection_lines(states),
-            },
-        }
+            "text": {"type": "mrkdwn", "text": text},
+        },
+        {"type": "actions", "elements": actions},
     ]
-    for index in range(0, len(buttons), 4):
-        blocks.append({"type": "actions", "elements": buttons[index : index + 4]})
 
     if missing:
         first = missing[0]
@@ -727,7 +629,7 @@ def _setup_blocks(db: Any, settings: Any) -> list[dict[str, Any]]:
         else:
             hint = (
                 f"next: connect *{first['label']}* — "
-                f"{SETUP_BENEFITS.get(first['key'], 'open the form above')}."
+                f"{SETUP_BENEFITS.get(first['key'], 'open setup')}."
             )
     else:
         hint = "`/nugget setup status` checks every credential."
@@ -888,7 +790,7 @@ def _quick_add_blocks() -> list[dict[str, Any]]:
     ]
 
 
-def _commands_blocks(operator: bool) -> list[dict[str, Any]]:
+def _commands_blocks() -> list[dict[str, Any]]:
     rows = [
         ("`/nugget help`", "everything i can do"),
         ("`/nugget todo`", "your task list"),
@@ -897,18 +799,9 @@ def _commands_blocks(operator: bool) -> list[dict[str, Any]]:
         ("`/nugget ask <question>`", "one-shot answer"),
         ("`/nugget home`", "refresh this tab"),
     ]
-    if operator:
-        rows.extend(
-            [
-                ("`/nugget setup`", "google, github, email"),
-                ("`/nugget quality 7d`", "answer ratings"),
-                ("`/nugget messages`", "your message count"),
-                ("`/nugget journal 7d`", "stored recaps"),
-            ]
-        )
     fields = [
         {"type": "mrkdwn", "text": f"{command}\n{description}"}
-        for command, description in rows[:10]
+        for command, description in rows
     ]
     return [
         {
@@ -1275,7 +1168,6 @@ def build_home(
     settings: Any,
     user_id: str,
     *,
-    message_line: str = "",
     can_configure: bool = False,
     display_name: str = "",
     now: datetime | None = None,
@@ -1284,7 +1176,11 @@ def build_home(
     """Pure-ish Block Kit builder for the operator Home tab, unit-testable."""
     current = _aware_now(now)
     stamp = current.strftime("%a %d %b · %H:%M")
-    context = f"your home · updated {stamp}" if user_id else f"home · updated {stamp}"
+    context = (
+        f"your home · updated {stamp} · private to you"
+        if user_id
+        else f"home · updated {stamp}"
+    )
     blocks: list[dict[str, Any]] = [
         {
             "type": "header",
@@ -1306,33 +1202,23 @@ def build_home(
     else:
         blocks.extend(_empty_day_blocks())
     blocks.extend(_mute_blocks(db, user_id))
-    blocks.extend(_commands_blocks(True))
-    if can_configure:
-        blocks.extend(
-            [
-                {"type": "divider"},
-                {
-                    "type": "context",
-                    "elements": [
-                        {"type": "mrkdwn", "text": "*settings* · owner and admins"}
-                    ],
-                },
-            ]
-        )
-        blocks.extend(_behavior_blocks(db))
-        blocks.extend(_setup_blocks(db, settings))
-    blocks.extend([{"type": "divider"}, *_status_blocks(db, settings, message_line)])
-    blocks.extend([{"type": "divider"}, *_controls_blocks(settings)])
-    footer = (
-        "toggles save instantly · `/nugget home` refreshes · "
-        "setup opens the same forms as `/nugget setup`"
-        if can_configure
-        else "`/nugget home` refreshes · ask me anything in a DM"
+    blocks.extend(_commands_blocks())
+    blocks.extend(
+        [
+            {"type": "divider"},
+            *_admin_blocks(db, settings, can_configure=can_configure),
+        ]
     )
+    blocks.extend([{"type": "divider"}, *_controls_blocks(settings)])
     blocks.append(
         {
             "type": "context",
-            "elements": [{"type": "mrkdwn", "text": footer}],
+            "elements": [
+                {
+                    "type": "mrkdwn",
+                    "text": "private to you · `/nugget home` refreshes · `/nugget help` lists everything",
+                }
+            ],
         }
     )
     return blocks[:50]
@@ -1391,7 +1277,11 @@ def build_guest_home(
     """
     current = _aware_now(now)
     stamp = current.strftime("%a %d %b · %H:%M")
-    context = f"your home · updated {stamp}" if user_id else f"home · updated {stamp}"
+    context = (
+        f"your home · updated {stamp} · private to you"
+        if user_id
+        else f"home · updated {stamp}"
+    )
     blocks: list[dict[str, Any]] = [
         {
             "type": "header",
@@ -1415,7 +1305,7 @@ def build_guest_home(
     else:
         blocks.extend(_empty_day_blocks())
     blocks.extend(_mute_blocks(db, user_id))
-    blocks.extend(_commands_blocks(False))
+    blocks.extend(_commands_blocks())
     blocks.extend([{"type": "divider"}, *_controls_blocks(settings)])
     blocks.append(
         {
@@ -1423,7 +1313,7 @@ def build_guest_home(
             "elements": [
                 {
                     "type": "mrkdwn",
-                    "text": "`/nugget help` lists every command · ask me anything in a DM",
+                    "text": "private to you · `/nugget help` lists every command · ask me anything in a DM",
                 }
             ],
         }
@@ -1454,7 +1344,6 @@ async def publish_home(client: Any, user_id: str) -> None:
         private = _owner_private(user_id)
         now = datetime.now(tzinfo())
         display_name = await _display_name(client, user_id)
-        message_line = await _message_line() if private else ""
         calendar_events = (
             await _calendar_events(runtime.db, runtime.settings, now)
             if operator and private
@@ -1465,7 +1354,6 @@ async def publish_home(client: Any, user_id: str) -> None:
                 runtime.db,
                 runtime.settings,
                 user_id,
-                message_line=message_line,
                 can_configure=_can_configure(user_id),
                 display_name=display_name,
                 now=now,
@@ -1820,6 +1708,20 @@ async def on_home_setup_more(ack, body, client) -> None:
     )
 
 
+async def on_home_status(ack, body, client) -> None:
+    await ack()
+    user_id = str((body.get("user") or {}).get("id") or "")
+    if not _operator(user_id):
+        return
+    message_line = await _message_line() if _owner_private(user_id) else ""
+    await post(
+        client,
+        user_id,
+        "status",
+        blocks=_status_blocks(runtime.db, runtime.settings, message_line),
+    )
+
+
 def register(app) -> None:
     app.event("app_home_opened")(on_app_home_opened)
     app.action("nugget_home_refresh")(on_home_refresh)
@@ -1835,6 +1737,7 @@ def register(app) -> None:
     app.action("nugget_home_reminder")(on_home_reminder)
     app.action("nugget_home_mute")(on_home_mute)
     app.action("nugget_home_setup_more")(on_home_setup_more)
+    app.action(STATUS_ACTION)(on_home_status)
 
 
 __all__ = [
@@ -1851,6 +1754,7 @@ __all__ = [
     "on_home_reminder_new",
     "on_home_reminder_submit",
     "on_home_setup_more",
+    "on_home_status",
     "on_home_stop",
     "on_home_task_add",
     "on_home_tasks",

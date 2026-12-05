@@ -266,12 +266,19 @@ def test_optional_tools_are_wired_and_private(tmp_path):
     asyncio.run(main())
 
 
-def test_home_can_include_a_message_line(tmp_path):
-    from bot.features.home import build_home
+def test_status_block_can_include_a_message_line(tmp_path):
+    from bot.features import home
 
     db = _db(tmp_path)
-    blocks = build_home(
-        db, SimpleNamespace(bot_name="nugget", ai_enabled=True), "U1", message_line="• today: *42*"
+    blocks = home._status_blocks(
+        db,
+        SimpleNamespace(
+            bot_name="nugget",
+            ai_enabled=True,
+            ai_daily_budget_usd=5.0,
+            ai_user_daily_budget_usd=1.0,
+        ),
+        "• today: *42*",
     )
     assert any(
         block.get("type") == "section"

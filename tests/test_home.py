@@ -41,25 +41,26 @@ def _text(blocks):
     return "\n".join(parts)
 
 
-def test_home_builds_a_bounded_status_tab(tmp_path):
+def test_home_builds_a_bounded_personal_tab(tmp_path):
     db = _db(tmp_path)
     db.add_task("U1", "ship the home tab")
     db.add_reminder("U1", "D1", "standup", __import__("datetime").datetime.now(), None)
-    db.add_snippet("welcome", "hi")
-    db.add_help_channel("C1")
-    db.add_faq("q", "a")
-    db.upsert_anchor("C1", "read me", updated_by="U1")
     blocks = home.build_home(db, _settings(), "U1")
     assert len(blocks) <= 50
     text = _text(blocks)
     assert "nugget" in text
     assert "quick add" in text
     assert "commands" in text
-    assert "runtime" in text
-    assert "spend today" in text
-    assert "quality" in text
-    assert "1 help channel" in text
-    assert "1 anchor" in text
+    assert "admin" in text
+    assert "setup" in text
+    assert "private to you" in text
+    action_ids = {
+        element.get("action_id")
+        for block in blocks
+        if block.get("type") == "actions"
+        for element in block.get("elements", [])
+    }
+    assert "nugget_home_status" in action_ids
 
 
 def test_home_greets_by_name_and_summarizes_the_day(tmp_path):
@@ -136,7 +137,7 @@ def test_guest_home_hides_operator_stats(tmp_path):
     assert "nugget_home_behavior" not in action_ids
 
 
-def test_operator_home_offers_toggles_and_setup_shortcuts(tmp_path):
+def test_operator_home_separates_admin_tools(tmp_path):
     db = _db(tmp_path)
     db.kv_set("config:ambient_ai", "false")
     blocks = home.build_home(db, _settings(), "U1", can_configure=True)
@@ -147,30 +148,15 @@ def test_operator_home_offers_toggles_and_setup_shortcuts(tmp_path):
         if block.get("type") == "actions"
         for element in block.get("elements", [])
     ]
-    behavior = next(
-        element
-        for element in elements
-        if element.get("action_id") == "nugget_home_behavior"
-    )
-    assert {option["value"] for option in behavior["options"]} == {
-        key for key, _ in home.BEHAVIOR_TOGGLES
-    }
-    assert {option["value"] for option in behavior["initial_options"]} == {
-        key for key, _ in home.BEHAVIOR_TOGGLES if key != "ambient_ai"
-    }
-
     action_ids = {element.get("action_id") for element in elements}
-    assert "setup_open_ai" in action_ids
-    assert "setup_open_google" in action_ids
+    assert "nugget_home_behavior" not in action_ids
     assert "nugget_home_setup_more" in action_ids
+    assert "nugget_home_status" in action_ids
 
-    text = "\n".join(
-        str(block.get("text", {}).get("text", ""))
-        for block in blocks
-        if block.get("type") == "section"
-    )
-    assert "quick toggles" in text
-    assert "google: not set" in text
+    text = _text(blocks)
+    assert "admin" in text
+    assert "2/6 connected" in text
+    assert "setup" in text
 
 
 def test_guest_home_offers_quick_add_reminder_menu_and_mute(tmp_path):
@@ -666,6 +652,9 @@ def test_home_hides_operator_stats_from_members(tmp_path):
             assert "quality" not in text.lower()
             assert "workspace" not in text.lower()
             assert "database" not in text.lower()
+            assert "admin" not in text.lower()
+            assert "setup" not in text.lower()
+            assert "private to you" in text
             assert "commands" in text
 
             client.reset_mock()
@@ -673,14 +662,45 @@ def test_home_hides_operator_stats_from_members(tmp_path):
             blocks = client.views_publish.await_args.kwargs["view"]["blocks"]
             text = _text(blocks)
             assert "spend" in text.lower()
-            assert "quality" in text.lower()
+            assert "admin" in text.lower()
+            assert "quality" not in text.lower()
         finally:
             runtime.db, runtime.settings = old
 
     asyncio.run(main())
 
 
-def test_home_snapshot_shows_the_week_at_a_glance(tmp_path):
+def test_home_status_dm_is_operator_only(tmp_path):
+    async def main():
+        db = _db(tmp_path)
+        old = (runtime.db, runtime.settings)
+        settings = _settings()
+        settings.owner_user_id = "U_OWNER"
+        settings.is_admin.side_effect = lambda user: user == "U_ADMIN"
+        settings.private_access.side_effect = lambda user: user == "U_OWNER"
+        runtime.db, runtime.settings = db, settings
+        try:
+            client = AsyncMock()
+            with patch.object(home, "post", AsyncMock()) as post, patch.object(
+                home, "_message_line", AsyncMock(return_value="")
+            ):
+                await home.on_home_status(
+                    AsyncMock(), {"user": {"id": "U_MEMBER"}}, client
+                )
+                post.assert_not_awaited()
+
+                await home.on_home_status(
+                    AsyncMock(), {"user": {"id": "U_ADMIN"}}, client
+                )
+                post.assert_awaited_once()
+                assert post.await_args.kwargs["blocks"]
+        finally:
+            runtime.db, runtime.settings = old
+
+    asyncio.run(main())
+
+
+def test_home_week_line_shows_the_week_at_a_glance(tmp_path):
     from bot.utils.tz import tzinfo
 
     db = _db(tmp_path)
@@ -694,10 +714,7 @@ def test_home_snapshot_shows_the_week_at_a_glance(tmp_path):
         db, MagicMock(bot_name="nugget"), "U1", now=datetime.now(tzinfo())
     )
     text = _text(blocks)
-    assert "snapshot" in text
-    assert "next reminder" in text
-    assert "standup" in text
-    assert "done this week" in text
+    assert "this week" in text
     assert "1 done · 2 added" in text
     assert "▓▓▓▓░░░░" in text
 
@@ -714,7 +731,7 @@ def test_home_relative_times_use_the_calendar():
     )
 
 
-def test_home_snapshot_hides_irrelevant_sections(tmp_path):
+def test_home_week_line_hides_without_task_activity(tmp_path):
     from bot.utils.tz import tzinfo
 
     db = _db(tmp_path)
@@ -723,10 +740,9 @@ def test_home_snapshot_hides_irrelevant_sections(tmp_path):
     text = _text(
         home.build_guest_home(db, MagicMock(bot_name="nugget"), "U1", now=now)
     )
-    assert "open tasks" in text
-    assert "done this week" in text
+    assert "this week" in text
+    assert "0 done · 1 added" in text
     assert "next reminder" not in text
-    assert "1 active" not in text
     assert "none yet" in text
 
     reminder_db = Database(str(tmp_path / "reminders.db"))
@@ -739,12 +755,11 @@ def test_home_snapshot_hides_irrelevant_sections(tmp_path):
             reminder_db, MagicMock(bot_name="nugget"), "U1", now=now
         )
     )
-    assert "next reminder" in text
-    assert "open tasks" not in text
-    assert "done this week" not in text
+    assert "meds" in text
+    assert "this week" not in text
 
 
-def test_home_snapshot_keeps_week_stats_after_all_tasks_are_done(tmp_path):
+def test_home_week_line_survives_completed_tasks(tmp_path):
     from bot.utils.tz import tzinfo
 
     db = _db(tmp_path)
@@ -755,7 +770,7 @@ def test_home_snapshot_keeps_week_stats_after_all_tasks_are_done(tmp_path):
             db, MagicMock(bot_name="nugget"), "U1", now=datetime.now(tzinfo())
         )
     )
-    assert "open tasks" in text
+    assert "this week" in text
     assert "1 done · 1 added" in text
 
 
@@ -996,7 +1011,7 @@ def test_home_calendar_block_renders_and_escapes_events(tmp_path):
 def test_home_calendar_is_absent_when_not_provided(tmp_path):
     db = _db(tmp_path)
     blocks = home.build_home(db, _settings(), "U1")
-    assert "calendar" not in _text(blocks).lower()
+    assert "calendar · today" not in _text(blocks)
 
 
 def test_home_calendar_says_when_today_is_clear(tmp_path):
