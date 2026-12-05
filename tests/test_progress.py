@@ -89,3 +89,39 @@ def test_disabled_reporter_never_touches_slack():
         client.chat_delete.assert_not_awaited()
 
     asyncio.run(main())
+
+
+def test_reporter_uses_boi_name_for_the_status_line():
+    from unittest.mock import patch
+
+    from bot.runtime import runtime
+
+    async def main():
+        client = AsyncMock()
+        client.token = "xoxb-test"
+        client.chat_postMessage.return_value = SimpleNamespace(data={"ts": "9.1"})
+        old = runtime.user_id
+        runtime.user_id = "U_BOI"
+        try:
+            reporter = ProgressReporter(client, "C1", "1.2", delay=0)
+            reporter.start()
+            with patch(
+                "bot.boi_delivery.user_display",
+                AsyncMock(
+                    return_value={
+                        "username": "Chicen Nugget Boi",
+                        "icon_url": "icon",
+                    }
+                ),
+            ):
+                await reporter.step("searching Slack")
+                for _ in range(5):
+                    await asyncio.sleep(0)
+                await reporter.finish()
+        finally:
+            runtime.user_id = old
+        kwargs = client.chat_postMessage.call_args.kwargs
+        assert kwargs["username"] == "Chicen Nugget Boi"
+        assert kwargs["icon_url"] == "icon"
+
+    asyncio.run(main())

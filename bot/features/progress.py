@@ -13,6 +13,7 @@ import asyncio
 import logging
 from typing import Any
 
+from bot.boi_delivery import boi_customization
 from bot.slack_api import post, update
 
 logger = logging.getLogger(__name__)
@@ -133,6 +134,7 @@ class ProgressReporter:
         try:
             if self.delay:
                 await asyncio.sleep(self.delay)
+            display = await boi_customization(self.client)
             async with self._lock:
                 if self._finished or self._message_ts:
                     return
@@ -141,7 +143,16 @@ class ProgressReporter:
                     self.channel,
                     self._text(),
                     thread_ts=self.thread_ts,
+                    username=display.get("username"),
+                    icon_url=display.get("icon_url"),
                 )
+                if response is None and display:
+                    response = await post(
+                        self.client,
+                        self.channel,
+                        self._text(),
+                        thread_ts=self.thread_ts,
+                    )
                 ts = response.get("ts") if isinstance(response, dict) else None
                 if ts:
                     self._message_ts = str(ts)

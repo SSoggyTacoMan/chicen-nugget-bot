@@ -89,3 +89,65 @@ def test_post_chunks_uses_boi_name_for_bot_app_replies():
         asyncio.run(run())
     finally:
         runtime.client, runtime.user_client, runtime.user_id, runtime.settings = old
+
+
+def test_post_message_tool_defaults_to_boi(tmp_path):
+    from bot.ai.tools import ToolContext, Toolbox
+    from bot.db import Database
+
+    db = Database(str(tmp_path / "tool_boi.db"))
+    db.init()
+    client = AsyncMock()
+    client.token = "xoxb-test"
+    settings = SimpleNamespace(
+        owner_user_id="U_OWNER",
+        ai_allow_admins=False,
+        admin_private_access=False,
+        boi_name="Chicen Nugget Boi",
+    )
+    old = (runtime.user_id, runtime.client, runtime.user_client)
+    runtime.user_id = "U_BOI"
+    runtime.client = client
+    runtime.user_client = None
+    try:
+        box = Toolbox(settings, db)
+        ctx = ToolContext(
+            db=db,
+            settings=settings,
+            client=client,
+            user_client=None,
+            bot_user_id="U_BOT",
+            user_id="U_OWNER",
+            channel_id="C1",
+            thread_ts=None,
+            is_dm=True,
+            is_owner=True,
+            is_admin=False,
+            bot_client=client,
+        )
+
+        async def run():
+            with patch(
+                "bot.ai.tools.boi_customization",
+                AsyncMock(
+                    return_value={
+                        "username": "Chicen Nugget Boi",
+                        "icon_url": "icon",
+                    }
+                ),
+            ), patch(
+                "bot.ai.tools.post",
+                AsyncMock(return_value={"ts": "1.1"}),
+            ) as send:
+                result = await box._tool_post_message(
+                    {"channel": "C1", "text": "hello"}, ctx
+                )
+            kwargs = send.call_args.kwargs
+            assert kwargs["username"] == "Chicen Nugget Boi"
+            assert kwargs["icon_url"] == "icon"
+            assert "Boi (delivered by the bot app)" in result
+
+        asyncio.run(run())
+    finally:
+        runtime.user_id, runtime.client, runtime.user_client = old
+        db.close()

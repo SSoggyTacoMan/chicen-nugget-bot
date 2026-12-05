@@ -410,20 +410,25 @@ async def ensure_public_member(client: AsyncWebClient, channel_id: str) -> str:
 async def all_channels(client: AsyncWebClient) -> list[dict[str, Any]]:
     channels: list[dict[str, Any]] = []
     cursor = None
-    try:
-        while True:
-            response = await client.conversations_list(
-                types="public_channel,private_channel",
-                exclude_archived=True,
-                limit=200,
-                cursor=cursor,
-            )
-            channels.extend(response.get("channels") or [])
-            cursor = (response.get("response_metadata") or {}).get("next_cursor")
-            if not cursor:
-                break
-    except Exception as exc:  # noqa: BLE001
-        logger.info("conversations_list failed: %s", error_code(exc))
+    for attempt in range(4):
+        try:
+            while True:
+                response = await client.conversations_list(
+                    types="public_channel,private_channel",
+                    exclude_archived=True,
+                    limit=200,
+                    cursor=cursor,
+                )
+                channels.extend(response.get("channels") or [])
+                cursor = (response.get("response_metadata") or {}).get("next_cursor")
+                if not cursor:
+                    return channels
+        except Exception as exc:  # noqa: BLE001
+            if error_code(exc) == "ratelimited" and attempt < 3:
+                await asyncio.sleep(attempt + 1)
+                continue
+            logger.warning("conversations_list failed: %s", error_code(exc))
+            break
     return channels
 
 
@@ -441,20 +446,25 @@ async def all_users(client: AsyncWebClient) -> list[dict[str, Any]]:
 
     users: list[dict[str, Any]] = []
     cursor = None
-    try:
-        while True:
-            response = await client.users_list(limit=200, cursor=cursor)
-            users.extend(response.get("members") or [])
-            cursor = (response.get("response_metadata") or {}).get("next_cursor")
-            if not cursor:
-                break
-        _users_cache[cache_key] = (now, users)
-        return users
-    except Exception as exc:  # noqa: BLE001
-        logger.info("users_list failed: %s", error_code(exc))
-        if cached:
-            return cached[1]
-        return users
+    for attempt in range(4):
+        try:
+            while True:
+                response = await client.users_list(limit=200, cursor=cursor)
+                users.extend(response.get("members") or [])
+                cursor = (response.get("response_metadata") or {}).get("next_cursor")
+                if not cursor:
+                    break
+            _users_cache[cache_key] = (now, users)
+            return users
+        except Exception as exc:  # noqa: BLE001
+            if error_code(exc) == "ratelimited" and attempt < 3:
+                await asyncio.sleep(attempt + 1)
+                continue
+            logger.info("users_list failed: %s", error_code(exc))
+            if cached:
+                return cached[1]
+            return users
+    return users
 
 
 async def usergroup_members(client: AsyncWebClient, group_id: str) -> list[str] | None:

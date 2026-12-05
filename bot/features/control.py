@@ -60,10 +60,16 @@ def control_channel_name(db: Any | None = None, settings: Any | None = None) -> 
     if db is not None:
         stored = db.kv_get(CONTROL_NAME_KEY)
         if isinstance(stored, str) and stored.strip():
-            return stored.strip().lstrip("#")
+            name = stored.strip().lstrip("#")
+            if name.lower() in {"off", "none", "0", "false", "no"}:
+                return ""
+            return name
     value = getattr(settings, "control_channel_name", DEFAULT_ADOPT_NAME)
     if isinstance(value, str) and value.strip():
-        return value.strip().lstrip("#")
+        name = value.strip().lstrip("#")
+        if name.lower() in {"off", "none", "0", "false", "no"}:
+            return ""
+        return name
     return DEFAULT_ADOPT_NAME
 
 
@@ -86,7 +92,7 @@ async def _private_channels(client) -> list[dict[str, Any]]:
                     return channels
         except Exception as exc:  # noqa: BLE001
             if error_code(exc) == "ratelimited" and attempt < 3:
-                await asyncio.sleep(2 * (attempt + 1))
+                await asyncio.sleep(attempt + 1)
                 channels = []
                 cursor = None
                 continue
@@ -263,7 +269,7 @@ async def cmd_control(ack, command, client) -> None:
         return
 
     if action == "set":
-        channel_id = await _resolve_channel(client, rest)
+        channel_id = await _resolve_channel(client, rest.split()[0] if rest else "")
         if not channel_id:
             await post_ephemeral(
                 client, channel, speaker, "usage: `/nugget control set #channel`."
@@ -272,7 +278,11 @@ async def cmd_control(ack, command, client) -> None:
         info = await channel_info(client, channel_id)
         if not info:
             await post_ephemeral(
-                client, channel, speaker, "couldn't read that channel."
+                client,
+                channel,
+                speaker,
+                "couldn't read that channel. if it's private, invite me first, then "
+                "set it again.",
             )
             return
         if not info.get("is_private"):
@@ -332,11 +342,30 @@ async def cmd_control(ack, command, client) -> None:
         )
         return
     info = await channel_info(client, existing)
-    name = f"#{info.get('name')}" if info and info.get("name") else existing
+    if info is None:
+        await post_ephemeral(
+            client,
+            channel,
+            speaker,
+            f"control channel id `{existing}` is set, but slack couldn't read it. "
+            "use `/nugget control set #channel` or `/nugget control off`.",
+        )
+        return
+    name = f"#{info.get('name')}" if info.get("name") else existing
+    try:
+        members = await client.conversations_members(channel=existing, limit=200)
+        member_count = len(members.get("members") or [])
+        member_line = f"\n• members: {member_count}"
+    except Exception:  # noqa: BLE001 - the status still helps
+        member_line = ""
+    state = "" if info.get("is_member") else "\n• warning: i'm not in that channel"
     await post_ephemeral(
         client,
         channel,
         speaker,
-        f"control channel: <#{existing}> ({escape_mrkdwn(name)}). every message there "
-        "answers without a mention, like a dm.",
+        f"control channel: <#{existing}> ({escape_mrkdwn(name)}){member_line}\n"
+        "• replies: Boi, delivered by the bot app\n"
+        "• every message there answers without a mention, like a dm"
+        f"{state}\n"
+        "• `/nugget control off` disables it",
     )

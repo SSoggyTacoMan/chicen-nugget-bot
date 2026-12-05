@@ -120,9 +120,7 @@ async def sync_profile_name(
         display_name=display, real_name=real, desired=desired
     )
 
-    if not force and (
-        _same_identity(display, desired) or _same_identity(real, desired)
-    ):
+    if _same_identity(display or real, desired):
         result.skipped = True
         return result
     if not force and not (

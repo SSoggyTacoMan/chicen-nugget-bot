@@ -335,3 +335,17 @@ def test_adopt_retries_a_rate_limited_channel_list(tmp_path):
     finally:
         runtime.bot_user_id, runtime.user_id = old
         db.close()
+
+
+def test_control_channel_name_can_disable_adoption(tmp_path):
+    db = Database(str(tmp_path / "control_name.db"))
+    db.init()
+    try:
+        assert control.control_channel_name(
+            db, SimpleNamespace(control_channel_name="none")
+        ) == ""
+        assert control.control_channel_name(
+            db, SimpleNamespace(control_channel_name="agentic-helpers")
+        ) == "agentic-helpers"
+    finally:
+        db.close()

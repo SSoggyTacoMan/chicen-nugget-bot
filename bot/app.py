@@ -24,7 +24,7 @@ from bot.db import Database
 from bot.features import access, scheduler
 from bot.features import control as control_channel
 from bot.handlers import register
-from bot.identity import assistant_name, sync_profile_name
+from bot.identity import BOI_NAME_KEY, assistant_name, sync_profile_name
 from bot.logging_setup import setup_logging
 from bot.owner_posting import activate_owner_posting
 from bot.runtime import runtime
@@ -147,15 +147,19 @@ async def run() -> None:
 
     if user_client and runtime.user_id:
         # The user account is often created with the bot app's name, which makes
-        # two identities look like one confusing bot. Repair only that collision;
-        # a custom name the owner chose is left alone.
+        # two identities look like one confusing bot. Repair that collision, and
+        # enforce a name saved by `/nugget boi name`. A manual Slack rename
+        # without a stored name is left alone.
         try:
+            stored_name = db.kv_get(BOI_NAME_KEY) if db is not None else None
+            force_name = isinstance(stored_name, str) and bool(stored_name.strip())
             name_result = await sync_profile_name(
                 user_client,
                 runtime.user_id,
                 desired=assistant_name(settings, db),
                 bot_name=settings.bot_name,
                 db=db,
+                force=force_name,
             )
             if name_result.changed:
                 clear_display_cache()

@@ -56,6 +56,7 @@ from bot.api_keys import (
     auth_headers,
     save_api_token,
 )
+from bot.boi_delivery import boi_customization
 from bot.config import Settings
 from bot.identity import assistant_name
 from bot.db import Database
@@ -951,6 +952,8 @@ def _sender_label(route: _PostRoute) -> str:
         return "your Slack profile (native post)"
     if route.customize:
         return "your name and avatar (bot message, app badge visible)"
+    if getattr(runtime, "user_id", ""):
+        return "Boi (delivered by the bot app)"
     return "the bot app"
 
 
@@ -1697,7 +1700,7 @@ class Toolbox:
             ),
             tool(
                 "send_dm",
-                "Send a direct message as the bot app, or under the owner's name and avatar when as_user is true. Owner/admin only.",
+                "Send a direct message as Boi (delivered by the bot app), or under the owner's name and avatar when as_user is true. Owner/admin only.",
                 {
                     "user": {"type": "string", "description": "User id, @name, display name, or email."},
                     "text": {"type": "string", "description": "Message text (Slack mrkdwn)."},
@@ -1794,7 +1797,7 @@ class Toolbox:
             ),
             tool(
                 "post_message",
-                "Post a message to a Slack channel as the bot app, or under the owner's name and avatar when as_user is true. Owner/admin only.",
+                "Post a message to a Slack channel as Boi (delivered by the bot app), or under the owner's name and avatar when as_user is true. Owner/admin only.",
                 {
                     "channel": {"type": "string", "description": "Channel id, #name, or 'here'."},
                     "text": {"type": "string", "description": "Message text (Slack mrkdwn)."},
@@ -4383,8 +4386,15 @@ class Toolbox:
             if "sent by <@" not in formatted.lower():
                 blocks = _owner_message_blocks(formatted, signature_text)
                 formatted = f"{formatted}\n\n{signature_text}"
+        post_kwargs = dict(route.customize or {})
+        if not as_user and not post_kwargs:
+            post_kwargs.update(await boi_customization(route.client))
         if not await post(
-            target_client, target, formatted, blocks=blocks, **(route.customize or {})
+            target_client,
+            target,
+            formatted,
+            blocks=blocks,
+            **post_kwargs,
         ):
             if route.customize:
                 return _error(
@@ -4682,14 +4692,32 @@ class Toolbox:
             if "sent by <@" not in formatted.lower():
                 blocks = _owner_message_blocks(formatted, signature_text)
                 formatted = f"{formatted}\n\n{signature_text}"
+        post_kwargs = dict(route.customize or {})
+        if not as_user and not post_kwargs:
+            post_kwargs.update(await boi_customization(route.client))
         result = await post(
             route.client,
             channel_id,
             formatted,
             blocks=blocks,
             thread_ts=thread_ts,
-            **(route.customize or {}),
+            **post_kwargs,
         )
+        if (
+            not result
+            and not as_user
+            and ctx.user_client is not None
+            and ctx.user_client is not route.client
+        ):
+            # The bot app may not be in a channel Boi is in. Fall back to the
+            # user account so the message still lands as Boi.
+            result = await post(
+                ctx.user_client,
+                channel_id,
+                formatted,
+                blocks=blocks,
+                thread_ts=thread_ts,
+            )
         if not result:
             if route.customize:
                 return _error(

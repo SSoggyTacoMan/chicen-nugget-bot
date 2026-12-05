@@ -11,9 +11,10 @@ from pathlib import Path
 import httpx
 
 from bot import integrations
+from bot.features import control as control_channel
 from bot.identity import read_profile_names
 from bot.runtime import runtime
-from bot.slack_api import granted_scopes, post_ephemeral
+from bot.slack_api import channel_info, granted_scopes, post_ephemeral
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,24 @@ async def cmd_doctor(ack, command, client) -> None:
             lines.append(f"{ok} boi: <@{user_id}>{suffix}")
         except Exception as exc:  # noqa: BLE001
             lines.append(f"{warn} boi: {exc}")
+
+    control_id = control_channel.control_channel_id()
+    if not control_id:
+        lines.append(
+            f"{warn} control: not set (a private agentic-helpers room with both bots is adopted on start)"
+        )
+    else:
+        info = await channel_info(runtime.client, control_id)
+        name = f"#{info.get('name')}" if info and info.get("name") else control_id
+        if info is None:
+            state = "unreadable"
+        elif info.get("is_member"):
+            state = "joined"
+        else:
+            state = "not joined"
+        lines.append(
+            f"{ok if state == 'joined' else warn} control: <#{control_id}> ({name}, {state})"
+        )
 
     settings = runtime.settings
     if settings.ai_enabled:

@@ -672,6 +672,8 @@ async def _handle_control_message(event: dict[str, Any], client) -> None:
             thread_ts=thread_ts,
             meta=turn_meta,
         )
+    else:
+        logger.warning("control channel reply was not delivered to %s", channel)
 
 
 async def _handle_dm(event: dict[str, Any], client) -> None:

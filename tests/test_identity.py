@@ -202,3 +202,39 @@ def test_boi_command_is_owner_only():
     finally:
         runtime.settings, runtime.user_client, runtime.user_id = old
 
+
+
+def test_sync_does_not_rewrite_an_already_correct_name():
+    client = _client(display="Chicen Nugget Boi", real="Chicen Nugget Boi")
+
+    result = asyncio.run(
+        sync_profile_name(
+            client,
+            "U_BOI",
+            desired="Chicen Nugget Boi",
+            bot_name="Chicen Nugget Bot",
+            force=True,
+        )
+    )
+
+    assert result.skipped is True
+    client.users_profile_set.assert_not_awaited()
+
+
+def test_sync_force_updates_the_visible_name_even_if_real_name_matches():
+    client = _client(display="Old display", real="Chicen Nugget Boi")
+
+    result = asyncio.run(
+        sync_profile_name(
+            client,
+            "U_BOI",
+            desired="Chicen Nugget Boi",
+            bot_name="Chicen Nugget Bot",
+            force=True,
+        )
+    )
+
+    assert result.changed is True
+    client.users_profile_set.assert_awaited_once_with(
+        profile={"display_name": "Chicen Nugget Boi", "real_name": "Chicen Nugget Boi"}
+    )
