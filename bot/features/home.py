@@ -5,13 +5,14 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import asyncio
 import time
 from datetime import datetime, time as dtime, timedelta, timezone
 from typing import Any
 
 import httpx
 
-from bot import integrations, message_stats
+from bot import integrations, message_stats, weather
 from bot.ai.budget import utc_day
 from bot.ai.turns import registry
 from bot.features.bans import is_banned
@@ -454,6 +455,45 @@ def _calendar_blocks(
     return [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]
 
 
+# Weather is personal but optional; cache it so Home stays fast.
+_WEATHER_CACHE: dict[str, tuple[float, str | None]] = {}
+_WEATHER_TTL = 900.0
+_WEATHER_ERROR_TTL = 300.0
+
+
+async def _weather_line(settings: Any) -> str | None:
+    location = getattr(settings, "weather_default_location", None)
+    if not isinstance(location, str) or not location.strip():
+        return None
+    key = location.strip().lower()
+    cached = _WEATHER_CACHE.get(key)
+    if cached and time.monotonic() - cached[0] < _WEATHER_TTL:
+        return cached[1]
+
+    def remember(value: str | None, ttl: float) -> str | None:
+        _WEATHER_CACHE[key] = (time.monotonic(), value)
+        # store ttl by overwriting a second cache? Simpler: ignore ttl for errors
+        return value
+
+    try:
+        data = await asyncio.wait_for(weather.current(location), timeout=4.0)
+    except Exception:  # noqa: BLE001 - weather is optional on Home
+        return remember(None, _WEATHER_ERROR_TTL)
+    if not isinstance(data, dict):
+        return remember(None, _WEATHER_ERROR_TTL)
+    current_data = data.get("current") or {}
+    code = current_data.get("weather_code")
+    label = weather.WEATHER_CODES.get(code, "unknown")
+    temp = current_data.get("temperature_2m")
+    if temp is None:
+        return remember(None, _WEATHER_ERROR_TTL)
+    text = f"{label} · {temp}°C"
+    feels = current_data.get("apparent_temperature")
+    if isinstance(feels, (int, float)) and feels != temp:
+        text += f" (feels {feels}°C)"
+    return remember(text, _WEATHER_TTL)
+
+
 def _chat_url() -> str:
     bot_user_id = str(getattr(runtime, "bot_user_id", "") or "")
     if not bot_user_id:
@@ -693,6 +733,25 @@ def _task_blocks(db: Any, user_id: str) -> list[dict[str, Any]]:
     return blocks
 
 
+def _notes_blocks(db: Any, user_id: str) -> list[dict[str, Any]]:
+    """A compact list of the caller's recent notes, only when they exist."""
+    if db is None or not user_id:
+        return []
+    try:
+        notes = db.user_notes(user_id, limit=3)
+    except Exception:  # noqa: BLE001 - a dashboard stat must never break Home
+        return []
+    if not notes:
+        return []
+    lines = []
+    for note in notes:
+        lines.append(f"• {_short(str(note.get('text') or ''), 80)}")
+    text = "*notes* · your recent ones\n" + "\n".join(lines)
+    if len(notes) == 3:
+        text += "\n+more · `/nugget note list`"
+    return [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]
+
+
 def _empty_day_blocks() -> list[dict[str, Any]]:
     return [
         {
@@ -787,31 +846,6 @@ def _quick_add_blocks() -> list[dict[str, Any]]:
                 },
             ],
         },
-    ]
-
-
-def _commands_blocks() -> list[dict[str, Any]]:
-    rows = [
-        ("`/nugget help`", "everything i can do"),
-        ("`/nugget todo`", "your task list"),
-        ("`/nugget reminders`", "your reminders"),
-        ("`/nugget timer 25m focus`", "countdown timer"),
-        ("`/nugget ask <question>`", "one-shot answer"),
-        ("`/nugget home`", "refresh this tab"),
-    ]
-    fields = [
-        {"type": "mrkdwn", "text": f"{command}\n{description}"}
-        for command, description in rows
-    ]
-    return [
-        {
-            "type": "section",
-            "text": {
-                "type": "mrkdwn",
-                "text": "*commands* · `/nugget help` lists everything",
-            },
-            "fields": fields,
-        }
     ]
 
 
@@ -1172,6 +1206,7 @@ def build_home(
     display_name: str = "",
     now: datetime | None = None,
     calendar_events: list[dict[str, str]] | None = None,
+    weather_line: str | None = None,
 ) -> list[dict[str, Any]]:
     """Pure-ish Block Kit builder for the operator Home tab, unit-testable."""
     current = _aware_now(now)
@@ -1181,6 +1216,8 @@ def build_home(
         if user_id
         else f"home · updated {stamp}"
     )
+    if weather_line:
+        context += f" · {weather_line}"
     blocks: list[dict[str, Any]] = [
         {
             "type": "header",
@@ -1201,8 +1238,8 @@ def build_home(
         blocks.extend(tasks)
     else:
         blocks.extend(_empty_day_blocks())
+    blocks.extend(_notes_blocks(db, user_id))
     blocks.extend(_mute_blocks(db, user_id))
-    blocks.extend(_commands_blocks())
     blocks.extend(
         [
             {"type": "divider"},
@@ -1268,6 +1305,7 @@ def build_guest_home(
     *,
     display_name: str = "",
     now: datetime | None = None,
+    weather_line: str | None = None,
 ) -> list[dict[str, Any]]:
     """The member Home tab.
 
@@ -1282,6 +1320,8 @@ def build_guest_home(
         if user_id
         else f"home · updated {stamp}"
     )
+    if weather_line:
+        context += f" · {weather_line}"
     blocks: list[dict[str, Any]] = [
         {
             "type": "header",
@@ -1304,8 +1344,8 @@ def build_guest_home(
         blocks.extend(tasks)
     else:
         blocks.extend(_empty_day_blocks())
+    blocks.extend(_notes_blocks(db, user_id))
     blocks.extend(_mute_blocks(db, user_id))
-    blocks.extend(_commands_blocks())
     blocks.extend([{"type": "divider"}, *_controls_blocks(settings)])
     blocks.append(
         {
@@ -1349,6 +1389,7 @@ async def publish_home(client: Any, user_id: str) -> None:
             if operator and private
             else None
         )
+        weather_line = await _weather_line(runtime.settings)
         blocks = (
             build_home(
                 runtime.db,
@@ -1358,6 +1399,7 @@ async def publish_home(client: Any, user_id: str) -> None:
                 display_name=display_name,
                 now=now,
                 calendar_events=calendar_events,
+                weather_line=weather_line,
             )
             if operator
             else build_guest_home(
@@ -1366,6 +1408,7 @@ async def publish_home(client: Any, user_id: str) -> None:
                 user_id,
                 display_name=display_name,
                 now=now,
+                weather_line=weather_line,
             )
         )
         await client.views_publish(

@@ -50,7 +50,6 @@ def test_home_builds_a_bounded_personal_tab(tmp_path):
     text = _text(blocks)
     assert "nugget" in text
     assert "quick add" in text
-    assert "commands" in text
     assert "admin" in text
     assert "setup" in text
     assert "private to you" in text
@@ -87,8 +86,9 @@ def test_guest_home_has_an_empty_state_that_teaches_quick_add(tmp_path):
     text = _text(blocks)
     assert "Nothing queued" in text
     assert "10m stretch" in text
-    assert "/nugget todo" in text
+    assert "private to you" in text
     assert "snapshot" not in text
+    assert "this week" not in text
 
 
 def test_home_links_to_the_bot_dm(tmp_path):
@@ -122,7 +122,7 @@ def test_guest_home_hides_operator_stats(tmp_path):
     blocks = build_guest_home(db, settings, "U1")
     text = _text(blocks)
     assert "1 open task" in text
-    assert "commands" in text
+    assert "private to you" in text
     assert "spend" not in text.lower()
     assert "quality" not in text.lower()
     assert "workspace" not in text.lower()
@@ -657,7 +657,6 @@ def test_home_hides_operator_stats_from_members(tmp_path):
             assert "admin" not in text.lower()
             assert "setup" not in text.lower()
             assert "private to you" in text
-            assert "commands" in text
 
             client.reset_mock()
             await home.publish_home(client, "U_ADMIN")
