@@ -137,8 +137,21 @@ async def adopt_existing_control_channel(client, db, settings) -> str:
         if not channel_id:
             continue
         try:
-            response = await client.conversations_members(channel=channel_id, limit=200)
-            members = {str(item) for item in (response.get("members") or [])}
+            response = None
+            for attempt in range(3):
+                try:
+                    response = await client.conversations_members(
+                        channel=channel_id, limit=200
+                    )
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    if error_code(exc) == "ratelimited" and attempt < 2:
+                        await asyncio.sleep(attempt + 1)
+                        continue
+                    raise
+            members = {
+                str(item) for item in ((response or {}).get("members") or [])
+            }
         except Exception as exc:  # noqa: BLE001
             logger.warning("could not read members of #%s: %s", wanted, error_code(exc))
             continue

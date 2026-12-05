@@ -349,3 +349,45 @@ def test_control_channel_name_can_disable_adoption(tmp_path):
         ) == "agentic-helpers"
     finally:
         db.close()
+
+
+def test_adopt_retries_a_rate_limited_member_list(tmp_path):
+    db = Database(str(tmp_path / "control_adopt_members_retry.db"))
+    db.init()
+    client = AsyncMock()
+    client.conversations_list = AsyncMock(
+        return_value={
+            "channels": [
+                {
+                    "id": "C_CTRL",
+                    "name": "agentic-helpers",
+                    "is_private": True,
+                    "is_member": True,
+                }
+            ]
+        }
+    )
+    client.conversations_members = AsyncMock(
+        side_effect=[
+            RuntimeError("ratelimited"),
+            {"members": ["U_OWNER", "U_BOT", "U_BOI"]},
+        ]
+    )
+    old = (runtime.bot_user_id, runtime.user_id)
+    runtime.bot_user_id = "U_BOT"
+    runtime.user_id = "U_BOI"
+    settings = SimpleNamespace(
+        owner_user_id="U_OWNER",
+        control_channel_id="",
+        control_channel_name="agentic-helpers",
+    )
+    try:
+        with patch("bot.features.control.asyncio.sleep", AsyncMock()):
+            adopted = asyncio.run(
+                control.adopt_existing_control_channel(client, db, settings)
+            )
+        assert adopted == "C_CTRL"
+        assert client.conversations_members.await_count == 2
+    finally:
+        runtime.bot_user_id, runtime.user_id = old
+        db.close()
