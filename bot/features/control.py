@@ -44,7 +44,12 @@ def control_channel_id(db: Any | None = None, settings: Any | None = None) -> st
                 return ""
             return value
     value = getattr(settings, "control_channel_id", "")
-    return value.strip() if isinstance(value, str) else ""
+    if isinstance(value, str):
+        value = value.strip()
+        if value.lower() in {"off", "none", "0", "false", "no"}:
+            return ""
+        return value
+    return ""
 
 
 def is_control_channel(

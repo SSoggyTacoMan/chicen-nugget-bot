@@ -260,3 +260,12 @@ def test_sync_refuses_a_name_that_matches_the_bot():
 
     assert "different from the bot app" in result.error
     client.users_profile_set.assert_not_awaited()
+
+
+def test_assistant_name_treats_sentinels_as_unset():
+    assert (
+        assistant_name(
+            SimpleNamespace(boi_name="none", bot_name="Chicen Nugget Bot")
+        )
+        == DEFAULT_BOI_NAME
+    )

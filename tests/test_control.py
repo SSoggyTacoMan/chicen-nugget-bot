@@ -19,6 +19,12 @@ def test_control_channel_id_prefers_db_and_honours_off(tmp_path):
         assert not control.is_control_channel("C_ENV", db, settings)
         db.kv_set(control.CONTROL_KEY, "off")
         assert control.control_channel_id(db, settings) == ""
+        assert (
+            control.control_channel_id(
+                db, SimpleNamespace(control_channel_id="off")
+            )
+            == ""
+        )
     finally:
         db.close()
 

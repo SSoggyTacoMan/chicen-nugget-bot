@@ -35,6 +35,8 @@ def assistant_name(settings: Settings | object, db: Database | None = None) -> s
     for value in values:
         if isinstance(value, str) and value.strip():
             name = " ".join(value.split())
+            if name.lower() in {"off", "none", "0", "false", "no"}:
+                continue
             if _same_identity(name, bot_name):
                 return DEFAULT_BOI_NAME
             return name
