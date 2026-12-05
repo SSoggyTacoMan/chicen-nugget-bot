@@ -1,6 +1,6 @@
 import asyncio
 from datetime import datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from bot.ai.turns import registry
 from bot.db import Database
@@ -58,8 +58,8 @@ def test_home_builds_a_bounded_status_tab(tmp_path):
     assert "runtime" in text
     assert "spend today" in text
     assert "quality" in text
-    assert "1 help channels" in text
-    assert "1 anchors" in text
+    assert "1 help channel" in text
+    assert "1 anchor" in text
 
 
 def test_home_greets_by_name_and_summarizes_the_day(tmp_path):
@@ -204,8 +204,10 @@ def test_guest_home_offers_quick_add_reminder_menu_and_mute(tmp_path):
         if block.get("type") == "section"
         and (block.get("accessory") or {}).get("action_id") == "nugget_home_reminder"
     ]
-    assert len(overflows) == 1
-    values = {option["value"] for option in overflows[0]["options"]}
+    assert len(overflows) >= 1
+    values = set()
+    for overflow in overflows:
+        values.update(option["value"] for option in overflow["options"])
     assert f"reminder:{reminder_id}:snooze:60" in values
     assert f"reminder:{reminder_id}:cancel" in values
 
@@ -697,6 +699,102 @@ def test_home_snapshot_shows_the_week_at_a_glance(tmp_path):
     assert "standup" in text
     assert "done this week" in text
     assert "1 done · 2 added" in text
+    assert "▓▓▓▓░░░░" in text
+
+
+def test_home_relative_times_use_the_calendar():
+    from bot.utils.tz import tzinfo
+
+    now = datetime(2026, 1, 5, 22, 0, tzinfo=tzinfo())
+    assert home._relative_when(now + timedelta(hours=2), now) == "in 2h"
+    assert home._relative_when(now + timedelta(hours=6), now) == "tomorrow 04:00"
+    assert (
+        home._relative_when(datetime(2026, 1, 7, 4, 0, tzinfo=tzinfo()), now)
+        == "Wed 04:00"
+    )
+
+
+def test_home_snapshot_hides_irrelevant_sections(tmp_path):
+    from bot.utils.tz import tzinfo
+
+    db = _db(tmp_path)
+    now = datetime.now(tzinfo())
+    db.add_task("U1", "ship it")
+    text = _text(
+        home.build_guest_home(db, MagicMock(bot_name="nugget"), "U1", now=now)
+    )
+    assert "open tasks" in text
+    assert "done this week" in text
+    assert "next reminder" not in text
+    assert "1 active" not in text
+    assert "none yet" in text
+
+    reminder_db = Database(str(tmp_path / "reminders.db"))
+    reminder_db.init()
+    reminder_db.add_reminder(
+        "U1", "dm:U1", "meds", now + timedelta(hours=2), None
+    )
+    text = _text(
+        home.build_guest_home(
+            reminder_db, MagicMock(bot_name="nugget"), "U1", now=now
+        )
+    )
+    assert "next reminder" in text
+    assert "open tasks" not in text
+    assert "done this week" not in text
+
+
+def test_home_snapshot_keeps_week_stats_after_all_tasks_are_done(tmp_path):
+    from bot.utils.tz import tzinfo
+
+    db = _db(tmp_path)
+    task_id = db.add_task("U1", "shipped it")
+    db.complete_task(task_id, "U1")
+    text = _text(
+        home.build_guest_home(
+            db, MagicMock(bot_name="nugget"), "U1", now=datetime.now(tzinfo())
+        )
+    )
+    assert "open tasks" in text
+    assert "1 done · 1 added" in text
+
+
+def test_home_reminder_list_caps_at_three_with_a_pointer(tmp_path):
+    from bot.utils.tz import tzinfo
+
+    db = _db(tmp_path)
+    now = datetime.now(tzinfo())
+    for index in range(5):
+        db.add_reminder(
+            "U1",
+            "dm:U1",
+            f"reminder {index}",
+            now + timedelta(hours=index + 3),
+            None,
+        )
+    text = _text(
+        home.build_guest_home(db, MagicMock(bot_name="nugget"), "U1", now=now)
+    )
+    assert "+2 more · `/nugget reminders`" in text
+
+
+def test_calendar_is_hidden_when_google_is_unavailable(tmp_path):
+    from bot.utils.tz import tzinfo
+
+    async def main():
+        home._CALENDAR_CACHE.clear()
+        try:
+            with patch.object(
+                home, "google_access_token", AsyncMock(return_value=None)
+            ):
+                events = await home._calendar_events(
+                    _db(tmp_path), _settings(), datetime.now(tzinfo())
+                )
+            assert events is None
+        finally:
+            home._CALENDAR_CACHE.clear()
+
+    asyncio.run(main())
 
 
 def test_home_summary_flags_quiet_mode(tmp_path):
@@ -841,5 +939,169 @@ def test_home_reminder_modal_rejects_an_unreadable_time(tmp_path):
             client.views_publish.assert_not_awaited()
         finally:
             runtime.db, runtime.settings = old
+
+    asyncio.run(main())
+
+
+def test_home_attention_card_flags_overdue_reminders(tmp_path):
+    from bot.utils.tz import tzinfo
+
+    db = _db(tmp_path)
+    now = datetime.now(tzinfo())
+    db.add_reminder("U1", "dm:U1", "standup", now - timedelta(hours=2), None)
+    blocks = home.build_guest_home(
+        db, MagicMock(bot_name="nugget"), "U1", now=now
+    )
+    text = _text(blocks)
+    assert "overdue" in text
+    assert "2h late" in text
+    assert "standup" in text
+    cards = [
+        block
+        for block in blocks
+        if block.get("type") == "section"
+        and (block.get("accessory") or {}).get("action_id")
+        == "nugget_home_reminder"
+    ]
+    assert len(cards) == 2
+
+
+def test_home_calendar_block_renders_and_escapes_events(tmp_path):
+    from bot.utils.tz import tzinfo
+
+    db = _db(tmp_path)
+    events = [
+        {
+            "time": "09:00–09:15",
+            "title": "standup",
+            "location": "Room 2",
+        },
+        {"time": "all day", "title": "focus <day>", "location": ""},
+    ]
+    blocks = home.build_home(
+        db,
+        _settings(),
+        "U1",
+        now=datetime.now(tzinfo()),
+        calendar_events=events,
+    )
+    text = _text(blocks)
+    assert "calendar · today" in text
+    assert "09:00–09:15" in text
+    assert "standup" in text
+    assert "Room 2" in text
+    assert "focus &lt;day&gt;" in text
+
+
+def test_home_calendar_is_absent_when_not_provided(tmp_path):
+    db = _db(tmp_path)
+    blocks = home.build_home(db, _settings(), "U1")
+    assert "calendar" not in _text(blocks).lower()
+
+
+def test_home_calendar_says_when_today_is_clear(tmp_path):
+    db = _db(tmp_path)
+    blocks = home.build_home(db, _settings(), "U1", calendar_events=[])
+    assert "nothing scheduled today" in _text(blocks)
+
+
+def test_home_publishes_calendar_only_for_private_operators(tmp_path):
+    async def main():
+        db = _db(tmp_path)
+        old = (runtime.db, runtime.settings)
+        settings = _settings()
+        settings.owner_user_id = "U_OWNER"
+        settings.is_admin.side_effect = lambda user: user in {
+            "U_OWNER",
+            "U_ADMIN",
+        }
+        settings.private_access.side_effect = lambda user: user == "U_OWNER"
+        runtime.db, runtime.settings = db, settings
+        try:
+            client = AsyncMock()
+            events = [
+                {"time": "09:00", "title": "standup", "location": ""}
+            ]
+            with patch.object(
+                home,
+                "_calendar_events",
+                AsyncMock(return_value=events),
+            ) as calendar:
+                await home.publish_home(client, "U_OWNER")
+                calendar.assert_awaited_once()
+                blocks = client.views_publish.await_args.kwargs["view"]["blocks"]
+                assert "calendar · today" in _text(blocks)
+
+                client.reset_mock()
+                calendar.reset_mock()
+                await home.publish_home(client, "U_ADMIN")
+                calendar.assert_not_awaited()
+                blocks = client.views_publish.await_args.kwargs["view"]["blocks"]
+                assert "calendar · today" not in _text(blocks)
+        finally:
+            runtime.db, runtime.settings = old
+
+    asyncio.run(main())
+
+
+def test_calendar_events_parse_and_cache_today(tmp_path):
+    from bot.utils.tz import tzinfo
+
+    async def main():
+        db = _db(tmp_path)
+        now = datetime(2026, 1, 5, 12, 0, tzinfo=tzinfo())
+        calls: list[str] = []
+
+        class Response:
+            status_code = 200
+
+            def json(self):
+                return {
+                    "items": [
+                        {
+                            "summary": "standup",
+                            "start": {"dateTime": "2026-01-05T09:00:00+01:00"},
+                            "end": {"dateTime": "2026-01-05T09:15:00+01:00"},
+                            "location": "Room 2",
+                        },
+                        {
+                            "summary": "holiday",
+                            "start": {"date": "2026-01-05"},
+                            "end": {"date": "2026-01-06"},
+                        },
+                    ]
+                }
+
+        class Client:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def get(self, url, params=None):
+                calls.append(url)
+                return Response()
+
+        home._CALENDAR_CACHE.clear()
+        try:
+            with patch.object(
+                home,
+                "google_access_token",
+                AsyncMock(return_value="token"),
+            ), patch.object(home.httpx, "AsyncClient", Client):
+                events = await home._calendar_events(db, _settings(), now)
+                again = await home._calendar_events(db, _settings(), now)
+            assert len(calls) == 1
+            assert events == again
+            assert events[0]["time"] == "09:00–09:15"
+            assert events[0]["title"] == "standup"
+            assert events[0]["location"] == "Room 2"
+            assert events[1]["time"] == "all day"
+        finally:
+            home._CALENDAR_CACHE.clear()
 
     asyncio.run(main())

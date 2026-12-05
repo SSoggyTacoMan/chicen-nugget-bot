@@ -9,12 +9,15 @@ import time
 from datetime import datetime, time as dtime, timedelta, timezone
 from typing import Any
 
+import httpx
+
 from bot import integrations, message_stats
 from bot.ai.budget import utc_day
 from bot.ai.turns import registry
 from bot.features.bans import is_banned
 from bot.features.feedback import format_quality
 from bot.features.stats import format_uptime
+from bot.google_oauth import google_access_token
 from bot.identity import assistant_name
 from bot.reminders import confirmation_text, create_reminder, dm_target
 from bot.runtime import runtime
@@ -136,17 +139,28 @@ def _greeting(now: datetime) -> str:
 def _relative_when(when: datetime, now: datetime) -> str:
     seconds = (when - now).total_seconds()
     if seconds < 0:
-        return "overdue"
+        late = -seconds
+        if late < 60:
+            return "due now"
+        minutes = int(late // 60)
+        if minutes < 60:
+            return f"{minutes}m late"
+        hours = int(minutes // 60)
+        if hours < 24:
+            return f"{hours}h late"
+        return f"{hours // 24}d late"
     if seconds < 60:
         return "in <1m"
     minutes = int(seconds // 60)
     if minutes < 60:
         return f"in {minutes}m"
     hours = int(seconds // 3600)
-    if hours < 24:
+    if hours < 6:
         return f"in {hours}h"
-    if hours < 48:
-        return "tomorrow " + when.strftime("%H:%M")
+    if when.date() == now.date():
+        return f"today {when:%H:%M}"
+    if when.date() == (now + timedelta(days=1)).date():
+        return f"tomorrow {when:%H:%M}"
     return when.strftime("%a %H:%M")
 
 
@@ -184,7 +198,7 @@ def _day_summary(db: Any, user_id: str, now: datetime) -> str:
     running = _running_turns(user_id)
     parts: list[str] = []
     if overdue:
-        parts.append(f"{overdue} overdue")
+        parts.append(f"{overdue} reminder{'s' if overdue != 1 else ''} overdue")
     if tasks:
         parts.append(f"{tasks} open task{'s' if tasks != 1 else ''}")
     if reminders:
@@ -217,17 +231,20 @@ def _parse_iso(value: Any) -> datetime | None:
     return parsed
 
 
-def _task_week(db: Any, user_id: str, now: datetime) -> tuple[int, int]:
-    """Tasks completed and added in the last seven days."""
+def _task_activity(
+    db: Any, user_id: str, now: datetime
+) -> tuple[int, int, int]:
+    """Tasks completed and added in the last seven days, plus the day streak."""
     if db is None or not user_id:
-        return 0, 0
+        return 0, 0, 0
     since = now.astimezone(timezone.utc) - timedelta(days=7)
     try:
-        rows = db.list_tasks(user_id, show_all=True, limit=200)
+        rows = db.list_tasks(user_id, show_all=True, limit=500)
     except Exception:  # noqa: BLE001 - a dashboard stat must never break Home
-        return 0, 0
+        return 0, 0, 0
     done = 0
     added = 0
+    days: set[Any] = set()
     for row in rows:
         created = _parse_iso(row.get("created_at"))
         if created is not None and created >= since:
@@ -235,9 +252,26 @@ def _task_week(db: Any, user_id: str, now: datetime) -> tuple[int, int]:
         if not row.get("done"):
             continue
         completed = _parse_iso(row.get("completed_at"))
-        if completed is not None and completed >= since:
+        if completed is None:
+            continue
+        if completed >= since:
             done += 1
-    return done, added
+        days.add(completed.astimezone(now.tzinfo).date())
+    day = now.date()
+    if day not in days:
+        day -= timedelta(days=1)
+    streak = 0
+    while day in days:
+        streak += 1
+        day -= timedelta(days=1)
+    return done, added, streak
+
+
+def _progress_bar(done: int, total: int, width: int = 8) -> str:
+    if total <= 0:
+        return ""
+    filled = max(0, min(width, round(width * done / total)))
+    return "▓" * filled + "░" * (width - filled)
 
 
 def _snapshot_blocks(
@@ -253,30 +287,50 @@ def _snapshot_blocks(
         reminders = db.list_reminders(user_id)
     except Exception:  # noqa: BLE001
         reminders = []
-    if not tasks and not reminders:
-        return []
 
     next_label = "none"
-    if reminders:
-        text = _short(str(reminders[0].get("text") or "reminder"), 40)
+    for row in reminders:
         try:
             when = datetime.fromtimestamp(
-                float(reminders[0].get("next_run") or 0), now.tzinfo
+                float(row.get("next_run") or 0), now.tzinfo
             )
-            next_label = f"{text} · {_relative_when(when, now)}"
         except (TypeError, ValueError, OSError):
-            next_label = text
+            continue
+        if when >= now:
+            text = _short(str(row.get("text") or "reminder"), 40)
+            next_label = f"{text} · {_relative_when(when, now)}"
+            break
+    else:
+        if reminders:
+            next_label = "none upcoming"
 
-    done, added = _task_week(db, user_id, now)
-    fields = [
-        {"type": "mrkdwn", "text": f"*next reminder*\n{next_label}"},
-        {"type": "mrkdwn", "text": f"*open tasks*\n{len(tasks)}"},
-        {"type": "mrkdwn", "text": f"*done this week*\n{done} done · {added} added"},
-        {
-            "type": "mrkdwn",
-            "text": f"*reminders*\n{len(reminders)} active",
-        },
-    ]
+    done, added, streak = _task_activity(db, user_id, now)
+    fields: list[dict[str, Any]] = []
+    if reminders:
+        fields.append(
+            {"type": "mrkdwn", "text": f"*next reminder*\n{next_label}"}
+        )
+        fields.append(
+            {
+                "type": "mrkdwn",
+                "text": f"*reminders*\n{len(reminders)} active",
+            }
+        )
+    if tasks or done or added:
+        bar = _progress_bar(done, max(done, added, 1))
+        week = (
+            f"{bar} {done} done · {added} added"
+            if added
+            else f"{done} done · 0 added"
+        )
+        if streak >= 2:
+            week += f" · 🔥 {streak}d"
+        fields.append(
+            {"type": "mrkdwn", "text": f"*open tasks*\n{len(tasks)}"}
+        )
+        fields.append(
+            {"type": "mrkdwn", "text": f"*done this week*\n{week}"}
+        )
     running = _running_turns(user_id)
     if running:
         fields.append(
@@ -285,13 +339,185 @@ def _snapshot_blocks(
                 "text": f"*running now*\n{running} turn{'s' if running != 1 else ''}",
             }
         )
+    if not fields:
+        return []
+    heading = "*snapshot* · your last 7 days" if tasks else "*snapshot*"
     return [
         {
             "type": "section",
-            "text": {"type": "mrkdwn", "text": "*snapshot* · your last 7 days"},
+            "text": {"type": "mrkdwn", "text": heading},
             "fields": fields,
         }
     ]
+
+
+def _attention_blocks(
+    db: Any, user_id: str, now: datetime
+) -> list[dict[str, Any]]:
+    """One prominent card for a reminder that is overdue or due within two hours."""
+    if db is None or not user_id:
+        return []
+    try:
+        rows = db.list_reminders(user_id)
+    except Exception:  # noqa: BLE001 - the rest of Home should still render
+        return []
+    for row in rows:
+        reminder_id = row.get("id")
+        if reminder_id is None:
+            continue
+        try:
+            when = datetime.fromtimestamp(
+                float(row.get("next_run") or 0), now.tzinfo
+            )
+        except (TypeError, ValueError, OSError):
+            continue
+        seconds = (when - now).total_seconds()
+        if seconds > 7200:
+            return []
+        label = "overdue" if seconds < 0 else "due soon"
+        emoji = "⚠️" if seconds < 0 else "⏰"
+        text = _short(str(row.get("text") or "reminder"), 60)
+        return [
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": (
+                        f"{emoji} *{label}* · {text}\n"
+                        f"_{_relative_when(when, now)} · reminder #{reminder_id}_"
+                    ),
+                },
+                "accessory": {
+                    "type": "overflow",
+                    "action_id": "nugget_home_reminder",
+                    "options": _reminder_options(int(reminder_id)),
+                },
+            }
+        ]
+    return []
+
+
+def _escape_mrkdwn(text: str) -> str:
+    return (
+        str(text)
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+
+
+def _event_time(start_raw: str, end_raw: str, tz: Any) -> str:
+    if not start_raw:
+        return ""
+    if "T" not in start_raw:
+        return "all day"
+    try:
+        start = datetime.fromisoformat(start_raw.replace("Z", "+00:00")).astimezone(tz)
+    except ValueError:
+        return ""
+    if end_raw and "T" in end_raw:
+        try:
+            end = datetime.fromisoformat(end_raw.replace("Z", "+00:00")).astimezone(tz)
+            return f"{start:%H:%M}–{end:%H:%M}"
+        except ValueError:
+            pass
+    return f"{start:%H:%M}"
+
+
+_CALENDAR_CACHE: dict[
+    str, tuple[float, list[dict[str, str]] | None, float]
+] = {}
+_CALENDAR_TTL = 300.0
+_CALENDAR_ERROR_TTL = 60.0
+
+
+async def _calendar_events(
+    db: Any, settings: Any, now: datetime
+) -> list[dict[str, str]] | None:
+    """Today's primary-calendar events, cached so Home stays fast.
+
+    ``None`` means the calendar is unavailable, so Home hides the block instead
+    of claiming the day is clear.
+    """
+    key = now.date().isoformat()
+    cached = _CALENDAR_CACHE.get(key)
+    if cached and time.monotonic() - cached[0] < cached[2]:
+        return cached[1]
+
+    def remember(
+        events: list[dict[str, str]] | None, ttl: float
+    ) -> list[dict[str, str]] | None:
+        _CALENDAR_CACHE[key] = (time.monotonic(), events, ttl)
+        return events
+
+    try:
+        token = await google_access_token(db, settings)
+    except Exception:  # noqa: BLE001 - no calendar is better than a broken Home
+        logger.debug("google token for calendar failed", exc_info=True)
+        return remember(None, _CALENDAR_ERROR_TTL)
+    if not token:
+        return remember(None, _CALENDAR_ERROR_TTL)
+
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    end = start + timedelta(days=1)
+    try:
+        async with httpx.AsyncClient(
+            timeout=5.0, headers={"Authorization": f"Bearer {token}"}
+        ) as http:
+            response = await http.get(
+                "https://www.googleapis.com/calendar/v3/calendars/primary/events",
+                params={
+                    "singleEvents": "true",
+                    "orderBy": "startTime",
+                    "maxResults": 10,
+                    "timeMin": start.isoformat(),
+                    "timeMax": end.isoformat(),
+                },
+            )
+        if response.status_code != 200:
+            return remember(None, _CALENDAR_ERROR_TTL)
+        items = (response.json() or {}).get("items") or []
+    except Exception:  # noqa: BLE001 - a calendar outage should not break Home
+        logger.debug("calendar fetch failed", exc_info=True)
+        return remember(None, _CALENDAR_ERROR_TTL)
+
+    events: list[dict[str, str]] = []
+    for item in items:
+        start_block = item.get("start") or {}
+        end_block = item.get("end") or {}
+        start_raw = str(start_block.get("dateTime") or start_block.get("date") or "")
+        end_raw = str(end_block.get("dateTime") or end_block.get("date") or "")
+        events.append(
+            {
+                "time": _event_time(start_raw, end_raw, now.tzinfo),
+                "title": _short(str(item.get("summary") or "(no title)"), 80),
+                "location": _short(str(item.get("location") or ""), 30),
+            }
+        )
+    return remember(events, _CALENDAR_TTL)
+
+
+def _calendar_blocks(
+    events: list[dict[str, str]] | None,
+) -> list[dict[str, Any]]:
+    if events is None:
+        return []
+    lines = []
+    for event in events[:3]:
+        when = str(event.get("time") or "")
+        line = "• " + (f"`{when}` " if when else "")
+        line += _escape_mrkdwn(str(event.get("title") or "event"))
+        location = str(event.get("location") or "")
+        if location:
+            line += f" · _{_escape_mrkdwn(location)}_"
+        lines.append(line)
+    if not lines:
+        lines.append("_nothing scheduled today_")
+    more = max(0, len(events) - 3)
+    text = "*calendar · today*\n" + "\n".join(lines)
+    if more:
+        text += f"\n+{more} more"
+    return [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]
 
 
 def _chat_url() -> str:
@@ -534,7 +760,10 @@ def _task_blocks(db: Any, user_id: str) -> list[dict[str, Any]]:
     blocks: list[dict[str, Any]] = [
         {
             "type": "section",
-            "text": {"type": "mrkdwn", "text": "*open tasks* · check one to finish it"},
+            "text": {
+                "type": "mrkdwn",
+                "text": f"*open tasks · {len(tasks)}* · check one to finish it",
+            },
         },
         {
             "type": "actions",
@@ -778,20 +1007,21 @@ def _reminder_blocks(
     if db is None or not user_id:
         return []
     try:
-        rows = db.list_reminders(user_id)[:3]
+        all_rows = db.list_reminders(user_id)
     except Exception:  # noqa: BLE001 - the rest of Home should still render
         return []
-    if not rows:
+    if not all_rows:
         return []
+    rows = all_rows[:3]
 
-    tz = tzinfo()
     current = _aware_now(now)
+    tz = current.tzinfo
     blocks: list[dict[str, Any]] = [
         {
             "type": "section",
             "text": {
                 "type": "mrkdwn",
-                "text": "*reminders* · pick an action from the menu",
+                "text": "*reminders* · use ⋯ to snooze or cancel",
             },
             "accessory": {
                 "type": "button",
@@ -810,8 +1040,9 @@ def _reminder_blocks(
             continue
         recurrence = describe_recurrence(row.get("recurrence"))
         suffix = f" · {recurrence}" if row.get("recurrence") else ""
+        marker = "⚠️ " if when < current else ""
         label = (
-            f"*#{reminder_id}* {_short(str(row.get('text') or 'reminder'), 60)}\n"
+            f"{marker}*#{reminder_id}* {_short(str(row.get('text') or 'reminder'), 60)}\n"
             f"{format_when(when, tz)}{suffix} · {_relative_when(when, current)}"
         )
         blocks.append(
@@ -825,14 +1056,52 @@ def _reminder_blocks(
                 },
             }
         )
+    shown = len(blocks) - 1
+    hidden = len(all_rows) - shown
+    if hidden > 0:
+        blocks.append(
+            {
+                "type": "context",
+                "elements": [
+                    {
+                        "type": "mrkdwn",
+                        "text": f"+{hidden} more · `/nugget reminders`",
+                    }
+                ],
+            }
+        )
     return blocks if len(blocks) > 1 else []
+
+
+def _reminder_empty_blocks() -> list[dict[str, Any]]:
+    """A reminder section for people who have tasks but nothing scheduled."""
+    return [
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": (
+                    "*reminders* · none yet\n"
+                    "_set one above or open the form — i'll DM you on time_"
+                ),
+            },
+            "accessory": {
+                "type": "button",
+                "action_id": REMINDER_NEW_ACTION,
+                "text": {"type": "plain_text", "text": "Set reminder"},
+            },
+        }
+    ]
 
 
 def _mute_blocks(db: Any, user_id: str) -> list[dict[str, Any]]:
     if db is None or not user_id:
         return []
     option = {
-        "text": {"type": "plain_text", "text": "mute me"},
+        "text": {
+            "type": "plain_text",
+            "text": "quiet mode — don't reply to me",
+        },
         "value": "mute",
     }
     element: dict[str, Any] = {
@@ -846,16 +1115,7 @@ def _mute_blocks(db: Any, user_id: str) -> list[dict[str, Any]]:
         muted = False
     if muted:
         element["initial_options"] = [option]
-    return [
-        {
-            "type": "section",
-            "text": {
-                "type": "mrkdwn",
-                "text": "*quiet mode* · i won't reply to you until this is unchecked",
-            },
-        },
-        {"type": "actions", "elements": [element]},
-    ]
+    return [{"type": "actions", "elements": [element]}]
 
 
 def _status_blocks(db: Any, settings: Any, message_line: str) -> list[dict[str, Any]]:
@@ -890,7 +1150,7 @@ def _status_blocks(db: Any, settings: Any, message_line: str) -> list[dict[str, 
         },
         {
             "type": "mrkdwn",
-            "text": f"*per-user cap*\n${per_user:.2f}",
+            "text": f"*budget caps*\nuser ${per_user:.2f}",
         },
         {
             "type": "mrkdwn",
@@ -898,7 +1158,8 @@ def _status_blocks(db: Any, settings: Any, message_line: str) -> list[dict[str, 
                 f"*workspace*\n{stats.get('members', 0)} members · "
                 f"{stats.get('messages', 0)} turns\n"
                 f"{stats.get('notes', 0)} notes · "
-                f"{stats.get('feedback', 0)} feedback"
+                f"{stats.get('feedback', 0)} feedback · "
+                f"`{_db_size(db)}` db"
             ),
         },
         {
@@ -909,36 +1170,26 @@ def _status_blocks(db: Any, settings: Any, message_line: str) -> list[dict[str, 
                 f"{stats.get('open_polls', 0)} polls"
             ),
         },
+        {
+            "type": "mrkdwn",
+            "text": f"*quality · 7d*\n{_quality_lines(db)}",
+        },
+        {
+            "type": "mrkdwn",
+            "text": f"*surfaces*\n{_feature_lines(db)}",
+        },
     ]
-    blocks: list[dict[str, Any]] = [
+    if message_line:
+        fields.append(
+            {"type": "mrkdwn", "text": f"*messages*\n{message_line}"}
+        )
+    return [
         {
             "type": "section",
             "text": {"type": "mrkdwn", "text": "*status* · owner and admins"},
             "fields": fields,
-        },
-        {
-            "type": "section",
-            "text": {
-                "type": "mrkdwn",
-                "text": "*quality · 7 days*\n" + _quality_lines(db),
-            },
-        },
-        {
-            "type": "section",
-            "text": {
-                "type": "mrkdwn",
-                "text": "*surfaces*\n" + _feature_lines(db),
-            },
-        },
+        }
     ]
-    if message_line:
-        blocks.append(
-            {
-                "type": "section",
-                "text": {"type": "mrkdwn", "text": "*messages*\n" + message_line},
-            }
-        )
-    return blocks
 
 
 def _controls_blocks(settings: Any) -> list[dict[str, Any]]:
@@ -974,9 +1225,16 @@ def _feature_lines(db: Any) -> str:
     faq_count = len(db.list_faq(500))
     mcp_count = len(db.mcp_servers())
     return (
-        f"• {help_count} help channels · {faq_count} FAQ entries\n"
-        f"• {anchor_count} anchors · {snippet_count} snippets · {mcp_count} MCP servers"
+        f"• {help_count} {_plural(help_count, 'help channel')} · "
+        f"{faq_count} {_plural(faq_count, 'FAQ entry', 'FAQ entries')}\n"
+        f"• {anchor_count} {_plural(anchor_count, 'anchor')} · "
+        f"{snippet_count} {_plural(snippet_count, 'snippet')} · "
+        f"{mcp_count} {_plural(mcp_count, 'MCP server')}"
     )
+
+
+def _plural(count: int, singular: str, plural: str | None = None) -> str:
+    return singular if count == 1 else (plural or singular + "s")
 
 
 def _db_size(db: Any) -> str:
@@ -1021,13 +1279,12 @@ def build_home(
     can_configure: bool = False,
     display_name: str = "",
     now: datetime | None = None,
+    calendar_events: list[dict[str, str]] | None = None,
 ) -> list[dict[str, Any]]:
     """Pure-ish Block Kit builder for the operator Home tab, unit-testable."""
     current = _aware_now(now)
     stamp = current.strftime("%a %d %b · %H:%M")
-    context = f"home for <@{user_id}> · updated {stamp}" if user_id else f"home · updated {stamp}"
-    if db is not None:
-        context += f" · `{_db_size(db)}` database"
+    context = f"your home · updated {stamp}" if user_id else f"home · updated {stamp}"
     blocks: list[dict[str, Any]] = [
         {
             "type": "header",
@@ -1035,6 +1292,8 @@ def build_home(
         },
         {"type": "context", "elements": [{"type": "mrkdwn", "text": context}]},
         *_greeting_blocks(db, user_id, display_name=display_name, now=current),
+        *_attention_blocks(db, user_id, current),
+        *_calendar_blocks(calendar_events),
         *_snapshot_blocks(db, user_id, current),
         {"type": "divider"},
         *_quick_add_blocks(),
@@ -1042,7 +1301,7 @@ def build_home(
     reminders = _reminder_blocks(db, user_id, current)
     tasks = _task_blocks(db, user_id)
     if reminders or tasks:
-        blocks.extend(reminders)
+        blocks.extend(reminders if reminders else _reminder_empty_blocks())
         blocks.extend(tasks)
     else:
         blocks.extend(_empty_day_blocks())
@@ -1132,7 +1391,7 @@ def build_guest_home(
     """
     current = _aware_now(now)
     stamp = current.strftime("%a %d %b · %H:%M")
-    context = f"home for <@{user_id}> · updated {stamp}" if user_id else f"home · updated {stamp}"
+    context = f"your home · updated {stamp}" if user_id else f"home · updated {stamp}"
     blocks: list[dict[str, Any]] = [
         {
             "type": "header",
@@ -1143,6 +1402,7 @@ def build_guest_home(
         },
         {"type": "context", "elements": [{"type": "mrkdwn", "text": context}]},
         *_greeting_blocks(db, user_id, display_name=display_name, now=current),
+        *_attention_blocks(db, user_id, current),
         *_snapshot_blocks(db, user_id, current),
         {"type": "divider"},
         *_quick_add_blocks(),
@@ -1150,7 +1410,7 @@ def build_guest_home(
     reminders = _reminder_blocks(db, user_id, current)
     tasks = _task_blocks(db, user_id)
     if reminders or tasks:
-        blocks.extend(reminders)
+        blocks.extend(reminders if reminders else _reminder_empty_blocks())
         blocks.extend(tasks)
     else:
         blocks.extend(_empty_day_blocks())
@@ -1191,9 +1451,15 @@ async def _message_line() -> str:
 async def publish_home(client: Any, user_id: str) -> None:
     try:
         operator = _operator(user_id)
-        display_name = await _display_name(client, user_id)
-        message_line = await _message_line() if _owner_private(user_id) else ""
+        private = _owner_private(user_id)
         now = datetime.now(tzinfo())
+        display_name = await _display_name(client, user_id)
+        message_line = await _message_line() if private else ""
+        calendar_events = (
+            await _calendar_events(runtime.db, runtime.settings, now)
+            if operator and private
+            else None
+        )
         blocks = (
             build_home(
                 runtime.db,
@@ -1203,6 +1469,7 @@ async def publish_home(client: Any, user_id: str) -> None:
                 can_configure=_can_configure(user_id),
                 display_name=display_name,
                 now=now,
+                calendar_events=calendar_events,
             )
             if operator
             else build_guest_home(

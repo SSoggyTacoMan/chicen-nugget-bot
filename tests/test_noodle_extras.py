@@ -274,6 +274,10 @@ def test_home_can_include_a_message_line(tmp_path):
         db, SimpleNamespace(bot_name="nugget", ai_enabled=True), "U1", message_line="• today: *42*"
     )
     assert any(
-        block.get("type") == "section" and "today: *42*" in block.get("text", {}).get("text", "")
+        block.get("type") == "section"
+        and any(
+            "today: *42*" in str(field.get("text", ""))
+            for field in block.get("fields") or []
+        )
         for block in blocks
     )
