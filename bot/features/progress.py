@@ -28,6 +28,7 @@ _LABELS = {
     "get_channel_history": "reading the channel",
     "summarize_thread": "summarizing the thread",
     "lookup_user": "looking someone up",
+    "fetch_user_avatar": "fetching a pfp",
     "lookup_channel": "looking a channel up",
     "remember": "saving that",
     "recall": "checking my memory",

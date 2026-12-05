@@ -85,6 +85,17 @@ def test_find_tools_loads_matches_and_schemas():
     asyncio.run(main())
 
 
+def test_find_tools_finds_avatar_by_pfp():
+    async def main():
+        box = Toolbox(MagicMock())
+        ctx = _ctx()
+        result = json.loads(await box.execute("find_tools", {"query": "pfp"}, ctx))
+        assert result["loaded"] == ["fetch_user_avatar"]
+        assert "fetch_user_avatar" in ctx.loaded_tools
+
+    asyncio.run(main())
+
+
 def test_find_tools_miss_lists_deferred_names_and_loads_nothing():
     async def main():
         box = Toolbox(MagicMock())

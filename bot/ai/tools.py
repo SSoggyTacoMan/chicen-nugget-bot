@@ -68,6 +68,7 @@ from bot.reminders import confirmation_text, create_reminder, dm_target, reminde
 from bot.runtime import runtime
 from bot.slack_api import (
     _download_capped,
+    _sniff_image_mime,
     all_channels,
     all_users,
     app_manage_url,
@@ -663,6 +664,9 @@ _TOOL_ALIASES: dict[str, tuple[str, ...]] = {
     "skill": ("skill_search", "skill_read"),
     "playbook": ("skill_search", "skill_read"),
     "procedure": ("skill_search", "skill_read"),
+    "pfp": ("fetch_user_avatar",),
+    "avatar": ("fetch_user_avatar",),
+    "profile picture": ("fetch_user_avatar", "lookup_user"),
 }
 
 _TOOL_STOP_WORDS = {
@@ -779,6 +783,24 @@ def _tool_json(value: str) -> Any:
         return json.loads(text)
     except (TypeError, ValueError):
         return None
+
+
+_AVATAR_SIZES = (1024, 512, 230, 192, 132, 102, 88, 72, 48, 32, 24)
+
+
+def _profile_avatar(profile: dict[str, Any] | None, *, size: int = 512) -> str:
+    """Best available Slack avatar URL, preferring ``size``."""
+    if not isinstance(profile, dict):
+        return ""
+    keys = [f"image_{size}"] + [
+        f"image_{item}" for item in _AVATAR_SIZES if item != size
+    ]
+    keys.append("image_original")
+    for key in keys:
+        value = profile.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
 
 
 def _posted_by_signature(ctx: ToolContext) -> str:
@@ -907,6 +929,7 @@ class Toolbox:
             "pending_access_requests",
             "get_stats",
             "generate_image",
+            "fetch_user_avatar",
             "speak",
             "make_chart",
             "make_deck",
@@ -1442,8 +1465,19 @@ class Toolbox:
             ),
             tool(
                 "lookup_user",
-                "Find a Slack user by id, name, display name or email. Returns real ids for mentions.",
+                "Find a Slack user by id, name, display name or email. Returns real ids for mentions and their profile picture (pfp/avatar) link. Use fetch_user_avatar to post the picture itself.",
                 {"query": {"type": "string", "description": "User id, name, display name or email."}},
+                ["query"],
+            ),
+            tool(
+                "fetch_user_avatar",
+                "Fetch a Slack user's profile picture (pfp/avatar) and post it in this conversation. Accepts a user id, @mention, name, display name, or 'me'/'owner'. Owner/admin only.",
+                {
+                    "query": {
+                        "type": "string",
+                        "description": "User id, @mention, name, display name, or 'me'/'owner'.",
+                    }
+                },
                 ["query"],
             ),
             tool(
@@ -3542,6 +3576,80 @@ class Toolbox:
             return "no users matched that."
         return _json(matches[:8])
 
+    async def _tool_fetch_user_avatar(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can fetch profile pictures")
+        query = str(args.get("query") or "").strip()
+        if not query:
+            return _error("query is required")
+
+        # Reuse the normal lookup so ids, @mentions, emails and names all mean
+        # the same thing here as they do in lookup_user.
+        payload = _tool_json(await self._tool_lookup_user({"query": query}, ctx))
+        if isinstance(payload, dict):
+            if payload.get("error"):
+                return _json(payload)
+            candidates = [payload]
+        elif isinstance(payload, list):
+            candidates = [item for item in payload if isinstance(item, dict)]
+        else:
+            return _error("that user lookup failed")
+        if not candidates:
+            return _error("no users matched that.")
+        if len(candidates) > 1:
+            options = ", ".join(str(item.get("id")) for item in candidates[:5])
+            return _error(f"multiple users matched ({options}); use an id or @mention")
+
+        user_id = str(candidates[0].get("id") or "")
+        client = ctx.bot_client or ctx.client
+        user = await user_info(client, user_id)
+        if not user:
+            return _error("no user with that id")
+        profile = user.get("profile") or {}
+        url = _profile_avatar(profile, size=512)
+        if not url:
+            return _error(f"<@{user_id}> has no profile picture set")
+        parsed = urlparse(url)
+        if parsed.scheme != "https" or not parsed.hostname:
+            return _error("slack returned an invalid profile picture url")
+
+        try:
+            async with httpx.AsyncClient(
+                timeout=15,
+                follow_redirects=True,
+                event_hooks={"request": [ssrf_filter]},
+            ) as http:
+                status, content, _ = await _download_capped(
+                    http, url, 5 * 1024 * 1024
+                )
+        except Exception as exc:  # noqa: BLE001
+            return _error(f"couldn't download that profile picture: {exc}")
+        if status != 200 or not content:
+            return _error(f"couldn't download that profile picture (HTTP {status})")
+        mime = _sniff_image_mime(content)
+        if mime is None:
+            return _error("the profile picture wasn't a readable image")
+        ext = {
+            "image/png": "png",
+            "image/jpeg": "jpg",
+            "image/gif": "gif",
+            "image/webp": "webp",
+        }[mime]
+        if not ctx.channel_id:
+            return _error("no channel or dm context to post the picture to")
+
+        try:
+            await ctx.client.files_upload_v2(
+                channel=ctx.channel_id,
+                thread_ts=ctx.thread_ts,
+                file=content,
+                filename=f"{user_id}-pfp.{ext}",
+                initial_comment=f"<@{user_id}>'s pfp",
+            )
+        except Exception as exc:  # noqa: BLE001
+            return _error(f"failed to upload the profile picture: {exc}")
+        return f"posted <@{user_id}>'s profile picture in the conversation."
+
     def _user_summary(
         self, user: dict[str, Any] | None, *, include_email: bool = False
     ) -> dict[str, Any]:
@@ -3554,6 +3662,7 @@ class Toolbox:
             "real_name": user.get("real_name"),
             "display_name": profile.get("display_name"),
             "title": profile.get("title"),
+            "avatar": _profile_avatar(profile, size=192),
             "is_bot": user.get("is_bot"),
             "tz": user.get("tz"),
             "deleted": user.get("deleted"),

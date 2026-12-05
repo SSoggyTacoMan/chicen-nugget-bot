@@ -455,6 +455,79 @@ def test_doctor_rejects_non_admins():
         runtime.settings = old_settings
 
 
+def test_lookup_user_includes_avatar_link():
+    box = Toolbox(MagicMock())
+    user = {
+        "id": "U12345678",
+        "name": "maaren",
+        "real_name": "Maaren",
+        "profile": {
+            "display_name": "maaren",
+            "image_192": "https://avatars.slack-edge.com/abc-192.png",
+        },
+    }
+    with patch("bot.ai.tools.user_info", new=AsyncMock(return_value=user)):
+        out = asyncio.run(
+            box.execute("lookup_user", {"query": "U12345678"}, _ctx())
+        )
+    assert "avatars.slack-edge.com/abc-192.png" in out
+
+
+def test_fetch_user_avatar_posts_the_picture():
+    box = Toolbox(MagicMock())
+    user = {
+        "id": "U12345678",
+        "name": "maaren",
+        "profile": {
+            "display_name": "maaren",
+            "image_192": "https://avatars.slack-edge.com/abc-192.png",
+            "image_512": "https://avatars.slack-edge.com/abc-512.png",
+        },
+    }
+    ctx = _ctx()
+    png = b"\x89PNG\r\n\x1a\n" + b"x" * 24
+    with patch("bot.ai.tools.user_info", new=AsyncMock(return_value=user)), patch(
+        "bot.ai.tools._download_capped",
+        new=AsyncMock(return_value=(200, png, {})),
+    ):
+        out = asyncio.run(
+            box.execute("fetch_user_avatar", {"query": "<@U12345678>"}, ctx)
+        )
+    assert "posted" in out
+    upload = ctx.client.files_upload_v2.await_args.kwargs
+    assert upload["channel"] == "C_HERE"
+    assert upload["file"] == png
+    assert upload["filename"] == "U12345678-pfp.png"
+    assert "<@U12345678>" in upload["initial_comment"]
+
+
+def test_fetch_user_avatar_requires_an_unambiguous_user():
+    box = Toolbox(MagicMock())
+    users = [
+        {"id": "U12345678", "name": "sam", "profile": {"display_name": "sam"}},
+        {"id": "U87654321", "name": "samuel", "profile": {"display_name": "sam"}},
+    ]
+    with patch("bot.ai.tools.all_users", new=AsyncMock(return_value=users)):
+        out = asyncio.run(
+            box.execute("fetch_user_avatar", {"query": "sam"}, _ctx())
+        )
+    assert "multiple users" in out
+
+
+def test_fetch_user_avatar_is_owner_admin_only():
+    box = Toolbox(MagicMock())
+    guest = {item["function"]["name"] for item in box.definitions_for(is_owner=False)}
+    assert "fetch_user_avatar" not in guest
+    out = asyncio.run(
+        box.execute(
+            "fetch_user_avatar",
+            {"query": "me"},
+            _ctx(is_owner=False, is_admin=False),
+        )
+    )
+    assert "only the owner" in out
+
+
 def test_owner_posting_checks_granted_customize_scope():
     from bot import slack_api
 
