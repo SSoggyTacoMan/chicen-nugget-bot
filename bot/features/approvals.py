@@ -121,6 +121,22 @@ def approval_reason(
         if action in {"create", "update", "delete"}:
             return f"{action} a calendar event"
         return None
+    if name == "google_drive":
+        if action in {"upload", "share"}:
+            return f"{action} a Drive file"
+        return None
+    if name == "google_docs":
+        if action in {"create", "append"}:
+            return f"{action} a Google Doc"
+        return None
+    if name == "google_sheets":
+        if action in {"create", "append", "update"}:
+            return f"{action} a Google Sheet"
+        return None
+    if name == "google_tasks":
+        if action in {"add", "complete", "delete"}:
+            return f"{action} a Google Task"
+        return None
     if name == "integration_setup":
         return "disconnect an integration" if action == "disconnect" else None
     if name == "nugget_command":

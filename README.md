@@ -279,14 +279,17 @@ live joining is not supported: slack does not expose huddle audio to apps, and b
 
 google uses a desktop oauth client so it works on a headless vps:
 
-1. create a google cloud project and enable calendar, gmail and drive.
-2. create an oauth client of type **desktop app**.
-3. add `http://localhost:9876/oauth2callback` as a redirect uri.
-4. run `/nugget setup google`, paste the client id and secret, then open the auth link on your own machine.
-5. google redirects to localhost and shows an error page. copy the full url from the address bar and paste it into the modal.
-6. the bot exchanges the code server-side and stores a refresh token.
+1. open the [google auth platform](https://console.cloud.google.com/auth/overview). if your console offers **personal mode** ([onboarding page](https://console.cloud.google.com/auth/overview/personal)), use it: it creates the project and oauth client in one step and skips verification, the unverified-app screen and the 7-day refresh-token expiry.
+2. otherwise finish the app setup with audience **external**, then add your gmail address under [audience → test users](https://console.cloud.google.com/auth/audience). testing works but google expires test-user grants after 7 days, so you will reconnect weekly with `/nugget setup google link`.
+3. create an oauth client of type **desktop app** and copy the client id and secret (google shows the secret once).
+4. in that project, enable the [calendar](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com), [gmail](https://console.cloud.google.com/apis/library/gmail.googleapis.com), [drive](https://console.cloud.google.com/apis/library/drive.googleapis.com), [docs](https://console.cloud.google.com/apis/library/docs.googleapis.com), [sheets](https://console.cloud.google.com/apis/library/sheets.googleapis.com) and [tasks](https://console.cloud.google.com/apis/library/tasks.googleapis.com) apis.
+5. run `/nugget setup google`, paste the client id and secret, then open the auth link on your own machine. desktop clients need no redirect uri entry; `http://localhost:9876/oauth2callback` works automatically.
+6. leave every scope checkbox ticked, then approve. google redirects to localhost and shows an error page; copy the full url from the address bar and paste it into the modal.
+7. the bot exchanges the code server-side and stores a refresh token. it checks each API immediately and names whichever one failed. `/nugget setup google test` re-runs those checks later.
 
-scopes: `calendar`, `gmail.modify`, `drive.readonly`, `userinfo.email`. to revoke, remove the app from your google account and run `/nugget setup disconnect google`.
+the tools cover calendar, gmail, drive, docs, sheets and tasks: `google_calendar`, `gmail`, `google_drive` (search, read, upload from a URL or text, share a link), `google_docs` (create, append, read), `google_sheets` (read a range, append rows, update cells, create) and `google_tasks` (list, add, complete, delete).
+
+scopes: `calendar`, `gmail.modify`, `drive`, `tasks` (Docs and Sheets are reached through the Drive scope; the account address comes from the gmail profile). to revoke, remove the app from your google account and run `/nugget setup disconnect google`.
 
 ### mac
 
@@ -430,7 +433,7 @@ the split lives in `Toolbox.DEFERRED_TOOLS` (`bot/ai/tools.py`). new tools are a
 | web | `search_web`, `fetch_url`, `http_status`, `hacker_news`, `ocr_document`, `browser` |
 | code | `inspect_code`, `clone_repo`, `sandbox`, `run_code`, `github_info`, `github_write`, `hackatime_stats`, `system_diagnostics` |
 | slack | `search_slack`, `fetch_slack_message`, `thread_permalink`, `summarize_thread`, `get_channel_history`, `lookup_user`, `fetch_user_avatar`, `lookup_channel`, `manage_channel`, `send_dm`, `post_message`, `slack_status`, `slack_dnd`, `slack_react`, `slack_activity` |
-| personal | `google_calendar`, `gmail`, `google_drive`, `mac_control`, `check_emails`, `daily_briefing`, `api_request` |
+| personal | `google_calendar`, `gmail`, `google_drive`, `google_docs`, `google_sheets`, `google_tasks`, `mac_control`, `check_emails`, `daily_briefing`, `api_request` |
 | setup | `integration_setup` |
 | workspace | `flaron`, `pending_access_requests`, `get_stats`, `bot_config`, `nugget_command`, `image_access` |
 | memory | `remember`, `recall`, `forget`, `search_memory`, `manage_tasks`, `remind`, `timer`, `alarm`, `list_reminders`, `cancel_reminder` |

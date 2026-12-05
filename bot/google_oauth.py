@@ -8,10 +8,17 @@ parameter) back into Slack.
 
 from __future__ import annotations
 
+import logging
+import re
+import time
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
+
+from bot.integrations import google_credentials
+
+logger = logging.getLogger(__name__)
 
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -20,10 +27,83 @@ DEFAULT_REDIRECT_URI = "http://localhost:9876/oauth2callback"
 SCOPES: tuple[str, ...] = (
     "https://www.googleapis.com/auth/calendar",
     "https://www.googleapis.com/auth/gmail.modify",
-    "https://www.googleapis.com/auth/drive.readonly",
-    "https://www.googleapis.com/auth/userinfo.email",
-    "openid",
+    "https://www.googleapis.com/auth/drive",
+    "https://www.googleapis.com/auth/tasks",
 )
+
+# Friendly names for the scopes the consent screen asks about. Google lets the
+# owner untick individual scopes, so a token can come back without Calendar even
+# though the link requested it.
+SCOPE_LABELS: dict[str, str] = {
+    "https://www.googleapis.com/auth/calendar": "Calendar",
+    "https://www.googleapis.com/auth/gmail.modify": "Gmail",
+    "https://www.googleapis.com/auth/drive": "Drive",
+    "https://www.googleapis.com/auth/tasks": "Tasks",
+}
+
+API_LABELS: dict[str, str] = {
+    "calendar": "Google Calendar API",
+    "gmail": "Gmail API",
+    "drive": "Google Drive API",
+    "docs": "Google Docs API",
+    "sheets": "Google Sheets API",
+    "tasks": "Google Tasks API",
+}
+
+API_ENABLE_URLS: dict[str, str] = {
+    "calendar": "https://console.cloud.google.com/apis/library/calendar-json.googleapis.com",
+    "gmail": "https://console.cloud.google.com/apis/library/gmail.googleapis.com",
+    "drive": "https://console.cloud.google.com/apis/library/drive.googleapis.com",
+    "docs": "https://console.cloud.google.com/apis/library/docs.googleapis.com",
+    "sheets": "https://console.cloud.google.com/apis/library/sheets.googleapis.com",
+    "tasks": "https://console.cloud.google.com/apis/library/tasks.googleapis.com",
+}
+
+# One cheap call per API. A 403 here is usually a disabled API in the Cloud
+# project or a scope the owner unticked on the consent screen. Docs and Sheets
+# have no read-only probe, so a 400/404 for a well-formed fake id means the API
+# is on and the scope was granted.
+_PROBE_ID = "1" * 44
+_API_CHECKS: tuple[tuple[str, str, dict[str, str], frozenset[int]], ...] = (
+    (
+        "calendar",
+        "https://www.googleapis.com/calendar/v3/users/me/calendarList",
+        {"maxResults": "1"},
+        frozenset({200}),
+    ),
+    (
+        "gmail",
+        "https://gmail.googleapis.com/gmail/v1/users/me/profile",
+        {},
+        frozenset({200}),
+    ),
+    (
+        "drive",
+        "https://www.googleapis.com/drive/v3/about",
+        {"fields": "user"},
+        frozenset({200}),
+    ),
+    (
+        "docs",
+        f"https://docs.googleapis.com/v1/documents/{_PROBE_ID}",
+        {},
+        frozenset({200, 400, 404}),
+    ),
+    (
+        "sheets",
+        f"https://sheets.googleapis.com/v4/spreadsheets/{_PROBE_ID}",
+        {},
+        frozenset({200, 400, 404}),
+    ),
+    (
+        "tasks",
+        "https://tasks.googleapis.com/tasks/v1/users/@me/lists",
+        {"maxResults": "1"},
+        frozenset({200}),
+    ),
+)
+
+_URL_RE = re.compile(r"https://console\.(?:developers|cloud)\.google\.com/\S+")
 
 
 class GoogleOAuthError(RuntimeError):
@@ -38,11 +118,18 @@ def build_auth_url(client_id: str, redirect_uri: str, state: str = "") -> str:
         "scope": " ".join(SCOPES),
         "access_type": "offline",
         "prompt": "consent",
-        "include_granted_scopes": "true",
     }
     if state:
         params["state"] = state
     return f"{GOOGLE_AUTH_URL}?{urlencode(params)}"
+
+
+def missing_scopes(granted: str) -> list[str]:
+    """Return the friendly names of requested scopes the token did not get."""
+    granted_set = {part.strip() for part in (granted or "").split() if part.strip()}
+    if not granted_set:
+        return []
+    return [label for scope, label in SCOPE_LABELS.items() if scope not in granted_set]
 
 
 def parse_oauth_input(raw: str) -> tuple[str, str]:
@@ -138,28 +225,157 @@ async def refresh_access_token(
     return normalize_token_response(data)
 
 
-async def fetch_identity(access_token: str) -> dict[str, Any]:
-    """Return the connected account's email and a basic calendar check."""
+async def google_access_token(db, settings) -> str | None:
+    """A usable access token, refreshing and caching one when possible."""
+    creds = google_credentials(db, settings)
+    token = creds["access_token"]
+    if not (creds["refresh_token"] and creds["client_id"] and creds["client_secret"]):
+        return token or None
+
+    cached = db.kv_get("cache:google_access_token") if db else None
+    cached_exp = db.kv_get("cache:google_token_exp") if db else None
+    if isinstance(cached, str) and cached and isinstance(cached_exp, str) and cached_exp:
+        try:
+            if float(cached_exp) > time.time() + 60:
+                return cached
+        except ValueError:
+            pass
+    try:
+        refreshed = await refresh_access_token(
+            client_id=creds["client_id"],
+            client_secret=creds["client_secret"],
+            refresh_token=creds["refresh_token"],
+        )
+    except GoogleOAuthError as exc:
+        logger.warning("google token refresh failed: %s", exc)
+        return token or None
+    if db:
+        db.kv_set("cache:google_access_token", refreshed["access_token"])
+        db.kv_set(
+            "cache:google_token_exp",
+            str(time.time() + int(refreshed["expires_in"])),
+        )
+    return refreshed["access_token"]
+
+
+def _error_body(response: Any) -> dict[str, Any]:
+    try:
+        payload = response.json() or {}
+    except Exception:  # noqa: BLE001
+        return {}
+    error = payload.get("error")
+    return error if isinstance(error, dict) else {}
+
+
+def _first_url(text: str) -> str:
+    match = _URL_RE.search(text or "")
+    return match.group(0).rstrip(".,);\"'") if match else ""
+
+
+def _failure(name: str, status: int, error: dict[str, Any]) -> tuple[str, str]:
+    """A short human reason plus an optional link that fixes it."""
+    message = str(error.get("message") or "").strip()
+    reasons = " ".join(
+        [str(error.get("status") or "")]
+        + [
+            str(item.get("reason") or "")
+            for item in error.get("errors") or []
+            if isinstance(item, dict)
+        ]
+        + [
+            str(item.get("reason") or "")
+            for item in error.get("details") or []
+            if isinstance(item, dict)
+        ]
+    ).upper()
+    lowered = message.lower()
+
+    if status == 403 and (
+        "SERVICE_DISABLED" in reasons
+        or "has not been used in project" in lowered
+        or "is disabled" in lowered
+    ):
+        url = _first_url(message) or API_ENABLE_URLS.get(name, "")
+        return ("turned off in the Google Cloud project", url)
+    if status in {401, 403} and (
+        "INSUFFICIENT" in reasons
+        or "insufficient" in lowered
+        or "scope" in lowered
+    ):
+        return (
+            "the authorization is missing this permission. reconnect with "
+            "`/nugget setup google link` and tick every checkbox on Google's screen",
+            "",
+        )
+    if status == 401:
+        return ("Google rejected the saved token. reconnect with `/nugget setup google link`", "")
+    if status == 403:
+        return ("Google refused the request (403) for this account", "")
+    if status == 404:
+        return ("not available for this account", API_ENABLE_URLS.get(name, ""))
+    if message:
+        return (message[:200], "")
+    return ("the check returned no usable response", "")
+
+
+async def check_apis(access_token: str) -> dict[str, dict[str, Any]]:
+    """Check each Google API with one cheap call.
+
+    The Gmail profile carries the account address, so the setup flow gets the
+    identity from here instead of asking for another scope.
+    """
     headers = {"Authorization": f"Bearer {access_token}"}
+    results: dict[str, dict[str, Any]] = {}
     try:
         async with httpx.AsyncClient(timeout=15, headers=headers) as http:
-            profile_resp = await http.get("https://www.googleapis.com/oauth2/v2/userinfo")
-            if profile_resp.status_code != 200:
-                raise GoogleOAuthError(
-                    f"Google profile check failed ({profile_resp.status_code})."
+            for name, url, params, ok_statuses in _API_CHECKS:
+                try:
+                    response = await http.get(url, params=params or None)
+                except Exception as exc:  # noqa: BLE001
+                    results[name] = {
+                        "ok": False,
+                        "status": 0,
+                        "hint": f"could not reach Google ({exc})",
+                        "url": "",
+                    }
+                    continue
+                if response.status_code in ok_statuses:
+                    entry: dict[str, Any] = {
+                        "ok": True,
+                        "status": response.status_code,
+                        "hint": "",
+                        "url": "",
+                    }
+                    if name == "gmail":
+                        try:
+                            entry["email"] = str(
+                                (response.json() or {}).get("emailAddress") or ""
+                            )
+                        except Exception:  # noqa: BLE001
+                            entry["email"] = ""
+                    results[name] = entry
+                    continue
+                hint, fix = _failure(
+                    API_LABELS[name], response.status_code, _error_body(response)
                 )
-            profile = profile_resp.json() or {}
-            calendar_resp = await http.get(
-                "https://www.googleapis.com/calendar/v3/users/me/calendarList",
-                params={"maxResults": 1},
-            )
-    except GoogleOAuthError:
-        raise
-    except Exception as exc:
+                results[name] = {
+                    "ok": False,
+                    "status": response.status_code,
+                    "hint": hint,
+                    "url": fix,
+                }
+    except Exception as exc:  # noqa: BLE001
         raise GoogleOAuthError(f"Google API check failed: {exc}") from exc
+    return results
 
+
+async def fetch_identity(access_token: str) -> dict[str, Any]:
+    """Return the connected account's email and a health check per API."""
+    checks = await check_apis(access_token)
+    gmail = checks.get("gmail") or {}
     return {
-        "email": str(profile.get("email") or ""),
-        "name": str(profile.get("name") or ""),
-        "calendar_ok": calendar_resp.status_code == 200,
+        "email": str(gmail.get("email") or ""),
+        "name": "",
+        "calendar_ok": bool((checks.get("calendar") or {}).get("ok")),
+        "checks": checks,
     }

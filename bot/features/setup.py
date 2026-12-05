@@ -20,10 +20,15 @@ import httpx
 from bot import ambient, integrations
 from bot.api_keys import API_SERVICES, api_token, save_api_token
 from bot.google_oauth import (
+    API_ENABLE_URLS,
+    API_LABELS,
     GoogleOAuthError,
     build_auth_url,
+    check_apis,
     exchange_code,
     fetch_identity,
+    google_access_token,
+    missing_scopes,
     parse_oauth_input,
 )
 from bot.integrations import (
@@ -808,6 +813,9 @@ async def cmd_setup(ack, command, client) -> None:
         if lowered == "status":
             await _say(client, command, _status())
             return
+        if lowered in {"test", "check", "health"}:
+            await _say(client, command, await _google_health_text())
+            return
         if lowered in {"credentials", "creds", "client", "change", "app"}:
             if not await _open_modal(
                 client, command.get("trigger_id"), _google_credentials_modal()
@@ -860,6 +868,7 @@ def _usage() -> str:
         "• `/nugget setup google credentials` - change the OAuth client\n"
         "• `/nugget setup google link` - resend the authorization link\n"
         "• `/nugget setup google code` - paste the redirected URL\n"
+        "• `/nugget setup google test` - check the connected Google APIs\n"
         "• `/nugget setup github` - username, token, default repo\n"
         "• `/nugget setup email` - IMAP inbox\n"
         "• `/nugget setup mac` - companion bridge\n"
@@ -885,10 +894,50 @@ def _google_usage() -> str:
         "• `/nugget setup google` - authorize, or add client credentials if missing\n"
         "• `/nugget setup google credentials` - change the OAuth client id/secret\n"
         "• `/nugget setup google link` - resend the authorization link\n"
-        "• `/nugget setup google code` - paste the redirected URL or code\n\n"
-        "scopes: Calendar, Gmail modify, Drive read-only. the OAuth client must be "
-        "a *Desktop app* with `http://localhost:9876/oauth2callback` as a redirect URI."
+        "• `/nugget setup google code` - paste the redirected URL or code\n"
+        "• `/nugget setup google test` - check the connected Google APIs\n\n"
+        "scopes: Calendar, Gmail, Drive, Tasks. Docs and Sheets ride on the Drive "
+        "scope, so you get all of them with one checkbox. use an *External* app in "
+        "*Testing* with your Gmail added as a test user, or *Personal* mode if your "
+        "console offers it; enable each API in the same project."
     )
+
+
+async def _google_health_text() -> str:
+    creds = google_credentials(runtime.db, runtime.settings)
+    if not (creds["access_token"] or creds["refresh_token"]):
+        return "google isn't connected yet. run `/nugget setup google` to start."
+    token = await google_access_token(runtime.db, runtime.settings)
+    if not token:
+        return "google has a client but no usable token. run `/nugget setup google link`."
+    try:
+        checks = await check_apis(token)
+    except GoogleOAuthError as exc:
+        return f"google check failed: {exc}"
+
+    email = integrations.google_email(runtime.db)
+    lines = [f"*google health*{f' ({email})' if email else ''}"]
+    for name, check in checks.items():
+        label = API_LABELS.get(name, name)
+        if check.get("ok"):
+            lines.append(f"• {label}: :white_check_mark: working")
+            continue
+        lines.append(f"• {label}: :x: {check.get('hint')}")
+        if check.get("url"):
+            lines.append(f"   <{check['url']}|enable it>")
+    failed = [check for check in checks.values() if not check.get("ok")]
+    if failed:
+        advice = []
+        if any(check.get("url") for check in failed):
+            advice.append("a disabled API starts working about a minute after you enable it")
+        if any("reconnect" in (check.get("hint") or "") for check in failed):
+            advice.append(
+                "for a permission or token problem, run `/nugget setup google link` "
+                "and tick every box"
+            )
+        if advice:
+            lines.append(". ".join(advice) + ".")
+    return "\n".join(lines)
 
 
 # ----------------------------------------------------------------------- panel
@@ -950,13 +999,27 @@ def _google_credentials_modal() -> dict[str, Any]:
     blocks = [
         _note(
             "*connect Google Workspace*\n"
-            "you need a Google Cloud project with these APIs enabled: Calendar, "
-            "Gmail, and Drive.\n\n"
-            "1. open <https://console.cloud.google.com/apis/credentials|Google Cloud credentials>\n"
-            "2. create an *OAuth client ID* of type *Desktop app*\n"
-            f"3. add `{redirect}` as an authorized redirect URI\n"
-            "4. paste the client id and secret below\n\n"
-            "the client id is not very secret; the client secret stays in the bot's database."
+            "1. open <https://console.cloud.google.com/auth/overview|Google Auth Platform> and finish "
+            "the app setup. if it asks for an audience, pick *External*.\n"
+            "2. under <https://console.cloud.google.com/auth/audience|Audience>, add your Gmail "
+            "address as a *test user*. without this Google answers the sign-in with "
+            "\"access blocked\".\n"
+            "3. create an *OAuth client ID* of type *Desktop app* under "
+            "<https://console.cloud.google.com/auth/clients|Clients>, then copy the client id and "
+            "secret (Google shows the secret once).\n"
+            "4. with that project selected, enable these APIs: "
+            f"<{API_ENABLE_URLS['calendar']}|Calendar>, "
+            f"<{API_ENABLE_URLS['gmail']}|Gmail>, "
+            f"<{API_ENABLE_URLS['drive']}|Drive>, "
+            f"<{API_ENABLE_URLS['docs']}|Docs>, "
+            f"<{API_ENABLE_URLS['sheets']}|Sheets> and "
+            f"<{API_ENABLE_URLS['tasks']}|Tasks>.\n"
+            "5. paste both values below\n\n"
+            "*Desktop app* clients need no redirect URI: "
+            f"`{redirect}` works as-is, and Google shows no field for it.\n"
+            "testing mode works, but Google expires test-user grants after 7 days, so expect to "
+            "rerun `/nugget setup google link` weekly. if your console offers *Personal* as a user "
+            "type, pick that instead: no verification and no weekly expiry."
         ),
         _input(
             "client_id",
@@ -973,11 +1036,11 @@ def _google_credentials_modal() -> dict[str, Any]:
         ),
         _input(
             "redirect_uri",
-            "Redirect URI",
+            "Redirect URI (leave as-is for Desktop app)",
             initial=redirect,
             max_length=300,
         ),
-        _note("next i'll DM you an authorization link. after approving, paste the redirected URL back in Slack."),
+        _note("next i'll DM you the authorization link."),
     ]
     return _modal("setup_google_credentials", "Connect Google", blocks, submit="Next")
 
@@ -1024,9 +1087,13 @@ async def _send_google_link(client, user_id: str) -> tuple[bool, str]:
         _note(
             "*authorize Google*\n"
             f"open <{url}|this authorization link> and approve access.\n\n"
-            "Google redirects to `localhost`, which probably shows an error page. "
-            "that is expected: copy the *full URL from the address bar* and paste it "
-            "back here. i only need the `code` parameter from it."
+            "• if Google says the app *isn't verified*, click *Advanced* → "
+            "*Go to the app (unsafe)*. normal for a personal app.\n"
+            "• leave *every* checkbox ticked. Calendar, Gmail, Drive and Tasks are separate "
+            "permissions, and unticking one is the usual reason a service fails later.\n"
+            "• Google then redirects to `localhost`, which shows an error page. that is "
+            "expected: copy the *full URL from the address bar* and paste it back here. "
+            "i only need the `code` parameter from it."
         ),
         {
             "type": "actions",
@@ -1051,7 +1118,7 @@ async def _send_google_link(client, user_id: str) -> tuple[bool, str]:
             "elements": [
                 {
                     "type": "mrkdwn",
-                    "text": f"redirect URI: `{redirect}` · scopes: calendar, gmail modify, drive read",
+                    "text": f"redirect URI: `{redirect}` · scopes: calendar, gmail, drive, tasks",
                 }
             ],
         },
@@ -1120,6 +1187,18 @@ async def _complete_google_code(client, user_id: str, raw: str) -> str:
             redirect_uri=redirect,
         )
     except GoogleOAuthError as exc:
+        detail = str(exc)
+        if "invalid_grant" in detail:
+            return (
+                "that authorization code was already used or expired. run "
+                "`/nugget setup google link` for a fresh one."
+            )
+        if "redirect_uri_mismatch" in detail:
+            return (
+                "Google rejected the redirect URI. leave it at "
+                f"`{redirect}`: a Desktop app client needs no console entry, and a Web "
+                "application client needs that exact URL under Authorized redirect URIs."
+            )
         return f"google setup failed: {exc}"
 
     _set("google_access_token", tokens["access_token"])
@@ -1143,15 +1222,51 @@ async def _complete_google_code(client, user_id: str, raw: str) -> str:
 
     email = identity.get("email") or ""
     _set("google_email", email)
-    calendar = "calendar works" if identity.get("calendar_ok") else "calendar check failed"
+    checks = identity.get("checks") or {}
+    if not checks and identity.get("calendar_ok") is not None:
+        checks = {"calendar": {"ok": bool(identity.get("calendar_ok"))}}
+
+    working = [
+        API_LABELS.get(name, name) for name, check in checks.items() if check.get("ok")
+    ]
+    broken = [(name, check) for name, check in checks.items() if not check.get("ok")]
+
     who = f" as {email}" if email else ""
-    warning = ""
-    if not tokens["refresh_token"] and not creds["refresh_token"]:
-        warning = (
-            " google did not return a refresh token, so access will expire; "
-            "run `/nugget setup google` again to reconnect."
+    lines = [f"google workspace connected{who}."]
+    summary = " · ".join(
+        f"{name} {'works' if check.get('ok') else 'failed'}"
+        for name, check in checks.items()
+    )
+    if summary:
+        lines.append(summary + ".")
+    for name, check in broken:
+        label = API_LABELS.get(name, name)
+        hint = check.get("hint") or "the check failed"
+        fix = check.get("url") or ""
+        lines.append(f"• {label}: {hint}." + (f" enable it: {fix}" if fix else ""))
+
+    missing = [
+        label
+        for label in missing_scopes(tokens.get("scope", ""))
+        if label.lower() not in {name for name, _ in broken}
+    ]
+    if missing:
+        lines.append(
+            f"• the consent screen didn't grant: {', '.join(missing)}. run "
+            "`/nugget setup google link` again and tick every box."
         )
-    return f"google workspace connected{who}. {calendar}. gmail and drive are ready to use.{warning}"
+    if working and broken:
+        lines.append(
+            "the working services are usable now. if you just enabled an API, give it a "
+            "minute, then run `/nugget setup google test`."
+        )
+
+    if not tokens["refresh_token"] and not creds["refresh_token"]:
+        lines.append(
+            "google did not return a refresh token, so access will expire. run "
+            "`/nugget setup google` again to reconnect."
+        )
+    return "\n".join(lines)
 
 
 # ------------------------------------------------------------------- other modals

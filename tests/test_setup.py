@@ -397,6 +397,97 @@ def test_google_code_exchange_saves_tokens(tmp_path, monkeypatch):
     assert db.kv_get("cache:google_access_token") == "at"
 
 
+def test_google_code_explains_a_disabled_calendar_api(tmp_path, monkeypatch):
+    setup, _db = _google_setup_runtime(tmp_path, monkeypatch)
+
+    async def fake_exchange(**kwargs):
+        return {
+            "access_token": "at",
+            "refresh_token": "rt",
+            "expires_in": 3600,
+            "scope": " ".join(
+                [
+                    "https://www.googleapis.com/auth/calendar",
+                    "https://www.googleapis.com/auth/gmail.modify",
+                    "https://www.googleapis.com/auth/drive",
+                    "https://www.googleapis.com/auth/tasks",
+                ]
+            ),
+        }
+
+    async def fake_identity(token):
+        return {
+            "email": "me@example.com",
+            "calendar_ok": False,
+            "checks": {
+                "calendar": {
+                    "ok": False,
+                    "hint": "turned off in the Google Cloud project",
+                    "url": "https://console.cloud.google.com/apis/library/calendar-json.googleapis.com",
+                },
+                "gmail": {"ok": True, "hint": "", "url": ""},
+                "drive": {"ok": True, "hint": "", "url": ""},
+                "docs": {"ok": True, "hint": "", "url": ""},
+                "sheets": {"ok": True, "hint": "", "url": ""},
+                "tasks": {"ok": True, "hint": "", "url": ""},
+            },
+        }
+
+    monkeypatch.setattr(setup, "exchange_code", fake_exchange)
+    monkeypatch.setattr(setup, "fetch_identity", fake_identity)
+
+    raw = "http://localhost:9876/oauth2callback?state=state-1&code=4/abc"
+    message = asyncio.run(setup._complete_google_code(AsyncMock(), "U_OWNER", raw))
+
+    assert "connected as me@example.com" in message
+    assert "calendar failed" in message
+    assert "gmail works" in message
+    assert "Google Calendar API" in message
+    assert "turned off in the Google Cloud project" in message
+    assert "calendar-json.googleapis.com" in message
+
+
+def test_google_health_reports_each_api(tmp_path, monkeypatch):
+    setup, db = _google_setup_runtime(tmp_path, monkeypatch)
+    db.kv_set("config:google_access_token", "at")
+    db.kv_set("config:google_email", "me@example.com")
+
+    async def fake_checks(token):
+        assert token == "at"
+        return {
+            "calendar": {
+                "ok": False,
+                "hint": "turned off in the Google Cloud project",
+                "url": "https://console.cloud.google.com/apis/library/calendar-json.googleapis.com",
+            },
+            "gmail": {"ok": True, "hint": "", "url": ""},
+            "drive": {"ok": True, "hint": "", "url": ""},
+        }
+
+    monkeypatch.setattr(setup, "check_apis", fake_checks)
+    text = asyncio.run(setup._google_health_text())
+
+    assert "(me@example.com)" in text
+    assert "Google Calendar API" in text
+    assert "turned off" in text
+    assert "enable it" in text
+    assert "Gmail API: :white_check_mark: working" in text
+
+
+def test_google_code_hints_at_a_used_code(tmp_path, monkeypatch):
+    setup, _db = _google_setup_runtime(tmp_path, monkeypatch)
+
+    async def fake_exchange(**kwargs):
+        raise GoogleOAuthError("Google rejected the authorization (400): invalid_grant")
+
+    monkeypatch.setattr(setup, "exchange_code", fake_exchange)
+    raw = "http://localhost:9876/oauth2callback?state=state-1&code=4/abc"
+    message = asyncio.run(setup._complete_google_code(AsyncMock(), "U_OWNER", raw))
+
+    assert "already used or expired" in message
+    assert "setup google link" in message
+
+
 def test_google_code_rejects_stale_state(tmp_path, monkeypatch):
     setup, db = _google_setup_runtime(tmp_path, monkeypatch, state="new-state")
     raw = "http://localhost:9876/oauth2callback?state=old-state&code=4/abc"

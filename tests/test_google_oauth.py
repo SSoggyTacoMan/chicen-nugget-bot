@@ -91,6 +91,16 @@ def test_refresh_access_token_requires_all_values(monkeypatch):
     asyncio.run(run())
 
 
+def test_missing_scopes_names_the_unticked_permissions():
+    granted = (
+        "https://www.googleapis.com/auth/calendar "
+        "https://www.googleapis.com/auth/gmail.modify"
+    )
+    assert google_oauth.missing_scopes(granted) == ["Drive", "Tasks"]
+    assert google_oauth.missing_scopes("") == []
+    assert google_oauth.missing_scopes(" ".join(google_oauth.SCOPES)) == []
+
+
 def test_fetch_identity_reports_email_and_calendar(monkeypatch):
     class Response:
         def __init__(self, status_code, payload):
@@ -111,16 +121,116 @@ def test_fetch_identity_reports_email_and_calendar(monkeypatch):
             return False
 
         async def get(self, url, **kwargs):
-            if "userinfo" in url:
-                return Response(200, {"email": "a@example.com", "name": "A"})
+            if "gmail" in url:
+                return Response(200, {"emailAddress": "a@example.com"})
             return Response(200, {"items": []})
 
     monkeypatch.setattr(google_oauth.httpx, "AsyncClient", FakeHttp)
     identity = asyncio.run(google_oauth.fetch_identity("token"))
-    assert identity == {"email": "a@example.com", "name": "A", "calendar_ok": True}
+    assert identity["email"] == "a@example.com"
+    assert identity["calendar_ok"] is True
+    assert {name: check["ok"] for name, check in identity["checks"].items()} == {
+        "calendar": True,
+        "gmail": True,
+        "drive": True,
+        "docs": True,
+        "sheets": True,
+        "tasks": True,
+    }
 
 
-def test_fetch_identity_surfaces_profile_and_network_errors(monkeypatch):
+def test_check_apis_explains_a_disabled_api(monkeypatch):
+    activation = (
+        "https://console.developers.google.com/apis/api/calendar-json.googleapis.com/"
+        "overview?project=123"
+    )
+
+    class Response:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    class FakeHttp:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, **kwargs):
+            if "calendarList" in url:
+                return Response(
+                    403,
+                    {
+                        "error": {
+                            "code": 403,
+                            "message": (
+                                "Google Calendar API has not been used in project 123 "
+                                f"before or it is disabled. Enable it by visiting {activation} "
+                                "then retry."
+                            ),
+                            "status": "PERMISSION_DENIED",
+                            "details": [
+                                {
+                                    "reason": "SERVICE_DISABLED",
+                                    "metadata": {"service": "calendar-json.googleapis.com"},
+                                }
+                            ],
+                        }
+                    },
+                )
+            return Response(200, {})
+
+    monkeypatch.setattr(google_oauth.httpx, "AsyncClient", FakeHttp)
+    checks = asyncio.run(google_oauth.check_apis("token"))
+    assert checks["calendar"]["ok"] is False
+    assert "turned off" in checks["calendar"]["hint"]
+    assert checks["calendar"]["url"] == activation
+    assert checks["gmail"]["ok"] is True
+    assert checks["drive"]["ok"] is True
+
+
+def test_check_apis_reports_a_missing_scope(monkeypatch):
+    class Response:
+        status_code = 403
+
+        def json(self):
+            return {
+                "error": {
+                    "code": 403,
+                    "message": "Request had insufficient authentication scopes.",
+                    "status": "PERMISSION_DENIED",
+                    "details": [{"reason": "ACCESS_TOKEN_SCOPE_INSUFFICIENT"}],
+                }
+            }
+
+    class FakeHttp:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, **kwargs):
+            return Response()
+
+    monkeypatch.setattr(google_oauth.httpx, "AsyncClient", FakeHttp)
+    checks = asyncio.run(google_oauth.check_apis("token"))
+    assert "missing this permission" in checks["calendar"]["hint"]
+    assert "setup google link" in checks["calendar"]["hint"]
+    assert checks["calendar"]["url"] == ""
+
+
+def test_fetch_identity_marks_a_rejected_token(monkeypatch):
     class Response:
         status_code = 401
 
@@ -141,15 +251,39 @@ def test_fetch_identity_surfaces_profile_and_network_errors(monkeypatch):
             return Response()
 
     monkeypatch.setattr(google_oauth.httpx, "AsyncClient", UnauthorizedHttp)
-    with pytest.raises(google_oauth.GoogleOAuthError) as exc:
-        asyncio.run(google_oauth.fetch_identity("token"))
-    assert "profile check failed (401)" in str(exc.value)
+    identity = asyncio.run(google_oauth.fetch_identity("token"))
+    assert identity["email"] == ""
+    assert identity["calendar_ok"] is False
+    for check in identity["checks"].values():
+        assert check["ok"] is False
+        assert "rejected the saved token" in check["hint"]
 
-    class BrokenHttp(UnauthorizedHttp):
+
+def test_check_apis_survives_one_unreachable_api(monkeypatch):
+    class Response:
+        status_code = 200
+
+        def json(self):
+            return {"emailAddress": "a@example.com", "items": []}
+
+    class FlakyHttp:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
         async def get(self, url, **kwargs):
-            raise OSError("offline")
+            if "calendarList" in url:
+                raise OSError("offline")
+            return Response()
 
-    monkeypatch.setattr(google_oauth.httpx, "AsyncClient", BrokenHttp)
-    with pytest.raises(google_oauth.GoogleOAuthError) as exc:
-        asyncio.run(google_oauth.fetch_identity("token"))
-    assert "Google API check failed" in str(exc.value)
+    monkeypatch.setattr(google_oauth.httpx, "AsyncClient", FlakyHttp)
+    checks = asyncio.run(google_oauth.check_apis("token"))
+    assert checks["calendar"]["ok"] is False
+    assert "could not reach Google" in checks["calendar"]["hint"]
+    assert checks["gmail"]["ok"] is True
+    assert checks["drive"]["ok"] is True

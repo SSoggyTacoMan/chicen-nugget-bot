@@ -30,7 +30,7 @@ from email.message import EmailMessage
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Iterable
-from urllib.parse import quote, urlencode, urlparse
+from urllib.parse import quote, unquote, urlencode, urlparse
 
 import httpx
 from slack_sdk.web.async_client import AsyncWebClient
@@ -63,12 +63,13 @@ from bot.features.stats import (
     format_stats,
     format_system_diagnostics,
 )
-from bot.google_oauth import GoogleOAuthError, refresh_access_token
+from bot.google_oauth import google_access_token
 from bot.owner_posting import deactivate_owner_posting
 from bot.reminders import confirmation_text, create_reminder, dm_target, reminder_line
 from bot.runtime import runtime
 from bot.slack_api import (
     _download_capped,
+    _looks_like_html,
     _sniff_image_mime,
     all_channels,
     all_users,
@@ -77,8 +78,10 @@ from bot.slack_api import (
     error_code,
     granted_scopes,
     is_private_host,
+    is_slack_file_url,
     post,
     react,
+    slack_host_filter,
     ssrf_filter,
     user_display,
     user_info,
@@ -574,6 +577,62 @@ def _error(message: str) -> str:
     return _json({"error": message})
 
 
+def _google_api_error(service: str, response: Any) -> str:
+    """A short Google API error with the fix for the two setup failures."""
+    body = str(getattr(response, "text", "") or "")
+    lowered = body.lower()
+    if response.status_code == 403 and (
+        "has not been used" in lowered
+        or "is disabled" in lowered
+        or "service_disabled" in lowered
+    ):
+        return _error(
+            f"{service} is turned off in the Google Cloud project. enable that API, "
+            "give it a minute, then retry."
+        )
+    if response.status_code == 403 and (
+        "insufficient" in lowered or "scope" in lowered
+    ):
+        return _error(
+            f"{service} needs a Google permission the saved token doesn't have. run "
+            "`/nugget setup google link`, tick every box, and reconnect."
+        )
+    if response.status_code == 401:
+        return _error(
+            f"{service} rejected the Google token. run `/nugget setup google link` "
+            "and reconnect."
+        )
+    return _error(f"{service} error ({response.status_code}): {body[:300]}")
+
+
+def _docs_text(elements: list[dict[str, Any]]) -> str:
+    """Flatten a Docs API body into readable text, including simple tables."""
+    parts: list[str] = []
+    for element in elements or []:
+        paragraph = element.get("paragraph") or {}
+        for run in paragraph.get("elements") or []:
+            text = (run.get("textRun") or {}).get("content")
+            if isinstance(text, str):
+                parts.append(text)
+        table = element.get("table") or {}
+        for row in table.get("tableRows") or []:
+            cells = [
+                _docs_text(cell.get("content") or []).strip()
+                for cell in row.get("tableCells") or []
+            ]
+            if any(cells):
+                parts.append(" | ".join(cells) + "\n")
+    return "".join(parts)
+
+
+def _task_due(raw: str) -> str:
+    """Tasks wants RFC3339; a bare date means midnight UTC."""
+    text = (raw or "").strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        return f"{text}T00:00:00.000Z"
+    return text
+
+
 # Common ways people describe a capability, mapped to the tools that provide it.
 # The alias table is only a ranking hint; the tool's own name and description
 # still contribute.
@@ -594,7 +653,16 @@ _TOOL_ALIASES: dict[str, tuple[str, ...]] = {
     "mail": ("gmail", "check_emails"),
     "inbox": ("gmail", "check_emails"),
     "drive": ("google_drive",),
-    "document": ("google_drive", "ocr_document", "canvas_read"),
+    "upload": ("google_drive",),
+    "share": ("google_drive",),
+    "document": ("google_docs", "google_drive", "ocr_document", "canvas_read"),
+    "docs": ("google_docs", "google_drive"),
+    "doc": ("google_docs", "google_drive"),
+    "sheet": ("google_sheets",),
+    "sheets": ("google_sheets",),
+    "spreadsheet": ("google_sheets",),
+    "task": ("manage_tasks", "google_tasks", "schedule_task"),
+    "todo": ("manage_tasks", "google_tasks"),
     "canvas": ("canvas_read", "canvas_create", "canvas_edit", "canvas_sections", "canvas_list"),
     "pdf": ("ocr_document",),
     "ocr": ("ocr_document",),
@@ -931,6 +999,9 @@ class Toolbox:
             "google_calendar",
             "gmail",
             "google_drive",
+            "google_docs",
+            "google_sheets",
+            "google_tasks",
             "mac_control",
             "pending_access_requests",
             "get_stats",
@@ -1764,12 +1835,57 @@ class Toolbox:
             ),
             tool(
                 "google_drive",
-                "Search files, list recent documents, or read/export Google Drive files and Google Docs. Owner/admin only.",
+                "Search, read, upload, or share Google Drive files and Google Docs. Owner/admin only.",
                 {
-                    "action": {"type": "string", "enum": ["search", "list", "read"], "description": "Action: 'search', 'list', or 'read'."},
+                    "action": {"type": "string", "enum": ["search", "list", "read", "upload", "share"], "description": "Action: 'search', 'list', 'read', 'upload' (from a public or Slack file URL, or text), or 'share' (anyone with the link)."},
                     "query": {"type": "string", "description": "Search term for file names or content."},
-                    "file_id": {"type": "string", "description": "Drive file ID to read/export."},
+                    "file_id": {"type": "string", "description": "Drive file ID or URL to read or share."},
                     "limit": {"type": "integer", "description": "Max files to return (default 10)."},
+                    "url": {"type": "string", "description": "Public or Slack file URL to download for action='upload'."},
+                    "content": {"type": "string", "description": "Text to save as a new Drive file for action='upload'."},
+                    "name": {"type": "string", "description": "File name for action='upload'."},
+                    "mime_type": {"type": "string", "description": "MIME type for action='upload' (defaults to text/plain or the downloaded type)."},
+                    "folder_id": {"type": "string", "description": "Optional Drive folder ID for action='upload'."},
+                    "role": {"type": "string", "enum": ["reader", "commenter", "writer"], "description": "Permission level for action='share' (default reader)."},
+                    "share": {"type": "boolean", "description": "For action='upload', also make the new file readable by anyone with the link."},
+                },
+                ["action"],
+            ),
+            tool(
+                "google_docs",
+                "Create a Google Doc, append text to one, or read one. Owner/admin only.",
+                {
+                    "action": {"type": "string", "enum": ["create", "append", "read"], "description": "Action: 'create', 'append', or 'read'."},
+                    "title": {"type": "string", "description": "Doc title for action='create'."},
+                    "content": {"type": "string", "description": "Text to write for action='create' or 'append'."},
+                    "document_id": {"type": "string", "description": "Doc ID or URL for action='append' or 'read'."},
+                    "max_chars": {"type": "integer", "description": "Max characters to return for action='read' (default 6000)."},
+                },
+                ["action"],
+            ),
+            tool(
+                "google_sheets",
+                "Read a Google Sheets range, append rows, update cells, or create a spreadsheet. Owner/admin only.",
+                {
+                    "action": {"type": "string", "enum": ["read", "append", "update", "create"], "description": "Action: 'read', 'append' (add rows), 'update' (overwrite a range), or 'create'."},
+                    "spreadsheet_id": {"type": "string", "description": "Spreadsheet ID or URL for read/append/update."},
+                    "range": {"type": "string", "description": "A1 range such as 'Sheet1!A1:D20' or 'A1' (defaults to the first sheet)."},
+                    "values": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}, "description": "Rows of cell values for append/update, e.g. [[\"date\", \"item\", \"cost\"]]."},
+                    "title": {"type": "string", "description": "Spreadsheet title for action='create'."},
+                },
+                ["action"],
+            ),
+            tool(
+                "google_tasks",
+                "List, add, complete, or delete Google Tasks, or list task lists. Owner/admin only.",
+                {
+                    "action": {"type": "string", "enum": ["list", "add", "complete", "delete", "lists"], "description": "Action: 'list', 'add', 'complete', 'delete', or 'lists'."},
+                    "title": {"type": "string", "description": "Task title for action='add'."},
+                    "notes": {"type": "string", "description": "Optional notes for action='add'."},
+                    "due": {"type": "string", "description": "Optional due date for action='add', e.g. '2026-12-07' or an ISO datetime."},
+                    "task_id": {"type": "string", "description": "Task ID for action='complete' or 'delete'."},
+                    "tasklist_id": {"type": "string", "description": "Optional task list ID (see action='lists'); defaults to the primary list."},
+                    "show_completed": {"type": "boolean", "description": "Include completed tasks in action='list'. Default false."},
                 },
                 ["action"],
             ),
@@ -2579,7 +2695,16 @@ class Toolbox:
             hidden.add("github_write")
         google = integrations.google_credentials(self.db, settings)
         if not (google.get("refresh_token") or google.get("access_token")):
-            hidden.update({"google_calendar", "gmail", "google_drive"})
+            hidden.update(
+                {
+                    "google_calendar",
+                    "gmail",
+                    "google_drive",
+                    "google_docs",
+                    "google_sheets",
+                    "google_tasks",
+                }
+            )
         imap = integrations.imap_config(self.db, settings)
         if not (imap.get("host") and imap.get("user") and imap.get("password")):
             hidden.add("check_emails")
@@ -4584,37 +4709,7 @@ class Toolbox:
             return _error(f"slack activity check failed: {error_code(exc)}")
 
     async def _get_google_token(self, ctx: ToolContext) -> str | None:
-        creds = integrations.google_credentials(ctx.db, ctx.settings)
-        token = creds["access_token"]
-        refresh_token = creds["refresh_token"]
-        client_id = creds["client_id"]
-        client_secret = creds["client_secret"]
-
-        if refresh_token and client_id and client_secret:
-            kv = ctx.db.kv_get if ctx.db else (lambda _k: None)
-            cached = kv("cache:google_access_token")
-            cached_exp = kv("cache:google_token_exp")
-            if isinstance(cached, str) and cached and isinstance(cached_exp, str) and cached_exp:
-                try:
-                    if float(cached_exp) > time.time() + 60:
-                        return cached
-                except ValueError:
-                    pass
-            try:
-                refreshed = await refresh_access_token(
-                    client_id=client_id,
-                    client_secret=client_secret,
-                    refresh_token=refresh_token,
-                )
-                new_token = refreshed["access_token"]
-                if ctx.db:
-                    exp = time.time() + int(refreshed["expires_in"])
-                    ctx.db.kv_set("cache:google_access_token", new_token)
-                    ctx.db.kv_set("cache:google_token_exp", str(exp))
-                return new_token
-            except GoogleOAuthError as exc:
-                logger.warning("google token refresh failed: %s", exc)
-        return token or None
+        return await google_access_token(ctx.db, ctx.settings)
 
     async def _tool_google_calendar(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_private(ctx):
@@ -4910,6 +5005,28 @@ class Toolbox:
 
         return _error(f"unknown gmail action: {action}")
 
+    @staticmethod
+    def _google_file_id(raw: str) -> str:
+        """Accept a Drive/Docs/Sheets URL or a bare id."""
+        value = str(raw or "").strip()
+        match = re.search(r"/(?:d|folders)/([A-Za-z0-9_-]{10,})", value)
+        if not match:
+            match = re.search(r"[?&]id=([A-Za-z0-9_-]{10,})", value)
+        return match.group(1) if match else value
+
+    @staticmethod
+    def _google_values(raw: Any) -> list[list[str]]:
+        """Normalize model-supplied rows into the Sheets API's 2-D string form."""
+        if not isinstance(raw, list):
+            return []
+        rows: list[list[str]] = []
+        for row in raw[:1000]:
+            if isinstance(row, list):
+                rows.append(["" if cell is None else str(cell) for cell in row[:50]])
+            else:
+                rows.append(["" if row is None else str(row)])
+        return rows
+
     async def _tool_google_drive(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_private(ctx):
             return _private_denied("access Google Drive")
@@ -4948,7 +5065,7 @@ class Toolbox:
             return _json(files)
 
         if action == "read":
-            file_id = str(args.get("file_id") or "").strip()
+            file_id = self._google_file_id(str(args.get("file_id") or ""))
             if not file_id:
                 return _error("file_id is required")
             async with httpx.AsyncClient(timeout=15, headers=headers) as http:
@@ -4981,7 +5098,427 @@ class Toolbox:
                 return _error(f"drive read error ({content.status_code}): {content.text[:300]}")
             return _json({"id": info.get("id"), "name": info.get("name"), "mimeType": mime, "content": content.text[:6000]})
 
+        if action == "upload":
+            url = str(args.get("url") or "").strip()
+            text = args.get("content")
+            name = str(args.get("name") or "").strip()
+            mime = str(args.get("mime_type") or "").strip()
+            folder = self._google_file_id(str(args.get("folder_id") or ""))
+
+            data: bytes | None = None
+            if isinstance(text, str) and text.strip():
+                data = text.encode("utf-8")
+                if not mime:
+                    mime = "text/markdown" if name.lower().endswith(".md") else "text/plain"
+            elif url:
+                parsed = urlparse(url)
+                if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+                    return _error("only public http(s) urls are allowed")
+                slack = is_slack_file_url(url)
+                if slack and parsed.hostname != "files.slack.com":
+                    # A copied Slack link points at the file page, not the bytes.
+                    match = re.search(r"/files/[^/]+/([A-Za-z0-9]{6,})(?:/|$)", url)
+                    if match:
+                        try:
+                            client = ctx.bot_client or ctx.client
+                            info = await client.files_info(file=match.group(1))
+                        except Exception as exc:  # noqa: BLE001
+                            return _error(
+                                f"couldn't read that Slack file: {error_code(exc)}"
+                            )
+                        file_info = (info or {}).get("file") or {}
+                        resolved = str(
+                            file_info.get("url_private_download")
+                            or file_info.get("url_private")
+                            or ""
+                        )
+                        if not resolved:
+                            return _error("that Slack file has no downloadable URL")
+                        url = resolved
+                        parsed = urlparse(url)
+                if not slack and await self._is_private_host(parsed.hostname):
+                    return _error("that host resolves to a private address")
+                download_headers: dict[str, str] = {}
+                if slack:
+                    slack_token = str(
+                        getattr(ctx.settings, "slack_bot_token", "") or ""
+                    )
+                    if not slack_token:
+                        bot_client = ctx.bot_client or ctx.client
+                        slack_token = str(getattr(bot_client, "token", "") or "")
+                    if slack_token:
+                        download_headers["Authorization"] = f"Bearer {slack_token}"
+                hook = slack_host_filter if slack else ssrf_filter
+                try:
+                    async with httpx.AsyncClient(
+                        timeout=30,
+                        follow_redirects=True,
+                        event_hooks={"request": [hook]},
+                    ) as http:
+                        status, body, resp_headers = await _download_capped(
+                            http, url, 20 * 1024 * 1024, headers=download_headers
+                        )
+                except Exception as exc:  # noqa: BLE001
+                    return _error(f"could not download that file: {exc}")
+                if status != 200 or not body:
+                    return _error(f"could not download that file (HTTP {status})")
+                if _looks_like_html(body, resp_headers):
+                    return _error(
+                        "that URL returned a web page, not a file. use the file's "
+                        "download URL (files.slack.com/...) or pass text as content"
+                    )
+                data = body
+                if not mime:
+                    mime = str(resp_headers.get("content-type") or "").split(";")[0].strip()
+                if not name:
+                    name = Path(unquote(parsed.path)).name or "upload"
+            else:
+                return _error("upload needs a url or content")
+
+            name = name or "upload"
+            mime = mime or "application/octet-stream"
+            meta: dict[str, Any] = {"name": name, "mimeType": mime}
+            if folder:
+                meta["parents"] = [folder]
+
+            share_note = ""
+            async with httpx.AsyncClient(timeout=120, headers=headers) as http:
+                started = await http.post(
+                    "https://www.googleapis.com/upload/drive/v3/files",
+                    params={"uploadType": "resumable", "fields": "id,name,webViewLink"},
+                    json=meta,
+                    headers={
+                        "X-Upload-Content-Type": mime,
+                        "X-Upload-Content-Length": str(len(data)),
+                    },
+                )
+                location = started.headers.get("location") or ""
+                if started.status_code not in {200, 201} or not location:
+                    return _google_api_error("Google Drive upload", started)
+                uploaded = await http.put(
+                    location, content=data, headers={"Content-Type": mime}
+                )
+                if uploaded.status_code not in {200, 201}:
+                    return _google_api_error("Google Drive upload", uploaded)
+                info = uploaded.json() or {}
+                file_id = str(info.get("id") or "")
+                if not file_id:
+                    return _error("drive upload did not return a file id")
+                if bool(args.get("share")):
+                    perm = await http.post(
+                        f"https://www.googleapis.com/drive/v3/files/{quote(file_id)}/permissions",
+                        params={"fields": "id"},
+                        json={"role": "reader", "type": "anyone"},
+                    )
+                    if perm.status_code not in {200, 201}:
+                        share_note = f" sharing failed ({perm.status_code})"
+            link = info.get("webViewLink") or f"https://drive.google.com/file/d/{file_id}/view"
+            return f"uploaded '{name}' to Drive ({link}){share_note}."
+
+        if action == "share":
+            file_id = self._google_file_id(str(args.get("file_id") or ""))
+            if not file_id:
+                return _error("file_id is required")
+            role = str(args.get("role") or "reader").lower().strip()
+            if role not in {"reader", "commenter", "writer"}:
+                role = "reader"
+            async with httpx.AsyncClient(timeout=15, headers=headers) as http:
+                resp = await http.post(
+                    f"https://www.googleapis.com/drive/v3/files/{quote(file_id)}/permissions",
+                    params={"fields": "id"},
+                    json={"role": role, "type": "anyone"},
+                )
+                if resp.status_code not in {200, 201}:
+                    return _google_api_error("Google Drive share", resp)
+                meta = await http.get(
+                    f"https://www.googleapis.com/drive/v3/files/{quote(file_id)}",
+                    params={"fields": "name,webViewLink"},
+                )
+            info = meta.json() if meta.status_code == 200 else {}
+            link = info.get("webViewLink") or f"https://drive.google.com/file/d/{file_id}/view"
+            return f"anyone with the link can view '{info.get('name') or file_id}': {link}"
+
         return _error(f"unknown google_drive action: {action}")
+
+    async def _tool_google_docs(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_private(ctx):
+            return _private_denied("access Google Docs")
+        token = await self._get_google_token(ctx)
+        if not token:
+            return _error("Google credentials not configured (use `/nugget setup google`)")
+        action = str(args.get("action") or "read").lower().strip()
+        headers = {"Authorization": f"Bearer {token}"}
+        base = "https://docs.googleapis.com/v1/documents"
+
+        if action == "create":
+            title = str(args.get("title") or "").strip() or "untitled"
+            content = str(args.get("content") or "")
+            async with httpx.AsyncClient(timeout=20, headers=headers) as http:
+                created = await http.post(base, json={"title": title})
+                if created.status_code != 200:
+                    return _google_api_error("Google Docs", created)
+                doc_id = str((created.json() or {}).get("documentId") or "")
+                if content:
+                    inserted = await http.post(
+                        f"{base}/{quote(doc_id)}:batchUpdate",
+                        json={
+                            "requests": [
+                                {"insertText": {"location": {"index": 1}, "text": content}}
+                            ]
+                        },
+                    )
+                    if inserted.status_code != 200:
+                        return _error(
+                            "doc created but writing it failed "
+                            f"({inserted.status_code}): {inserted.text[:300]}"
+                        )
+            link = f"https://docs.google.com/document/d/{doc_id}/edit"
+            return f"created Google Doc '{title}' ({link})."
+
+        doc_id = self._google_file_id(str(args.get("document_id") or ""))
+        if not doc_id:
+            return _error("document_id is required")
+
+        if action == "append":
+            content = str(args.get("content") or "")
+            if not content:
+                return _error("content is required to append")
+            async with httpx.AsyncClient(timeout=20, headers=headers) as http:
+                doc = await http.get(
+                    f"{base}/{quote(doc_id)}",
+                    params={"fields": "body(content(endIndex))"},
+                )
+                if doc.status_code != 200:
+                    return _google_api_error("Google Docs", doc)
+                end = 1
+                for element in ((doc.json() or {}).get("body") or {}).get("content") or []:
+                    try:
+                        end = max(end, int(element.get("endIndex") or 1))
+                    except (TypeError, ValueError):
+                        continue
+                updated = await http.post(
+                    f"{base}/{quote(doc_id)}:batchUpdate",
+                    json={
+                        "requests": [
+                            {
+                                "insertText": {
+                                    "location": {"index": max(1, end - 1)},
+                                    "text": content,
+                                }
+                            }
+                        ]
+                    },
+                )
+            if updated.status_code != 200:
+                return _google_api_error("Google Docs", updated)
+            return (
+                "appended to the doc "
+                f"(https://docs.google.com/document/d/{doc_id}/edit)."
+            )
+
+        if action == "read":
+            try:
+                max_chars = max(200, min(20000, int(args.get("max_chars") or 6000)))
+            except (TypeError, ValueError):
+                max_chars = 6000
+            async with httpx.AsyncClient(timeout=20, headers=headers) as http:
+                doc = await http.get(f"{base}/{quote(doc_id)}")
+            if doc.status_code != 200:
+                return _google_api_error("Google Docs", doc)
+            data = doc.json() or {}
+            text = _docs_text((data.get("body") or {}).get("content") or [])
+            return _json(
+                {
+                    "document_id": doc_id,
+                    "title": data.get("title") or "",
+                    "text": text[:max_chars],
+                }
+            )
+
+        return _error(f"unknown google_docs action: {action}")
+
+    async def _tool_google_sheets(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_private(ctx):
+            return _private_denied("access Google Sheets")
+        token = await self._get_google_token(ctx)
+        if not token:
+            return _error("Google credentials not configured (use `/nugget setup google`)")
+        action = str(args.get("action") or "read").lower().strip()
+        headers = {"Authorization": f"Bearer {token}"}
+        base = "https://sheets.googleapis.com/v4/spreadsheets"
+
+        if action == "create":
+            title = str(args.get("title") or "").strip() or "untitled"
+            async with httpx.AsyncClient(timeout=20, headers=headers) as http:
+                created = await http.post(base, json={"properties": {"title": title}})
+                if created.status_code != 200:
+                    return _google_api_error("Google Sheets", created)
+                data = created.json() or {}
+                sheet_id = str(data.get("spreadsheetId") or "")
+                link = data.get("spreadsheetUrl") or (
+                    f"https://docs.google.com/spreadsheets/d/{sheet_id}/edit"
+                )
+                values = self._google_values(args.get("values"))
+                if values:
+                    wrote = await http.put(
+                        f"{base}/{quote(sheet_id)}/values/A1",
+                        params={"valueInputOption": "USER_ENTERED"},
+                        json={"values": values},
+                    )
+                    if wrote.status_code != 200:
+                        return _error(
+                            "sheet created but writing headers failed "
+                            f"({wrote.status_code}): {wrote.text[:300]}"
+                        )
+            return f"created spreadsheet '{title}' ({link})."
+
+        sheet_id = self._google_file_id(str(args.get("spreadsheet_id") or ""))
+        if not sheet_id:
+            return _error("spreadsheet_id is required")
+        rng = str(args.get("range") or "").strip()
+
+        if action == "read":
+            target = rng or "A1:Z1000"
+            url = f"{base}/{quote(sheet_id)}/values/{quote(target, safe='!:')}"
+            async with httpx.AsyncClient(timeout=20, headers=headers) as http:
+                resp = await http.get(url, params={"majorDimension": "ROWS"})
+            if resp.status_code != 200:
+                return _google_api_error("Google Sheets", resp)
+            data = resp.json() or {}
+            values = data.get("values") or []
+            return _json(
+                {
+                    "spreadsheet_id": sheet_id,
+                    "range": data.get("range") or target,
+                    "rows": len(values),
+                    "values": values[:200],
+                }
+            )
+
+        if action in {"append", "update"}:
+            values = self._google_values(args.get("values"))
+            if not values:
+                return _error("values is required: a list of rows, e.g. [[\"a\", \"b\"]]")
+            target = rng or "A1"
+            if action == "append":
+                url = f"{base}/{quote(sheet_id)}/values/{quote(target, safe='!:')}:append"
+                params = {
+                    "valueInputOption": "USER_ENTERED",
+                    "insertDataOption": "INSERT_ROWS",
+                }
+                async with httpx.AsyncClient(timeout=20, headers=headers) as http:
+                    resp = await http.post(url, params=params, json={"values": values})
+                if resp.status_code != 200:
+                    return _google_api_error("Google Sheets", resp)
+                updates = (resp.json() or {}).get("updates") or {}
+                return (
+                    f"appended {len(values)} row(s) to {updates.get('updatedRange') or target} "
+                    f"(https://docs.google.com/spreadsheets/d/{sheet_id}/edit)."
+                )
+            url = f"{base}/{quote(sheet_id)}/values/{quote(target, safe='!:')}"
+            async with httpx.AsyncClient(timeout=20, headers=headers) as http:
+                resp = await http.put(
+                    url,
+                    params={"valueInputOption": "USER_ENTERED"},
+                    json={"values": values},
+                )
+            if resp.status_code != 200:
+                return _google_api_error("Google Sheets", resp)
+            updated = (resp.json() or {}).get("updatedRange") or target
+            return (
+                f"updated {updated} with {len(values)} row(s) "
+                f"(https://docs.google.com/spreadsheets/d/{sheet_id}/edit)."
+            )
+
+        return _error(f"unknown google_sheets action: {action}")
+
+    async def _tool_google_tasks(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_private(ctx):
+            return _private_denied("access Google Tasks")
+        token = await self._get_google_token(ctx)
+        if not token:
+            return _error("Google credentials not configured (use `/nugget setup google`)")
+        action = str(args.get("action") or "list").lower().strip()
+        headers = {"Authorization": f"Bearer {token}"}
+        base = "https://tasks.googleapis.com/tasks/v1/users/@me/lists"
+
+        if action == "lists":
+            async with httpx.AsyncClient(timeout=15, headers=headers) as http:
+                resp = await http.get(base, params={"maxResults": 100})
+            if resp.status_code != 200:
+                return _google_api_error("Google Tasks", resp)
+            items = (resp.json() or {}).get("items") or []
+            return _json(
+                [{"id": item.get("id"), "title": item.get("title")} for item in items]
+            )
+
+        list_id = str(args.get("tasklist_id") or "").strip() or "@default"
+        list_url = f"{base}/{quote(list_id, safe='@')}"
+
+        if action == "list":
+            params = {
+                "maxResults": 50,
+                "showCompleted": "true" if bool(args.get("show_completed")) else "false",
+            }
+            async with httpx.AsyncClient(timeout=15, headers=headers) as http:
+                resp = await http.get(f"{list_url}/tasks", params=params)
+            if resp.status_code != 200:
+                return _google_api_error("Google Tasks", resp)
+            items = (resp.json() or {}).get("items") or []
+            if not items:
+                return "no Google Tasks found."
+            return _json(
+                [
+                    {
+                        "id": item.get("id"),
+                        "title": item.get("title"),
+                        "due": item.get("due"),
+                        "status": item.get("status"),
+                        "notes": (item.get("notes") or "")[:200],
+                    }
+                    for item in items
+                ]
+            )
+
+        if action == "add":
+            title = str(args.get("title") or "").strip()
+            if not title:
+                return _error("title is required to add a task")
+            body: dict[str, Any] = {"title": title}
+            notes = str(args.get("notes") or "").strip()
+            if notes:
+                body["notes"] = notes
+            due = str(args.get("due") or "").strip()
+            if due:
+                body["due"] = _task_due(due)
+            async with httpx.AsyncClient(timeout=15, headers=headers) as http:
+                resp = await http.post(f"{list_url}/tasks", json=body)
+            if resp.status_code not in {200, 201}:
+                return _google_api_error("Google Tasks", resp)
+            item = resp.json() or {}
+            when = f" due {item.get('due')}" if item.get("due") else ""
+            return f"added Google Task '{item.get('title') or title}'{when} (id {item.get('id')})."
+
+        if action in {"complete", "delete"}:
+            task_id = str(args.get("task_id") or "").strip()
+            if not task_id:
+                return _error("task_id is required")
+            async with httpx.AsyncClient(timeout=15, headers=headers) as http:
+                if action == "complete":
+                    resp = await http.patch(
+                        f"{list_url}/tasks/{quote(task_id)}", json={"status": "completed"}
+                    )
+                else:
+                    resp = await http.delete(f"{list_url}/tasks/{quote(task_id)}")
+            if action == "complete":
+                if resp.status_code != 200:
+                    return _google_api_error("Google Tasks", resp)
+                return f"completed Google Task '{((resp.json() or {}).get('title')) or task_id}'."
+            if resp.status_code not in {200, 204}:
+                return _google_api_error("Google Tasks", resp)
+            return f"deleted Google Task `{task_id}`."
+
+        return _error(f"unknown google_tasks action: {action}")
 
     async def _tool_mac_control(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_private(ctx):
