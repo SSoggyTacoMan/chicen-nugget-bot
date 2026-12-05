@@ -1045,11 +1045,11 @@ def test_home_publishes_calendar_only_for_private_operators(tmp_path):
 
 
 def test_calendar_events_parse_and_cache_today(tmp_path):
-    from bot.utils.tz import tzinfo
+    from zoneinfo import ZoneInfo
 
     async def main():
         db = _db(tmp_path)
-        now = datetime(2026, 1, 5, 12, 0, tzinfo=tzinfo())
+        now = datetime(2026, 1, 5, 12, 0, tzinfo=ZoneInfo("Europe/Berlin"))
         calls: list[str] = []
 
         class Response:
