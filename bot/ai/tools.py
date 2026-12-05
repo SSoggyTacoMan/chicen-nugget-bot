@@ -77,6 +77,7 @@ from bot.slack_api import (
     granted_scopes,
     is_private_host,
     post,
+    react,
     ssrf_filter,
     user_display,
     user_info,
@@ -1471,7 +1472,7 @@ class Toolbox:
             ),
             tool(
                 "fetch_user_avatar",
-                "Fetch a Slack user's profile picture (pfp/avatar) and post it in this conversation. Accepts a user id, @mention, name, display name, or 'me'/'owner'. Owner/admin only.",
+                "Fetch a Slack user's profile picture (pfp/avatar), post it in this conversation, and mark the request with a checkmark. Accepts a user id, @mention, name, display name, or 'me'/'owner'. Owner/admin only.",
                 {
                     "query": {
                         "type": "string",
@@ -3646,9 +3647,21 @@ class Toolbox:
                 filename=f"{user_id}-pfp.{ext}",
                 initial_comment=f"<@{user_id}>'s pfp",
             )
+            if ctx.message_ts:
+                await react(
+                    ctx.client,
+                    ctx.channel_id,
+                    ctx.message_ts,
+                    "white_check_mark",
+                )
         except Exception as exc:  # noqa: BLE001
             return _error(f"failed to upload the profile picture: {exc}")
-        return f"posted <@{user_id}>'s profile picture in the conversation."
+        return (
+            f"posted <@{user_id}>'s profile picture in the conversation and marked "
+            "the request with a checkmark. the image and checkmark are already "
+            "delivered; do not post a separate confirmation or the image again. "
+            "output exactly [NO_REPLY] unless they asked a separate question."
+        )
 
     def _user_summary(
         self, user: dict[str, Any] | None, *, include_email: bool = False

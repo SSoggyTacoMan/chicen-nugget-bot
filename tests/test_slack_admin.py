@@ -484,7 +484,7 @@ def test_fetch_user_avatar_posts_the_picture():
             "image_512": "https://avatars.slack-edge.com/abc-512.png",
         },
     }
-    ctx = _ctx()
+    ctx = _ctx(message_ts="1796490824.524679")
     png = b"\x89PNG\r\n\x1a\n" + b"x" * 24
     with patch("bot.ai.tools.user_info", new=AsyncMock(return_value=user)), patch(
         "bot.ai.tools._download_capped",
@@ -494,11 +494,17 @@ def test_fetch_user_avatar_posts_the_picture():
             box.execute("fetch_user_avatar", {"query": "<@U12345678>"}, ctx)
         )
     assert "posted" in out
+    assert "[NO_REPLY]" in out
     upload = ctx.client.files_upload_v2.await_args.kwargs
     assert upload["channel"] == "C_HERE"
     assert upload["file"] == png
     assert upload["filename"] == "U12345678-pfp.png"
     assert "<@U12345678>" in upload["initial_comment"]
+    ctx.client.reactions_add.assert_awaited_once_with(
+        channel="C_HERE",
+        timestamp="1796490824.524679",
+        name="white_check_mark",
+    )
 
 
 def test_fetch_user_avatar_requires_an_unambiguous_user():
