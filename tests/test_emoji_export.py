@@ -83,6 +83,81 @@ def test_name_normalization_and_extraction():
     assert emoji_export.emoji_names_in_text("meet at 12:30:45") == []
     assert emoji_export.names_from_argument("export this :peak:") == ["peak"]
     assert emoji_export.names_from_argument("peak, yay") == ["peak", "yay"]
+    assert emoji_export.names_from_argument("100 +1") == ["100", "+1"]
+
+
+def test_standard_emoji_resolution():
+    bald = emoji_export.standard_emoji(":bald_man:")
+    assert bald == emoji_export.StandardEmoji(
+        name="bald_man", codepoints="1F468-200D-1F9B2"
+    )
+    assert emoji_export.standard_emoji("1f92b").name == "shushing_face"
+    assert emoji_export.standard_emoji("2764-fe0f").name == "heart"
+    assert emoji_export.standard_emoji(":+1:").codepoints == "1F44D"
+    assert emoji_export.standard_emoji(":100:").codepoints == "1F4AF"
+    assert emoji_export.standard_emoji("not_a_real_emoji") is None
+
+
+def test_standard_emoji_in_text():
+    assert emoji_export.standard_emoji_in_text(
+        "export 🤫 and 👨‍🦲 and ❤️"
+    ) == ["1F92B", "1F468-200D-1F9B2", "2764-FE0F"]
+    assert emoji_export.standard_emoji_in_text("flags 🇺🇸 and keycap #️⃣") == [
+        "1F1FA-1F1F8",
+        "0023-FE0F-20E3",
+    ]
+    assert emoji_export.standard_emoji_in_text("meet at 12:30:45") == []
+    assert emoji_export.emoji_targets_in_text("export :+1: and :100:") == [
+        "+1",
+        "100",
+    ]
+    assert emoji_export.emoji_targets_in_text("export :peak: 🤫") == [
+        "peak",
+        "1F92B",
+    ]
+    assert emoji_export.names_from_argument("export 🤫") == ["1F92B"]
+
+
+def test_standard_emoji_urls_prefer_noto_and_fall_back_to_slack():
+    urls = emoji_export._standard_emoji_urls("2764-FE0F")
+    assert urls[0].endswith("/2D/png/512/emoji_u2764.png")
+    assert urls[-1].endswith("/16.0/google-large/2764-fe0f@2x.png")
+
+
+def test_export_emoji_falls_back_to_standard(monkeypatch):
+    async def run():
+        emoji_export.clear_cache()
+        client = AsyncMock()
+        client.emoji_list.return_value = {"emoji": {}}
+        downloaded: list[str] = []
+
+        async def fake_download_standard(codepoints):
+            downloaded.append(codepoints)
+            return _png(size=(512, 512)), "https://example.test/bald.png"
+
+        monkeypatch.setattr(emoji_export, "_download_standard", fake_download_standard)
+        artifact = await emoji_export.export_emoji(":bald_man:", [client])
+        assert downloaded == ["1F468-200D-1F9B2"]
+        assert artifact.name == "bald_man"
+        assert artifact.width == 512
+        assert artifact.url == "https://example.test/bald.png"
+
+    asyncio.run(run())
+
+
+def test_export_emoji_reports_an_unknown_name_as_not_custom_or_standard():
+    async def run():
+        emoji_export.clear_cache()
+        client = AsyncMock()
+        client.emoji_list.return_value = {"emoji": {}}
+        try:
+            await emoji_export.export_emoji("nope_not_real", [client])
+        except emoji_export.EmojiExportError as exc:
+            assert "standard unicode emoji" in str(exc)
+        else:  # pragma: no cover
+            raise AssertionError("an unknown emoji should fail")
+
+    asyncio.run(run())
 
 
 def test_parse_export_args():
@@ -361,6 +436,32 @@ def test_tool_export_emoji_detects_from_context(monkeypatch):
             ),
         )
         assert calls["name"] == "peak"
+        assert "[NO_REPLY]" in out
+
+    asyncio.run(run())
+
+
+def test_tool_export_emoji_detects_a_unicode_emoji(monkeypatch):
+    async def run():
+        client = AsyncMock()
+        calls = {}
+
+        async def fake_export(name, clients, *, size=512, background=None, team_id=""):
+            calls["name"] = name
+            return _artifact(name=name)
+
+        async def fake_deliver(client, artifact, **kwargs):
+            return emoji_export.DeliveryResult(mode="ephemeral")
+
+        monkeypatch.setattr(emoji_export, "export_emoji", fake_export)
+        monkeypatch.setattr(emoji_export, "deliver_export", fake_deliver)
+        box = Toolbox(Settings.__new__(Settings))
+        out = await box.execute(
+            "export_emoji",
+            {},
+            _ctx(client, trigger_text="chicen export 🤫"),
+        )
+        assert calls["name"] == "1F92B"
         assert "[NO_REPLY]" in out
 
     asyncio.run(run())

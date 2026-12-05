@@ -350,7 +350,7 @@ async def cmd_whois(ack, command, client) -> None:
 
 # -------------------------------------------------------------------- emoji
 async def cmd_emoji(ack, command, client) -> None:
-    """Export a custom workspace emoji as a downloadable png."""
+    """Export a workspace or standard emoji as a downloadable png."""
     raw = (command.get("text") or "").strip()
     head, _, rest = raw.partition(" ")
     if head.lower() in {"export", "download", "get", "save", "png"}:
@@ -418,6 +418,7 @@ async def cmd_emoji(ack, command, client) -> None:
 def _emoji_usage() -> str:
     return (
         "usage: `/nugget emoji export :peak:` or `/nugget emoji :peak:`\n"
+        "standard emoji work too: `/nugget emoji :bald_man:` or `/nugget emoji 🤫`\n"
         "optional: `--bg white|black|#101010`, `--size 512`, `--transparent`"
     )
 

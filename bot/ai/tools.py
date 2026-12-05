@@ -1906,11 +1906,11 @@ class Toolbox:
             ),
             tool(
                 "export_emoji",
-                "Export a custom workspace emoji as a downloadable PNG. In a channel the image goes to an ephemeral message only the requester can see, the png is also saved in their dms so Slack lets them download it, and their message gets a checkmark; in a DM it is just a normal file message. Pass `name` like `:peak:` or `peak`, or omit it to export the custom emoji from the message being replied to. After a successful export, output exactly [NO_REPLY] because the tool already delivered it.",
+                "Export a custom workspace emoji or a standard Unicode emoji as a downloadable PNG. In a channel the image goes to an ephemeral message only the requester can see, the png is also saved in their dms so Slack lets them download it, and their message gets a checkmark; in a DM it is just a normal file message. Pass `name` like `:peak:`, `:bald_man:`, or the emoji itself, or omit it to export the emoji from the message being replied to. After a successful export, output exactly [NO_REPLY] because the tool already delivered it.",
                 {
                     "name": {
                         "type": "string",
-                        "description": "Emoji shortcode or name, e.g. ':peak:' or 'peak'. Omit to use a custom emoji in the triggering or quoted message.",
+                        "description": "Emoji shortcode or name, e.g. ':peak:', ':bald_man:', or the emoji itself. Omit to use an emoji in the triggering or quoted message.",
                     },
                     "background": {
                         "type": "string",
@@ -5576,19 +5576,19 @@ class Toolbox:
             "emoji",
         }:
             raw_name = ""
-        candidates = [raw_name] if raw_name else emoji_export.emoji_names_in_text(
+        candidates = [raw_name] if raw_name else emoji_export.emoji_targets_in_text(
             ctx.trigger_text
         )
         if not candidates:
             # "export this" often points at the message above or the thread
             # context, so prefer the latest emoji mentioned there.
             candidates = list(
-                reversed(emoji_export.emoji_names_in_text(ctx.context_text))
+                reversed(emoji_export.emoji_targets_in_text(ctx.context_text))
             )
         if not candidates:
             return _error(
                 "pass an emoji name like `:peak:`, or reply to a message that has a "
-                "custom emoji in it"
+                "custom or standard emoji in it"
             )
 
         clients = [ctx.client, ctx.bot_client, ctx.user_client]

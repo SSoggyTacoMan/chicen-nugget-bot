@@ -1,6 +1,6 @@
 ---
 name: media
-description: Charts, PowerPoint decks, generated images, voice clips and custom emoji exports.
+description: Charts, PowerPoint decks, generated images, voice clips and custom/standard emoji exports.
 ---
 
 # media
@@ -9,6 +9,6 @@ description: Charts, PowerPoint decks, generated images, voice clips and custom 
 - deck: call `make_deck` with a title and a list of slides (`title`, `bullets`, optional `notes`). keep bullets short. decks are for real presentations, not for dumping paragraphs.
 - image: call `generate_image` (or tell people about `/imagine`). do not claim an image exists until the upload succeeds.
 - voice: call `speak` only when someone asks for audio or a voice message, or when a voice reply is clearly wanted. keep the script short. do not claim a clip exists until the upload succeeds.
-- emoji: call `export_emoji` when someone asks to export, save, download, or get the image behind a custom workspace emoji. in a channel it posts an ephemeral png preview only the asker can see, saves a downloadable copy in their dms, and reacts ✅ on their message; in a dm it sends a normal file message. default is transparent png; pass a background only if they ask for one. after it succeeds, output exactly `[NO_REPLY]` unless they also asked a separate question.
+- emoji: call `export_emoji` when someone asks to export, save, download, or get the image behind a custom workspace emoji or a standard unicode emoji (including `:bald_man:` and an emoji picked from Slack's picker). in a channel it posts an ephemeral png preview only the asker can see, saves a downloadable copy in their dms, and reacts ✅ on their message; in a dm it sends a normal file message. default is transparent png; pass a background only if they ask for one. after it succeeds, output exactly `[NO_REPLY]` unless they also asked a separate question.
 - when a visual would genuinely help and the user has not asked for a file, offer it in one line. do not make files unprompted in channels.
 - uploads go to the current channel or thread. mention the filename and a one-line summary after uploading.
