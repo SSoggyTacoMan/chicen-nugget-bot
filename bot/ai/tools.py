@@ -55,6 +55,7 @@ from bot.api_keys import (
     save_api_token,
 )
 from bot.config import Settings
+from bot.identity import assistant_name
 from bot.db import Database
 from bot.features.nuggets import random_fact
 from bot.features.stats import (
@@ -805,8 +806,12 @@ def _profile_avatar(profile: dict[str, Any] | None, *, size: int = 512) -> str:
 
 
 def _posted_by_signature(ctx: ToolContext) -> str:
-    mention_id = ctx.assistant_user_id or ctx.bot_user_id
-    return f"_Sent by <@{mention_id}>_" if mention_id else "_Sent by chicen nugget boi_"
+    """Credit the identity that composed an owner-name post, not the other one."""
+    if ctx.is_user_identity and ctx.assistant_user_id:
+        return f"_Sent by <@{ctx.assistant_user_id}>_"
+    if ctx.bot_user_id:
+        return f"_Sent by <@{ctx.bot_user_id}>_"
+    return "_Sent by the bot app_"
 
 
 def _sender_label(route: _PostRoute) -> str:
@@ -6261,7 +6266,8 @@ class Toolbox:
             sandbox_name,
             "git add -A && "
             "git -c core.hooksPath=/dev/null "
-            "-c user.email=boi@localhost -c user.name='Chicen Nugget Boi' "
+            "-c user.email=boi@localhost "
+            f"-c user.name={shlex.quote(assistant_name(ctx.settings))} "
             f"commit --no-verify -m {shlex.quote(message)}",
             timeout=60,
         )

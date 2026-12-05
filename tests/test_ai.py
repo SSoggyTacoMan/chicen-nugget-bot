@@ -2297,7 +2297,7 @@ def test_agent_active_identity_injection(tmp_path):
             is_dm=False,
             client=bot_client,
         )
-        assert "Chicen Nugget Bot (workspace bot app)" in captured_system_messages[-1]
+        assert "Chicen Nugget (workspace bot app)" in captured_system_messages[-1]
         assert "U0BOT0001" in captured_system_messages[-1]
         # public owner mention stays personality-first, without the ops manual
         assert "# ops manual" not in captured_system_messages[-1]

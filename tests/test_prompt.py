@@ -11,6 +11,7 @@ from bot.db import Database
 
 REQUIRED = {
     "bot_name",
+    "assistant_name",
     "owner_id",
     "now",
     "user_id",
@@ -34,6 +35,7 @@ REQUIRED = {
     "bot_user_id",
     "assistant_user_id",
     "active_identity",
+    "active_identity_name",
     "active_identity_user_id",
     "memory",
     "integrations",

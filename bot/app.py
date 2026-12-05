@@ -23,10 +23,16 @@ from bot.config import secure_runtime_paths, settings
 from bot.db import Database
 from bot.features import access, scheduler
 from bot.handlers import register
+from bot.identity import assistant_name, sync_profile_name
 from bot.logging_setup import setup_logging
 from bot.owner_posting import activate_owner_posting
 from bot.runtime import runtime
-from bot.slack_api import app_manage_url, ensure_public_member, post
+from bot.slack_api import (
+    app_manage_url,
+    clear_display_cache,
+    ensure_public_member,
+    post,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -137,6 +143,38 @@ async def run() -> None:
             logger.warning("user token is set but invalid: %s", exc)
             user_client = None
     runtime.user_client = user_client
+
+    if user_client and runtime.user_id:
+        # The user account is often created with the bot app's name, which makes
+        # two identities look like one confusing bot. Repair only that collision;
+        # a custom name the owner chose is left alone.
+        try:
+            name_result = await sync_profile_name(
+                user_client,
+                runtime.user_id,
+                desired=assistant_name(settings),
+                bot_name=settings.bot_name,
+                db=db,
+            )
+            if name_result.changed:
+                clear_display_cache()
+                logger.info(
+                    "renamed the Boi account to %s so it no longer matches the bot app",
+                    name_result.desired,
+                )
+                if settings.owner_user_id:
+                    with suppress(Exception):
+                        await post(
+                            app.client,
+                            settings.owner_user_id,
+                            f"renamed the Boi Slack account to *{name_result.desired}* "
+                            "so it no longer looks like the bot app. `/nugget accounts` "
+                            "shows both identities.",
+                        )
+            elif name_result.error:
+                logger.warning("Boi account name check: %s", name_result.error)
+        except Exception:  # noqa: BLE001 - a profile rename must not stop startup
+            logger.warning("Boi account name check failed", exc_info=True)
 
     owner_result = await activate_owner_posting(db, settings)
     if owner_result.error:

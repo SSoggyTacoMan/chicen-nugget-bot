@@ -13,6 +13,7 @@ from typing import Any
 from bot.api_keys import API_SERVICES, api_key_status
 from bot.config import Settings
 from bot.db import Database
+from bot.identity import assistant_name
 
 SETUP_INTEGRATIONS: tuple[tuple[str, str], ...] = (
     ("google", "Google"),
@@ -289,7 +290,9 @@ def setup_status_text(
         )
 
     boi_state = (
-        "connected" if assistant_identity else "not configured (SLACK_USER_TOKEN in the server env)"
+        f"connected as {assistant_name(settings)}"
+        if assistant_identity
+        else "not configured (SLACK_USER_TOKEN in the server env)"
     )
     watch_bits = _active_watchers(db, settings)
     watch_state = ", ".join(watch_bits) if watch_bits else "none"
@@ -380,7 +383,7 @@ def prompt_integration_lines(
         f"- Google Workspace (Calendar, Gmail, Drive): {google_state}\n"
         f"- Mac companion link (volume, apps, clipboard, lock/sleep, shell): {mac_state}\n"
         f"- Email (IMAP): {email_state}\n"
-        f"- Boi personal user account (SLACK_USER_TOKEN): "
+        f"- Boi personal user account ({assistant_name(settings)} / SLACK_USER_TOKEN): "
         f"{'connected' if assistant_identity else 'not configured (server env only)'}\n"
         f"- Posting in the owner's name: {owner_state}\n"
         f"- models: bot app `{bot_model}`, Boi `{assistant_model}`"
@@ -390,7 +393,7 @@ def prompt_integration_lines(
 def setup_panel_blocks(requested: str | None = None) -> list[dict[str, Any]]:
     """A DM panel of setup buttons. Secrets are collected in modals, not chat."""
     labels = {
-        "google": ("Google", "Calendar, Gmail and Drive"),
+        "google": ("Google", "Calendar, Gmail, Drive, Docs, Sheets, Tasks"),
         "mac": ("Mac", "Companion bridge or local macOS"),
         "github": ("GitHub", "Username, token and default repo"),
         "email": ("Email", "IMAP inbox and app password"),

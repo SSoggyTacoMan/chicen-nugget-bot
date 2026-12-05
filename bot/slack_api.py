@@ -279,6 +279,14 @@ _app_id_cache: dict[str, str] = {}
 _TOKEN_INFO_TTL = 60.0
 
 
+def clear_display_cache(user_id: str | None = None) -> None:
+    """Forget cached names after a profile change."""
+    if user_id:
+        _display_cache.pop(user_id, None)
+    else:
+        _display_cache.clear()
+
+
 async def granted_scopes(client: AsyncWebClient | None) -> set[str] | None:
     """Scopes actually granted to a token, or None if the check failed.
 

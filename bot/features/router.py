@@ -27,6 +27,7 @@ from bot.features.ai_commands import (
 )
 from bot.features.commands import (
     cmd_accounts,
+    cmd_boi,
     cmd_budget,
     cmd_cancel,
     cmd_choose,
@@ -90,6 +91,7 @@ SUBCOMMANDS: dict[str, Handler] = {
     "accounts": cmd_accounts,
     "identities": cmd_accounts,
     "whoami": cmd_accounts,
+    "boi": cmd_boi,
     "ping": cmd_ping,
     "id": cmd_id,
     "whois": cmd_whois,

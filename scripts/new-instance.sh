@@ -25,7 +25,8 @@ fi
 mkdir -p instances
 umask 077
 cp .env.example "$OUT"
-sed -i.bak -e "s|^BOT_NAME=.*|BOT_NAME=\"Chicen Nugget Bot (${NAME})\"|" "$OUT"
+sed -i.bak -e "s|^BOT_NAME=.*|BOT_NAME=\"Chicen Nugget Bot (${NAME})\"|" \
+  -e "s|^BOI_NAME=.*|BOI_NAME=\"Chicen Nugget Boi (${NAME})\"|" "$OUT"
 if [[ -n "$OWNER" ]]; then
   sed -i.bak -e "s|^OWNER_USER_ID=.*|OWNER_USER_ID=${OWNER}|" "$OUT"
 fi

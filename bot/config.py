@@ -90,6 +90,7 @@ class Settings:
     slack_owner_token: str | None
     slack_owner_cookie: str | None
     bot_name: str
+    boi_name: str
     owner_user_id: str
     admin_user_ids: frozenset[str]
     moderator_user_ids: frozenset[str]
@@ -430,6 +431,7 @@ def load_settings() -> Settings:
         slack_owner_token=_str("SLACK_OWNER_TOKEN") or None,
         slack_owner_cookie=_str("SLACK_OWNER_COOKIE") or None,
         bot_name=_str("BOT_NAME", "Chicen Nugget Bot") or "Chicen Nugget Bot",
+        boi_name=_str("BOI_NAME", "Chicen Nugget Boi") or "Chicen Nugget Boi",
         owner_user_id=owner,
         admin_user_ids=frozenset(admins),
         moderator_user_ids=frozenset(moderators),

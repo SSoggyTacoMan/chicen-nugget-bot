@@ -1,6 +1,6 @@
 # chicen nugget
 
-chicen nugget is a slack bot for a hack club workspace. it's one process with two slack identities: the workspace bot app, and boi, an optional personal assistant account that talks like a real user.
+chicen nugget is a slack bot for a hack club workspace. it's one process with two slack identities: the workspace bot app (`Chicen Nugget Bot`), and boi, an optional personal assistant account that talks like a real user (`Chicen Nugget Boi`).
 
 it's built to be useful without being loud. it answers when asked, stays out of conversations that aren't its, and keeps the weird stuff — custom welcome messages, ping-group buttons, huddle summaries, voice clips — one command away.
 
@@ -66,6 +66,10 @@ the accounts are separate tokens, but they share the same code, database and too
 
 boi connects to `wss://wss-primary.slack.com` with a browser session token (`xoxc-...`) and matching cookie (`xoxd-...`). that's not an app token and there's no oauth install.
 
+keep the two identities visually distinct. the bot app shows Slack's `APP` badge and is named `Chicen Nugget Bot`; boi is a normal user account with no badge, and its display name defaults to `Chicen Nugget Boi`. set `BOI_NAME` to change that default, or run `/nugget boi name <name>` to rename the live account. `/nugget boi` shows both identities and their ids. on startup the bot repairs an account that still carries the bot app's exact name; a custom name you picked is left alone.
+
+the `Sent by` line under an owner-name post is a disclosure, not a second bot: it names the identity that actually composed the message. the app credits itself, boi credits itself. it never means both accounts sent it.
+
 you can split the credentials: `SLACK_USER_TOKEN` (ideally `xoxp`) handles api calls and search, while `SLACK_WEB_TOKEN` + `SLACK_WEB_COOKIE` handle presence and typing. if the web pair is empty, boi falls back to the user token and cookie.
 
 - typing: a typing frame goes out every 2.5 seconds while the model runs.
@@ -89,6 +93,7 @@ if boi uses an `xoxp` token, install the app with the manifest so the user scope
 
 `as_user=true` on `send_dm` or `post_message` posts with the owner's display name and avatar, then adds a small muted `Sent by` line. pass `signature=false` to skip that line when the owner explicitly asks.
 
+- the `Sent by` line names the identity that composed the message: the bot app credits itself, boi credits itself. it is not a second bot joining, and it is not a claim that both accounts were involved.
 - default: the bot app does it with slack's `chat:write.customize` scope. no personal token is needed. the message keeps the small `APP` badge; that's expected.
 - native: if the owner adds their own user token with `/nugget setup slack`, the same call posts from their real profile with no badge.
 

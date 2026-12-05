@@ -20,11 +20,17 @@ from bot.features.stats import (
     format_system_diagnostics,
     format_uptime,
 )
+from bot.identity import (
+    assistant_name,
+    read_profile_names,
+    sync_profile_name,
+)
 from bot.reminders import confirmation_text, create_reminder, dm_target, reminder_line
 from bot.runtime import runtime
 from bot.slack_api import (
     all_channels,
     channel_info,
+    clear_display_cache,
     post,
     post_ephemeral,
     user_info,
@@ -105,6 +111,7 @@ HELP = """*{bot}: everything lives under `/nugget`*
 • `/nugget` - a random nugget fact
 • `/nugget help` - this message
 • `/nugget accounts` - explain the bot, Boi, your profile, and Jev
+• `/nugget boi [name <new name>]` - owner: show or rename the Boi Slack account
 • `/nugget ping` - check I'm alive
 • `/nugget stop` - cancel the reply I'm working on in this thread
 • `/nugget messages [today|yesterday|YYYY-MM-DD]` - owner: your message count and 14-day average
@@ -254,13 +261,14 @@ async def cmd_accounts(ack, command, client) -> None:
     lines = [
         "*account architecture*",
         "",
-        f"• *Bot app* (<@{bot_id}>) — `[APP]` · model `{bot_model}`",
+        f"• *Bot app* — {escape_mrkdwn(settings.bot_name)} (<@{bot_id}>) · `[APP]` · model `{bot_model}`",
         "  - the public/community face: slash commands, channel mentions, ambient replies, access panels, recaps.",
         "  - Jev decides whether unaddressed channel chatter is worth a reply. Jev is a gate model, not an account.",
         "",
-        f"• *Boi* (<@{user_id}>) — `[USER]` · model `{assistant_model}`",
+        f"• *Boi* — {escape_mrkdwn(assistant_name(settings))} (<@{user_id}>) · `[USER]` · model `{assistant_model}`",
         "  - your personal DM operator: normal user account, typing indicators, reminders, notes, research, CI, code.",
-        "  - Boi DMs and direct mentions do not go through Jev.",
+        "  - no `APP` badge. Boi DMs and direct mentions do not go through Jev.",
+        "  - rename it with `/nugget boi name <new name>`; `BOI_NAME` sets the default.",
         "",
         f"• *You* (<@{owner_id}>) — your own Slack profile",
         (
@@ -268,7 +276,7 @@ async def cmd_accounts(ack, command, client) -> None:
             if owner_posting
             else "  - posting in your name: the bot app shows your display name + avatar on a bot message (app badge)."
         ),
-        "  - `as_user=true` adds a small \"Sent by <@assistant>\" line either way; `signature=false` skips it only when asked.",
+        "  - `as_user=true` adds a small \"Sent by\" line naming the identity that composed it; `signature=false` skips it only when asked.",
         "  - add your own user token with `/nugget setup slack` for a native post; Boi's token can never post as you.",
         "",
         "• *shared brain*: the bot app and Boi use the same code, SQLite memory, notes, tasks, and runtime config.",
@@ -277,6 +285,88 @@ async def cmd_accounts(ack, command, client) -> None:
         "_Bot app for channels and community; Boi in DMs for personal operator work._",
     ]
     await _say(client, command, "\n".join(lines), ephemeral=True)
+
+
+async def cmd_boi(ack, command, client) -> None:
+    """Show or rename the Boi user account without touching the bot app."""
+    await ack()
+    settings = runtime.settings
+    speaker = command.get("user_id") or ""
+    if speaker != settings.owner_user_id:
+        await _say(
+            client,
+            command,
+            "only the owner can manage the Boi account.",
+            ephemeral=True,
+        )
+        return
+
+    raw = (command.get("text") or "").strip()
+    head, _, rest = raw.partition(" ")
+    action = (head or "status").lower()
+    if action in {"show", "whoami"}:
+        action = "status"
+    if action not in {"status", "name", "rename", "set"}:
+        await _say(
+            client,
+            command,
+            "usage: `/nugget boi` or `/nugget boi name <new name>`.",
+            ephemeral=True,
+        )
+        return
+
+    desired = assistant_name(settings)
+    if runtime.user_client is None or not runtime.user_id:
+        await _say(
+            client,
+            command,
+            "Boi is not configured. add `SLACK_USER_TOKEN` (and its cookie for an "
+            "`xoxc` session) on the server, then restart.",
+            ephemeral=True,
+        )
+        return
+
+    display, real = await read_profile_names(runtime.user_client, runtime.user_id)
+    current = display or real or "unknown"
+
+    if action == "status":
+        lines = [
+            "*Boi identity*",
+            f"• slack account: <@{runtime.user_id}> · current name `{escape_mrkdwn(current)}`",
+            f"• configured name: `{escape_mrkdwn(desired)}`",
+            f"• bot app: `{escape_mrkdwn(settings.bot_name)}` (<@{runtime.bot_user_id or 'unknown'}>)",
+            "• Boi is a normal user account (no `APP` badge). the bot app is the one with the badge.",
+            "• rename: `/nugget boi name <new name>` · reset: `/nugget boi name`",
+        ]
+        await _say(client, command, "\n".join(lines), ephemeral=True)
+        return
+
+    new_name = " ".join(rest.split()).strip().strip("\"'")[:80]
+    new_name = new_name or desired
+    result = await sync_profile_name(
+        runtime.user_client,
+        runtime.user_id,
+        desired=new_name,
+        bot_name=settings.bot_name,
+        db=runtime.db,
+        force=True,
+    )
+    if result.error:
+        await _say(
+            client,
+            command,
+            f"couldn't rename the Boi account: {escape_mrkdwn(result.error)}",
+            ephemeral=True,
+        )
+        return
+    clear_display_cache(runtime.user_id)
+    await _say(
+        client,
+        command,
+        f"renamed the Boi account to *{escape_mrkdwn(new_name)}*. Slack can take a "
+        "minute to show it everywhere. the bot app name is unchanged.",
+        ephemeral=True,
+    )
 
 
 async def cmd_id(ack, command, client) -> None:

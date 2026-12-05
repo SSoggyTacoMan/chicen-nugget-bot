@@ -14,6 +14,7 @@ from bot.ai.turns import registry
 from bot.features.bans import is_banned
 from bot.features.feedback import format_quality
 from bot.features.stats import format_uptime
+from bot.identity import assistant_name
 from bot.reminders import confirmation_text, create_reminder, dm_target
 from bot.runtime import runtime
 from bot.slack_api import post, post_ephemeral
@@ -104,7 +105,11 @@ def _connection_lines(db: Any, settings: Any) -> str:
         mac_state = "local"
     else:
         mac_state = "not set"
-    boi_state = "connected" if runtime.user_client is not None else "not set"
+    boi_state = (
+        f"connected as {assistant_name(settings)}"
+        if runtime.user_client is not None
+        else "not set"
+    )
 
     return (
         f"• google: {google_state} · github: {github_state} · email: {email_state}\n"

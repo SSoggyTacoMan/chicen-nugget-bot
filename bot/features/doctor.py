@@ -11,6 +11,7 @@ from pathlib import Path
 import httpx
 
 from bot import integrations
+from bot.identity import read_profile_names
 from bot.runtime import runtime
 from bot.slack_api import granted_scopes, post_ephemeral
 
@@ -58,7 +59,11 @@ async def cmd_doctor(ack, command, client) -> None:
     else:
         try:
             auth = await runtime.user_client.auth_test()
-            lines.append(f"{ok} boi: <@{auth.get('user_id')}>")
+            user_id = str(auth.get("user_id") or runtime.user_id or "")
+            display, real = await read_profile_names(runtime.user_client, user_id)
+            name = display or real
+            suffix = f" as `{name}`" if name else ""
+            lines.append(f"{ok} boi: <@{user_id}>{suffix}")
         except Exception as exc:  # noqa: BLE001
             lines.append(f"{warn} boi: {exc}")
 

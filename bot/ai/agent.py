@@ -45,6 +45,7 @@ from bot.ai.quota_watch import notify_back
 from bot.ai.tools import Toolbox, ToolContext, format_now, get_user_memory_prompt
 from bot.config import Settings
 from bot.db import Database
+from bot.identity import assistant_name
 from bot.runtime import runtime
 from bot.slack_api import channel_info, user_info
 from bot.utils.text import display_name, format_mrkdwn
@@ -516,11 +517,13 @@ class Agent:
 
         active_client = client or self.client
         is_user_identity = bool(self.user_client and active_client == self.user_client)
+        boi_name = assistant_name(self.settings)
         active_identity = (
-            "Chicen Nugget Boi (personal assistant user account)"
+            f"{boi_name} (personal assistant user account)"
             if is_user_identity
-            else "Chicen Nugget Bot (workspace bot app)"
+            else f"{self.settings.bot_name} (workspace bot app)"
         )
+        active_identity_name = boi_name if is_user_identity else self.settings.bot_name
         assistant_id = (self.user_id or getattr(runtime, "user_id", "")) or "unknown"
         active_identity_id = (
             assistant_id if is_user_identity else (self.bot_user_id or "unknown")
@@ -571,8 +574,10 @@ class Agent:
         )
         values = {
             "{bot_name}": self.settings.bot_name,
+            "{assistant_name}": boi_name,
             "{bot_user_id}": self.bot_user_id or "unknown",
             "{assistant_user_id}": assistant_id,
+            "{active_identity_name}": active_identity_name,
             "{active_identity_user_id}": active_identity_id,
             "{active_identity}": active_identity,
             "{now}": format_now(self.settings),
