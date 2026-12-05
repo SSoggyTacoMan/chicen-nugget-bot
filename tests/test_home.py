@@ -140,6 +140,8 @@ def test_guest_home_hides_operator_stats(tmp_path):
 def test_operator_home_separates_admin_tools(tmp_path):
     db = _db(tmp_path)
     db.kv_set("config:ambient_ai", "false")
+    db.kv_set("config:mac_bridge_url", "http://mac.local")
+    db.kv_set("config:mac_bridge_token", "secret")
     blocks = home.build_home(db, _settings(), "U1", can_configure=True)
 
     elements = [
