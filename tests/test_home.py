@@ -26,6 +26,21 @@ def _settings():
     )
 
 
+def _text(blocks):
+    """Every user-visible string, including fields and context elements."""
+    parts = []
+    for block in blocks:
+        text = block.get("text")
+        if isinstance(text, dict):
+            parts.append(str(text.get("text", "")))
+        for field in block.get("fields") or []:
+            parts.append(str(field.get("text", "")))
+        for element in block.get("elements") or []:
+            if isinstance(element, dict) and element.get("type") == "mrkdwn":
+                parts.append(str(element.get("text", "")))
+    return "\n".join(parts)
+
+
 def test_home_builds_a_bounded_status_tab(tmp_path):
     db = _db(tmp_path)
     db.add_task("U1", "ship the home tab")
@@ -36,17 +51,61 @@ def test_home_builds_a_bounded_status_tab(tmp_path):
     db.upsert_anchor("C1", "read me", updated_by="U1")
     blocks = home.build_home(db, _settings(), "U1")
     assert len(blocks) <= 50
-    text = "\n".join(
-        str(block.get("text", {}).get("text", ""))
-        for block in blocks
-        if block.get("type") in {"section", "header"}
-    )
+    text = _text(blocks)
     assert "nugget" in text
+    assert "quick add" in text
+    assert "commands" in text
     assert "runtime" in text
-    assert "spend" in text
+    assert "spend today" in text
     assert "quality" in text
     assert "1 help channels" in text
     assert "1 anchors" in text
+
+
+def test_home_greets_by_name_and_summarizes_the_day(tmp_path):
+    from bot.utils.tz import tzinfo
+
+    db = _db(tmp_path)
+    db.add_task("U1", "ship it")
+    db.add_task("U1", "write docs")
+    now = datetime(2026, 1, 5, 9, 0, tzinfo=tzinfo())
+    db.add_reminder("U1", "dm:U1", "standup", now + timedelta(hours=1), None)
+    blocks = home.build_home(
+        db, _settings(), "U1", display_name="Maaren van der Berg", now=now
+    )
+    text = _text(blocks)
+    assert "Good morning, Maaren" in text
+    assert "2 open tasks" in text
+    assert "next reminder in 1h" in text
+
+
+def test_guest_home_has_an_empty_state_that_teaches_quick_add(tmp_path):
+    db = _db(tmp_path)
+    settings = MagicMock(bot_name="nugget")
+    blocks = home.build_guest_home(db, settings, "U1")
+    text = _text(blocks)
+    assert "Nothing queued" in text
+    assert "10m stretch" in text
+    assert "/nugget todo" in text
+    assert "snapshot" not in text
+
+
+def test_home_links_to_the_bot_dm(tmp_path):
+    db = _db(tmp_path)
+    old = (runtime.bot_user_id, runtime.team_id)
+    runtime.bot_user_id, runtime.team_id = "U_BOT", "T1"
+    try:
+        blocks = home.build_guest_home(db, MagicMock(bot_name="nugget"), "U1")
+    finally:
+        runtime.bot_user_id, runtime.team_id = old
+    urls = [
+        element.get("url")
+        for block in blocks
+        if block.get("type") == "actions"
+        for element in block.get("elements", [])
+        if element.get("url")
+    ]
+    assert urls == ["https://slack.com/app_redirect?channel=U_BOT&team=T1"]
 
 
 def test_guest_home_hides_operator_stats(tmp_path):
@@ -60,12 +119,9 @@ def test_guest_home_hides_operator_stats(tmp_path):
     settings.is_admin.return_value = False
     settings.private_access.return_value = False
     blocks = build_guest_home(db, settings, "U1")
-    text = "\n".join(
-        str(block.get("text", {}).get("text", ""))
-        for block in blocks
-        if block.get("type") == "section"
-    )
-    assert "1 open tasks" in text
+    text = _text(blocks)
+    assert "1 open task" in text
+    assert "commands" in text
     assert "spend" not in text.lower()
     assert "quality" not in text.lower()
     assert "workspace" not in text.lower()
@@ -603,11 +659,7 @@ def test_home_hides_operator_stats_from_members(tmp_path):
             client = AsyncMock()
             await home.publish_home(client, "U_MEMBER")
             blocks = client.views_publish.await_args.kwargs["view"]["blocks"]
-            text = "\n".join(
-                str(block.get("text", {}).get("text", ""))
-                for block in blocks
-                if block.get("type") in {"section", "header", "context"}
-            )
+            text = _text(blocks)
             assert "spend" not in text.lower()
             assert "quality" not in text.lower()
             assert "workspace" not in text.lower()
@@ -617,13 +669,176 @@ def test_home_hides_operator_stats_from_members(tmp_path):
             client.reset_mock()
             await home.publish_home(client, "U_ADMIN")
             blocks = client.views_publish.await_args.kwargs["view"]["blocks"]
-            text = "\n".join(
-                str(block.get("text", {}).get("text", ""))
-                for block in blocks
-                if block.get("type") in {"section", "header", "context"}
-            )
+            text = _text(blocks)
             assert "spend" in text.lower()
             assert "quality" in text.lower()
+        finally:
+            runtime.db, runtime.settings = old
+
+    asyncio.run(main())
+
+
+def test_home_snapshot_shows_the_week_at_a_glance(tmp_path):
+    from bot.utils.tz import tzinfo
+
+    db = _db(tmp_path)
+    db.add_task("U1", "ship it")
+    done = db.add_task("U1", "old task")
+    db.complete_task(done, "U1")
+    db.add_reminder(
+        "U1", "dm:U1", "standup", datetime.now(tzinfo()) + timedelta(hours=1), None
+    )
+    blocks = home.build_guest_home(
+        db, MagicMock(bot_name="nugget"), "U1", now=datetime.now(tzinfo())
+    )
+    text = _text(blocks)
+    assert "snapshot" in text
+    assert "next reminder" in text
+    assert "standup" in text
+    assert "done this week" in text
+    assert "1 done · 2 added" in text
+
+
+def test_home_summary_flags_quiet_mode(tmp_path):
+    from bot.utils.tz import tzinfo
+
+    db = _db(tmp_path)
+    db.opt_out("U1")
+    blocks = home.build_guest_home(
+        db, MagicMock(bot_name="nugget"), "U1", now=datetime.now(tzinfo())
+    )
+    assert "quiet mode on" in _text(blocks)
+
+
+def test_setup_blocks_point_at_the_next_missing_connection(tmp_path):
+    db = _db(tmp_path)
+    settings = _settings()
+    settings.owner_user_id = "U_OWNER"
+    db.kv_set("config:mac_bridge_url", "http://mac.local")
+    db.kv_set("config:mac_bridge_token", "secret")
+    blocks = home.build_home(db, settings, "U_OWNER", can_configure=True)
+    text = _text(blocks)
+    assert "2/6 connected" in text
+    assert "next: connect *Google*" in text
+
+    for key, value in {
+        "google_client_id": "id",
+        "google_client_secret": "secret",
+        "google_refresh_token": "refresh",
+        "github_username": "octocat",
+        "github_token": "token",
+        "imap_host": "imap.example.com",
+        "imap_user": "me@example.com",
+        "imap_password": "password",
+    }.items():
+        db.kv_set(f"config:{key}", value)
+    old_client = runtime.user_client
+    runtime.user_client = MagicMock()
+    try:
+        blocks = home.build_home(db, settings, "U_OWNER", can_configure=True)
+    finally:
+        runtime.user_client = old_client
+    text = _text(blocks)
+    assert "everything is connected" in text
+    assert "/nugget setup status" in text
+
+
+def test_home_reminder_modal_opens_with_both_inputs(tmp_path):
+    async def main():
+        db = _db(tmp_path)
+        old = (runtime.db, runtime.settings)
+        runtime.db, runtime.settings = db, _settings()
+        try:
+            client = AsyncMock()
+            await home.on_home_reminder_new(
+                AsyncMock(),
+                {"user": {"id": "U1"}, "trigger_id": "T1"},
+                client,
+            )
+            client.views_open.assert_awaited_once()
+            view = client.views_open.await_args.kwargs["view"]
+            assert view["callback_id"] == home.REMINDER_MODAL_CALLBACK
+            assert [
+                block.get("block_id")
+                for block in view["blocks"]
+                if block.get("type") == "input"
+            ] == [home.REMINDER_MODAL_TEXT, home.REMINDER_MODAL_WHEN]
+        finally:
+            runtime.db, runtime.settings = old
+
+    asyncio.run(main())
+
+
+def test_home_reminder_modal_creates_a_reminder(tmp_path):
+    async def main():
+        db = _db(tmp_path)
+        old = (runtime.db, runtime.settings)
+        settings = _settings()
+        settings.max_reminders = 20
+        runtime.db, runtime.settings = db, settings
+        try:
+            client = AsyncMock()
+            client.conversations_open.return_value = {"channel": {"id": "D1"}}
+            ack = AsyncMock()
+            await home.on_home_reminder_submit(
+                ack,
+                {"user": {"id": "U1"}},
+                {
+                    "state": {
+                        "values": {
+                            home.REMINDER_MODAL_TEXT: {
+                                "text": {"value": "stretch"}
+                            },
+                            home.REMINDER_MODAL_WHEN: {
+                                "when": {"value": "10m"}
+                            },
+                        }
+                    }
+                },
+                client,
+            )
+            rows = db.list_reminders("U1")
+            assert len(rows) == 1
+            assert rows[0]["text"] == "stretch"
+            ack.assert_awaited_once_with()
+            client.chat_postEphemeral.assert_awaited_once()
+            client.views_publish.assert_awaited_once()
+        finally:
+            runtime.db, runtime.settings = old
+
+    asyncio.run(main())
+
+
+def test_home_reminder_modal_rejects_an_unreadable_time(tmp_path):
+    async def main():
+        db = _db(tmp_path)
+        old = (runtime.db, runtime.settings)
+        runtime.db, runtime.settings = db, _settings()
+        try:
+            client = AsyncMock()
+            ack = AsyncMock()
+            await home.on_home_reminder_submit(
+                ack,
+                {"user": {"id": "U1"}},
+                {
+                    "state": {
+                        "values": {
+                            home.REMINDER_MODAL_TEXT: {
+                                "text": {"value": "stretch"}
+                            },
+                            home.REMINDER_MODAL_WHEN: {
+                                "when": {"value": "whenever"}
+                            },
+                        }
+                    }
+                },
+                client,
+            )
+            assert db.list_reminders("U1") == []
+            ack.assert_awaited_once()
+            assert ack.await_args.kwargs["response_action"] == "errors"
+            assert home.REMINDER_MODAL_WHEN in ack.await_args.kwargs["errors"]
+            client.views_publish.assert_not_awaited()
         finally:
             runtime.db, runtime.settings = old
 

@@ -1,11 +1,12 @@
-"""The App Home tab: a status surface plus settings and personal quick actions."""
+"""The App Home tab: a personal launchpad plus settings and owner diagnostics."""
 
 from __future__ import annotations
 
 import logging
 import os
 import sys
-from datetime import datetime, time, timedelta
+import time
+from datetime import datetime, time as dtime, timedelta, timezone
 from typing import Any
 
 from bot import integrations, message_stats
@@ -33,12 +34,8 @@ BEHAVIOR_TOGGLES: tuple[tuple[str, str], ...] = (
 )
 
 # Buttons reuse the `setup_open_*` handlers in bot/features/setup.py.
-SETUP_BUTTONS: tuple[tuple[str, str], ...] = (
-    ("ai", "AI & models"),
+SETUP_EXTRAS: tuple[tuple[str, str], ...] = (
     ("welcome", "Welcome"),
-    ("google", "Google"),
-    ("github", "GitHub"),
-    ("email", "Email"),
     ("voice", "Voice"),
     ("images", "Images"),
 )
@@ -49,6 +46,20 @@ TASK_ADD_ACTION = "nugget_home_task_add"
 REMIND_INPUT_BLOCK = "nugget_home_remind_input"
 REMIND_INPUT_ACTION = "nugget_home_remind_text"
 REMIND_ADD_ACTION = "nugget_home_remind_add"
+REMINDER_NEW_ACTION = "nugget_home_reminder_new"
+REMINDER_MODAL_CALLBACK = "nugget_home_reminder_modal"
+REMINDER_MODAL_TEXT = "nugget_home_reminder_modal_text"
+REMINDER_MODAL_WHEN = "nugget_home_reminder_modal_when"
+
+# What each connection unlocks, used for the adaptive "next setup" hint.
+SETUP_BENEFITS: dict[str, str] = {
+    "ai": "models, recaps and ambient replies",
+    "google": "calendar, gmail, drive, docs and sheets",
+    "github": "repos, issues and pull requests",
+    "email": "inbox search and summaries",
+    "mac": "control your Mac from chat",
+    "boi": "the user-account assistant",
+}
 
 
 def _model(db: Any, settings: Any, key: str, default: str = "") -> str:
@@ -68,7 +79,250 @@ def _flag(db: Any, key: str, default: bool = True) -> bool:
     return str(raw).strip().lower() not in {"false", "0", "no", "off", "disabled"}
 
 
-def _connection_lines(db: Any, settings: Any) -> str:
+_NAME_CACHE: dict[str, tuple[float, str]] = {}
+_NAME_TTL = 600.0
+
+
+def _first_name(name: str) -> str:
+    clean = " ".join(str(name or "").split())
+    return clean.split(" ", 1)[0] if clean else ""
+
+
+async def _display_name(client: Any, user_id: str) -> str:
+    """The caller's Slack name, cached so republishes stay cheap."""
+    if not user_id:
+        return ""
+    now = time.monotonic()
+    cached = _NAME_CACHE.get(user_id)
+    if cached and now - cached[0] < _NAME_TTL:
+        return cached[1]
+    try:
+        response = await client.users_info(user=user_id)
+    except Exception:  # noqa: BLE001 - a greeting without a name is fine
+        return ""
+    user = response.get("user") if isinstance(response, dict) else None
+    if not isinstance(user, dict):
+        return ""
+    profile = user.get("profile") or {}
+    name = str(
+        profile.get("display_name")
+        or user.get("real_name")
+        or profile.get("real_name")
+        or user.get("name")
+        or ""
+    ).strip()
+    if name:
+        _NAME_CACHE[user_id] = (now, name)
+    return name
+
+
+def _aware_now(value: datetime | None = None) -> datetime:
+    tz = tzinfo()
+    if value is None:
+        return datetime.now(tz)
+    if value.tzinfo is None:
+        return value.replace(tzinfo=tz)
+    return value.astimezone(tz)
+
+
+def _greeting(now: datetime) -> str:
+    if 5 <= now.hour < 12:
+        return "Good morning"
+    if 12 <= now.hour < 18:
+        return "Good afternoon"
+    return "Good evening"
+
+
+def _relative_when(when: datetime, now: datetime) -> str:
+    seconds = (when - now).total_seconds()
+    if seconds < 0:
+        return "overdue"
+    if seconds < 60:
+        return "in <1m"
+    minutes = int(seconds // 60)
+    if minutes < 60:
+        return f"in {minutes}m"
+    hours = int(seconds // 3600)
+    if hours < 24:
+        return f"in {hours}h"
+    if hours < 48:
+        return "tomorrow " + when.strftime("%H:%M")
+    return when.strftime("%a %H:%M")
+
+
+def _running_turns(user_id: str) -> int:
+    try:
+        return sum(1 for turn in registry.all() if turn.user_id == user_id)
+    except Exception:  # noqa: BLE001 - a summary line must never break Home
+        return 0
+
+
+def _day_summary(db: Any, user_id: str, now: datetime) -> str:
+    tasks = 0
+    reminders: list[dict[str, Any]] = []
+    if db is not None and user_id:
+        try:
+            tasks = len(db.list_tasks(user_id))
+        except Exception:  # noqa: BLE001
+            tasks = 0
+        try:
+            reminders = db.list_reminders(user_id)
+        except Exception:  # noqa: BLE001
+            reminders = []
+
+    whens: list[datetime] = []
+    for row in reminders:
+        try:
+            whens.append(
+                datetime.fromtimestamp(float(row.get("next_run") or 0), now.tzinfo)
+            )
+        except (TypeError, ValueError, OSError):
+            continue
+    overdue = sum(1 for when in whens if when < now)
+    upcoming = sorted(when for when in whens if when >= now)
+
+    running = _running_turns(user_id)
+    parts: list[str] = []
+    if overdue:
+        parts.append(f"{overdue} overdue")
+    if tasks:
+        parts.append(f"{tasks} open task{'s' if tasks != 1 else ''}")
+    if reminders:
+        if upcoming:
+            parts.append(f"next reminder {_relative_when(upcoming[0], now)}")
+        elif not overdue:
+            parts.append(
+                f"{len(reminders)} reminder{'s' if len(reminders) != 1 else ''}"
+            )
+    if running:
+        parts.append(f"{running} turn{'s' if running != 1 else ''} running")
+    try:
+        if db is not None and user_id and db.is_opted_out(user_id):
+            parts.append("quiet mode on")
+    except Exception:  # noqa: BLE001 - the summary line must never break Home
+        pass
+    return " · ".join(parts) if parts else "nothing on deck"
+
+
+def _parse_iso(value: Any) -> datetime | None:
+    raw = str(value or "")
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _task_week(db: Any, user_id: str, now: datetime) -> tuple[int, int]:
+    """Tasks completed and added in the last seven days."""
+    if db is None or not user_id:
+        return 0, 0
+    since = now.astimezone(timezone.utc) - timedelta(days=7)
+    try:
+        rows = db.list_tasks(user_id, show_all=True, limit=200)
+    except Exception:  # noqa: BLE001 - a dashboard stat must never break Home
+        return 0, 0
+    done = 0
+    added = 0
+    for row in rows:
+        created = _parse_iso(row.get("created_at"))
+        if created is not None and created >= since:
+            added += 1
+        if not row.get("done"):
+            continue
+        completed = _parse_iso(row.get("completed_at"))
+        if completed is not None and completed >= since:
+            done += 1
+    return done, added
+
+
+def _snapshot_blocks(
+    db: Any, user_id: str, now: datetime
+) -> list[dict[str, Any]]:
+    if db is None or not user_id:
+        return []
+    try:
+        tasks = db.list_tasks(user_id)
+    except Exception:  # noqa: BLE001
+        tasks = []
+    try:
+        reminders = db.list_reminders(user_id)
+    except Exception:  # noqa: BLE001
+        reminders = []
+    if not tasks and not reminders:
+        return []
+
+    next_label = "none"
+    if reminders:
+        text = _short(str(reminders[0].get("text") or "reminder"), 40)
+        try:
+            when = datetime.fromtimestamp(
+                float(reminders[0].get("next_run") or 0), now.tzinfo
+            )
+            next_label = f"{text} · {_relative_when(when, now)}"
+        except (TypeError, ValueError, OSError):
+            next_label = text
+
+    done, added = _task_week(db, user_id, now)
+    fields = [
+        {"type": "mrkdwn", "text": f"*next reminder*\n{next_label}"},
+        {"type": "mrkdwn", "text": f"*open tasks*\n{len(tasks)}"},
+        {"type": "mrkdwn", "text": f"*done this week*\n{done} done · {added} added"},
+        {
+            "type": "mrkdwn",
+            "text": f"*reminders*\n{len(reminders)} active",
+        },
+    ]
+    running = _running_turns(user_id)
+    if running:
+        fields.append(
+            {
+                "type": "mrkdwn",
+                "text": f"*running now*\n{running} turn{'s' if running != 1 else ''}",
+            }
+        )
+    return [
+        {
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": "*snapshot* · your last 7 days"},
+            "fields": fields,
+        }
+    ]
+
+
+def _chat_url() -> str:
+    bot_user_id = str(getattr(runtime, "bot_user_id", "") or "")
+    if not bot_user_id:
+        return ""
+    url = f"https://slack.com/app_redirect?channel={bot_user_id}"
+    team_id = str(getattr(runtime, "team_id", "") or "")
+    if team_id:
+        url += f"&team={team_id}"
+    return url
+
+
+def _chat_button(settings: Any) -> dict[str, Any] | None:
+    url = _chat_url()
+    if not url:
+        return None
+    name = _short(str(getattr(settings, "bot_name", "nugget")), 20)
+    return {
+        "type": "button",
+        "action_id": "nugget_home_chat",
+        "text": {"type": "plain_text", "text": f"Message {name}"},
+        "url": url,
+        "style": "primary",
+    }
+
+
+def _connection_states(
+    db: Any, settings: Any
+) -> list[dict[str, Any]]:
+    """What is connected, for both the setup checklist and its next-step hint."""
     google = integrations.google_credentials(db, settings)
     github = integrations.github_config(db, settings)
     email = integrations.imap_config(db, settings)
@@ -80,41 +334,94 @@ def _connection_lines(db: Any, settings: Any) -> str:
         and google.get("client_secret")
     ):
         google_state = "connected"
+        google_ok = True
     elif google.get("access_token"):
         google_state = "temporary token"
+        google_ok = True
     elif google.get("client_id") and google.get("client_secret"):
         google_state = "needs auth"
+        google_ok = False
     else:
         google_state = "not set"
+        google_ok = False
 
     if github.get("token") and github.get("username"):
         github_state = f"@{github['username']}"
+        github_ok = True
     elif github.get("username"):
         github_state = f"@{github['username']} (public)"
+        github_ok = False
     else:
         github_state = "not set"
+        github_ok = False
 
-    email_state = (
-        "connected"
-        if email.get("host") and email.get("user") and email.get("password")
-        else "not set"
-    )
+    email_ok = bool(email.get("host") and email.get("user") and email.get("password"))
+    email_state = "connected" if email_ok else "not set"
+
     if mac.get("url"):
         mac_state = "bridge"
+        mac_ok = True
     elif sys.platform == "darwin":
         mac_state = "local"
+        mac_ok = True
     else:
         mac_state = "not set"
-    boi_state = (
-        f"connected as {assistant_name(settings, db)}"
-        if runtime.user_client is not None
-        else "not set"
-    )
+        mac_ok = False
 
-    return (
-        f"• google: {google_state} · github: {github_state} · email: {email_state}\n"
-        f"• mac: {mac_state} · boi: {boi_state}"
+    boi_ok = runtime.user_client is not None
+    boi_state = (
+        f"connected as {assistant_name(settings, db)}" if boi_ok else "not set"
     )
+    ai_ok = bool(getattr(settings, "ai_enabled", False))
+
+    return [
+        {
+            "key": "ai",
+            "label": "AI & models",
+            "state": "on" if ai_ok else "off",
+            "connected": ai_ok,
+        },
+        {
+            "key": "google",
+            "label": "Google",
+            "state": google_state,
+            "connected": google_ok,
+        },
+        {
+            "key": "github",
+            "label": "GitHub",
+            "state": github_state,
+            "connected": github_ok,
+        },
+        {
+            "key": "email",
+            "label": "Email",
+            "state": email_state,
+            "connected": email_ok,
+        },
+        {
+            "key": "mac",
+            "label": "Mac",
+            "state": mac_state,
+            "connected": mac_ok,
+        },
+        {
+            "key": "boi",
+            "label": "Boi",
+            "state": boi_state,
+            "connected": boi_ok,
+        },
+    ]
+
+
+def _connection_lines(states: list[dict[str, Any]]) -> str:
+    first = " · ".join(
+        f"{state['key']}: {state['state']}" for state in states[:3]
+    )
+    second = " · ".join(
+        f"{state['key']}: {state['state']}" for state in states[3:]
+    )
+    return f"• {first}\n• {second}"
 
 
 def _behavior_blocks(db: Any) -> list[dict[str, Any]]:
@@ -142,16 +449,31 @@ def _behavior_blocks(db: Any) -> list[dict[str, Any]]:
     ]
 
 
+def _setup_button(key: str, label: str) -> dict[str, Any]:
+    return {
+        "type": "button",
+        "text": {"type": "plain_text", "text": label},
+        "action_id": f"setup_open_{key}",
+        "value": key,
+    }
+
+
 def _setup_blocks(db: Any, settings: Any) -> list[dict[str, Any]]:
-    buttons = [
-        {
-            "type": "button",
-            "text": {"type": "plain_text", "text": label},
-            "action_id": f"setup_open_{key}",
-            "value": key,
-        }
-        for key, label in SETUP_BUTTONS
-    ]
+    states = _connection_states(db, settings)
+    connected = sum(1 for state in states if state["connected"])
+    missing = [state for state in states if not state["connected"]]
+    if missing:
+        heading = f"*setup* · {connected}/{len(states)} connected"
+    else:
+        heading = "*setup* · everything is connected ✓"
+
+    buttons = [_setup_button("ai", "AI & models")]
+    for state in missing:
+        if state["key"] in {"ai", "boi"}:
+            continue
+        buttons.append(_setup_button(state["key"], state["label"]))
+    for key, label in SETUP_EXTRAS:
+        buttons.append(_setup_button(key, label))
     buttons.append(
         {
             "type": "button",
@@ -159,17 +481,33 @@ def _setup_blocks(db: Any, settings: Any) -> list[dict[str, Any]]:
             "action_id": "nugget_home_setup_more",
         }
     )
+
     blocks: list[dict[str, Any]] = [
         {
             "type": "section",
             "text": {
                 "type": "mrkdwn",
-                "text": "*setup*\n" + _connection_lines(db, settings),
+                "text": heading + "\n" + _connection_lines(states),
             },
         }
     ]
     for index in range(0, len(buttons), 4):
         blocks.append({"type": "actions", "elements": buttons[index : index + 4]})
+
+    if missing:
+        first = missing[0]
+        if first["key"] == "boi":
+            hint = "next: add a Slack user token for boi in `.env` (see README)."
+        else:
+            hint = (
+                f"next: connect *{first['label']}* — "
+                f"{SETUP_BENEFITS.get(first['key'], 'open the form above')}."
+            )
+    else:
+        hint = "`/nugget setup status` checks every credential."
+    blocks.append(
+        {"type": "context", "elements": [{"type": "mrkdwn", "text": hint}]}
+    )
     return blocks
 
 
@@ -177,22 +515,23 @@ def _task_blocks(db: Any, user_id: str) -> list[dict[str, Any]]:
     if db is None or not user_id:
         return []
     try:
-        tasks = db.list_tasks(user_id)[:5]
+        tasks = db.list_tasks(user_id)
     except Exception:  # noqa: BLE001 - the rest of Home should still render
         return []
     if not tasks:
         return []
+    shown = tasks[:8]
     options = [
         {
             "text": {"type": "plain_text", "text": _short(str(task.get("title") or "task"), 70)},
             "value": f"task:{task.get('id')}",
         }
-        for task in tasks
+        for task in shown
         if task.get("id") is not None
     ]
     if not options:
         return []
-    return [
+    blocks: list[dict[str, Any]] = [
         {
             "type": "section",
             "text": {"type": "mrkdwn", "text": "*open tasks* · check one to finish it"},
@@ -208,13 +547,61 @@ def _task_blocks(db: Any, user_id: str) -> list[dict[str, Any]]:
             ],
         },
     ]
+    if len(tasks) > len(options):
+        blocks.append(
+            {
+                "type": "context",
+                "elements": [
+                    {
+                        "type": "mrkdwn",
+                        "text": f"+{len(tasks) - len(options)} more · `/nugget todo all`",
+                    }
+                ],
+            }
+        )
+    return blocks
+
+
+def _empty_day_blocks() -> list[dict[str, Any]]:
+    return [
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": (
+                    "*your day*\n"
+                    "Nothing queued yet. Add a task or reminder above — "
+                    "or message me and just ask."
+                ),
+            },
+        },
+        {
+            "type": "actions",
+            "elements": [
+                {
+                    "type": "button",
+                    "action_id": REMINDER_NEW_ACTION,
+                    "text": {"type": "plain_text", "text": "Set a reminder"},
+                }
+            ],
+        },
+        {
+            "type": "context",
+            "elements": [
+                {
+                    "type": "mrkdwn",
+                    "text": "try `10m stretch` for a reminder · `buy milk` for a task",
+                }
+            ],
+        },
+    ]
 
 
 def _quick_add_blocks() -> list[dict[str, Any]]:
     return [
         {
             "type": "section",
-            "text": {"type": "mrkdwn", "text": "*quick add*"},
+            "text": {"type": "mrkdwn", "text": "*quick add* · type a line and press Enter"},
         },
         {
             "type": "input",
@@ -249,7 +636,7 @@ def _quick_add_blocks() -> list[dict[str, Any]]:
                 },
                 "placeholder": {
                     "type": "plain_text",
-                    "text": "10m stretch, tomorrow 09:00 standup",
+                    "text": "10m stretch · tomorrow 09:00 standup · daily 08:30 meds",
                 },
                 "max_length": 300,
             },
@@ -269,6 +656,40 @@ def _quick_add_blocks() -> list[dict[str, Any]]:
                 },
             ],
         },
+    ]
+
+
+def _commands_blocks(operator: bool) -> list[dict[str, Any]]:
+    rows = [
+        ("`/nugget help`", "everything i can do"),
+        ("`/nugget todo`", "your task list"),
+        ("`/nugget reminders`", "your reminders"),
+        ("`/nugget timer 25m focus`", "countdown timer"),
+        ("`/nugget ask <question>`", "one-shot answer"),
+        ("`/nugget home`", "refresh this tab"),
+    ]
+    if operator:
+        rows.extend(
+            [
+                ("`/nugget setup`", "google, github, email"),
+                ("`/nugget quality 7d`", "answer ratings"),
+                ("`/nugget messages`", "your message count"),
+                ("`/nugget journal 7d`", "stored recaps"),
+            ]
+        )
+    fields = [
+        {"type": "mrkdwn", "text": f"{command}\n{description}"}
+        for command, description in rows[:10]
+    ]
+    return [
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": "*commands* · `/nugget help` lists everything",
+            },
+            "fields": fields,
+        }
     ]
 
 
@@ -297,7 +718,63 @@ def _reminder_options(reminder_id: int) -> list[dict[str, Any]]:
     ]
 
 
-def _reminder_blocks(db: Any, user_id: str) -> list[dict[str, Any]]:
+def _reminder_modal() -> dict[str, Any]:
+    return {
+        "type": "modal",
+        "callback_id": REMINDER_MODAL_CALLBACK,
+        "title": {"type": "plain_text", "text": "Set a reminder"},
+        "submit": {"type": "plain_text", "text": "Set it"},
+        "close": {"type": "plain_text", "text": "Cancel"},
+        "blocks": [
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": (
+                        "I'll DM you when it's time. Recurring reminders repeat "
+                        "until you cancel them from the Home tab."
+                    ),
+                },
+            },
+            {
+                "type": "input",
+                "block_id": REMINDER_MODAL_TEXT,
+                "label": {
+                    "type": "plain_text",
+                    "text": "What should I remind you about?",
+                },
+                "element": {
+                    "type": "plain_text_input",
+                    "action_id": "text",
+                    "max_length": 300,
+                    "placeholder": {"type": "plain_text", "text": "standup"},
+                },
+            },
+            {
+                "type": "input",
+                "block_id": REMINDER_MODAL_WHEN,
+                "label": {"type": "plain_text", "text": "When?"},
+                "element": {
+                    "type": "plain_text_input",
+                    "action_id": "when",
+                    "max_length": 100,
+                    "placeholder": {"type": "plain_text", "text": "tomorrow 09:00"},
+                },
+                "hint": {
+                    "type": "plain_text",
+                    "text": (
+                        "10m · tomorrow 09:00 · mon 14:00 · "
+                        "daily 08:30 · weekdays 09:00"
+                    ),
+                },
+            },
+        ],
+    }
+
+
+def _reminder_blocks(
+    db: Any, user_id: str, now: datetime | None = None
+) -> list[dict[str, Any]]:
     if db is None or not user_id:
         return []
     try:
@@ -308,12 +785,18 @@ def _reminder_blocks(db: Any, user_id: str) -> list[dict[str, Any]]:
         return []
 
     tz = tzinfo()
+    current = _aware_now(now)
     blocks: list[dict[str, Any]] = [
         {
             "type": "section",
             "text": {
                 "type": "mrkdwn",
                 "text": "*reminders* · pick an action from the menu",
+            },
+            "accessory": {
+                "type": "button",
+                "action_id": REMINDER_NEW_ACTION,
+                "text": {"type": "plain_text", "text": "Set reminder"},
             },
         }
     ]
@@ -329,7 +812,7 @@ def _reminder_blocks(db: Any, user_id: str) -> list[dict[str, Any]]:
         suffix = f" · {recurrence}" if row.get("recurrence") else ""
         label = (
             f"*#{reminder_id}* {_short(str(row.get('text') or 'reminder'), 60)}\n"
-            f"{format_when(when, tz)}{suffix}"
+            f"{format_when(when, tz)}{suffix} · {_relative_when(when, current)}"
         )
         blocks.append(
             {
@@ -375,54 +858,103 @@ def _mute_blocks(db: Any, user_id: str) -> list[dict[str, Any]]:
     ]
 
 
-def _status_line(db: Any, settings: Any) -> str:
-    bot_model = _model(db, settings, "ai_model", "not set")
-    boi_model = _model(db, settings, "ai_assistant_model", "not set")
-    code_model = _model(db, settings, "ai_code_model", "not set")
-    return (
-        f"• bot `{bot_model}` · boi `{boi_model}` · code `{code_model}`\n"
-        f"• ai {'on' if getattr(settings, 'ai_enabled', False) else 'off'} · "
-        f"up {format_uptime(runtime.started_at)}"
-    )
-
-
-def _usage_line(db: Any, settings: Any) -> str:
+def _status_blocks(db: Any, settings: Any, message_line: str) -> list[dict[str, Any]]:
     day = utc_day()
     spent = db.ai_spend(day) if db is not None else 0.0
     calls = db.ai_calls(day) if db is not None else 0
     limit = float(getattr(settings, "ai_daily_budget_usd", 0) or 0)
     per_user = float(getattr(settings, "ai_user_daily_budget_usd", 0) or 0)
     cap = f" / ${limit:.2f}" if limit else ""
-    return (
-        f"• today: *${spent:.2f}*{cap} · {calls} ai calls\n"
-        f"• per-user cap: ${per_user:.2f}"
+    stats = db.stats() if db is not None else {}
+    bot_model = _model(db, settings, "ai_model", "not set")
+    boi_model = _model(db, settings, "ai_assistant_model", "not set")
+    code_model = _model(db, settings, "ai_code_model", "not set")
+    fields = [
+        {
+            "type": "mrkdwn",
+            "text": (
+                f"*runtime*\nbot `{bot_model}` · boi `{boi_model}`\n"
+                f"code `{code_model}`"
+            ),
+        },
+        {
+            "type": "mrkdwn",
+            "text": (
+                f"*ai*\n{'on' if getattr(settings, 'ai_enabled', False) else 'off'}"
+                f" · up {format_uptime(runtime.started_at)}"
+            ),
+        },
+        {
+            "type": "mrkdwn",
+            "text": f"*spend today*\n*${spent:.2f}*{cap} · {calls} calls",
+        },
+        {
+            "type": "mrkdwn",
+            "text": f"*per-user cap*\n${per_user:.2f}",
+        },
+        {
+            "type": "mrkdwn",
+            "text": (
+                f"*workspace*\n{stats.get('members', 0)} members · "
+                f"{stats.get('messages', 0)} turns\n"
+                f"{stats.get('notes', 0)} notes · "
+                f"{stats.get('feedback', 0)} feedback"
+            ),
+        },
+        {
+            "type": "mrkdwn",
+            "text": (
+                f"*open work*\n{stats.get('reminders', 0)} reminders · "
+                f"{stats.get('tasks', 0)} tasks\n"
+                f"{stats.get('open_polls', 0)} polls"
+            ),
+        },
+    ]
+    blocks: list[dict[str, Any]] = [
+        {
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": "*status* · owner and admins"},
+            "fields": fields,
+        },
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": "*quality · 7 days*\n" + _quality_lines(db),
+            },
+        },
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": "*surfaces*\n" + _feature_lines(db),
+            },
+        },
+    ]
+    if message_line:
+        blocks.append(
+            {
+                "type": "section",
+                "text": {"type": "mrkdwn", "text": "*messages*\n" + message_line},
+            }
+        )
+    return blocks
+
+
+def _controls_blocks(settings: Any) -> list[dict[str, Any]]:
+    elements: list[dict[str, Any]] = []
+    chat = _chat_button(settings)
+    if chat:
+        elements.append(chat)
+    elements.append(
+        {
+            "type": "button",
+            "action_id": "nugget_home_stop",
+            "text": {"type": "plain_text", "text": "Stop my turns"},
+            "style": "danger",
+        }
     )
-
-
-def _counts_line(db: Any) -> str:
-    if db is None:
-        return "• database not ready"
-    stats = db.stats()
-    return (
-        f"• {stats.get('members', 0)} members · {stats.get('messages', 0)} turns · "
-        f"{stats.get('notes', 0)} notes · {stats.get('feedback', 0)} feedback rows\n"
-        f"• {stats.get('reminders', 0)} reminders · {stats.get('tasks', 0)} open tasks · "
-        f"{stats.get('open_polls', 0)} open polls"
-    )
-
-
-def _personal_lines(db: Any, user_id: str) -> str:
-    if db is None:
-        return "• no database"
-    reminders = db.list_reminders(user_id)
-    tasks = db.list_tasks(user_id)
-    next_reminder = ""
-    if reminders:
-        next_reminder = _short(reminders[0].get("text") or "", 80)
-    return (
-        f"• {len(tasks)} open tasks · {len(reminders)} reminders"
-        + (f" · next: {next_reminder}" if next_reminder else "")
-    )
+    return [{"type": "actions", "elements": elements}]
 
 
 def _quality_lines(db: Any) -> str:
@@ -457,6 +989,29 @@ def _db_size(db: Any) -> str:
     return f"{size / 1024:.0f} KB"
 
 
+def _greeting_blocks(
+    db: Any,
+    user_id: str,
+    *,
+    display_name: str = "",
+    now: datetime,
+) -> list[dict[str, Any]]:
+    name = _first_name(display_name)
+    headline = f"*{_greeting(now)}, {name}* 👋" if name else f"*{_greeting(now)}* 👋"
+    summary = _day_summary(db, user_id, now)
+    return [
+        {
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": f"{headline}\n_{summary}_"},
+            "accessory": {
+                "type": "button",
+                "text": {"type": "plain_text", "text": "Refresh"},
+                "action_id": "nugget_home_refresh",
+            },
+        }
+    ]
+
+
 def build_home(
     db: Any,
     settings: Any,
@@ -464,73 +1019,62 @@ def build_home(
     *,
     message_line: str = "",
     can_configure: bool = False,
+    display_name: str = "",
+    now: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """Pure-ish Block Kit builder for the operator Home tab, unit-testable."""
+    current = _aware_now(now)
+    stamp = current.strftime("%a %d %b · %H:%M")
+    context = f"home for <@{user_id}> · updated {stamp}" if user_id else f"home · updated {stamp}"
+    if db is not None:
+        context += f" · `{_db_size(db)}` database"
     blocks: list[dict[str, Any]] = [
         {
             "type": "header",
             "text": {"type": "plain_text", "text": str(getattr(settings, "bot_name", "chicen nugget"))},
         },
-        {
-            "type": "context",
-            "elements": [
-                {
-                    "type": "mrkdwn",
-                    "text": f"home for <@{user_id}> · `{_db_size(db)}` database",
-                }
-            ],
-        },
-        {"type": "section", "text": {"type": "mrkdwn", "text": "*runtime*\n" + _status_line(db, settings)}},
+        {"type": "context", "elements": [{"type": "mrkdwn", "text": context}]},
+        *_greeting_blocks(db, user_id, display_name=display_name, now=current),
+        *_snapshot_blocks(db, user_id, current),
+        {"type": "divider"},
+        *_quick_add_blocks(),
     ]
+    reminders = _reminder_blocks(db, user_id, current)
+    tasks = _task_blocks(db, user_id)
+    if reminders or tasks:
+        blocks.extend(reminders)
+        blocks.extend(tasks)
+    else:
+        blocks.extend(_empty_day_blocks())
+    blocks.extend(_mute_blocks(db, user_id))
+    blocks.extend(_commands_blocks(True))
     if can_configure:
+        blocks.extend(
+            [
+                {"type": "divider"},
+                {
+                    "type": "context",
+                    "elements": [
+                        {"type": "mrkdwn", "text": "*settings* · owner and admins"}
+                    ],
+                },
+            ]
+        )
         blocks.extend(_behavior_blocks(db))
         blocks.extend(_setup_blocks(db, settings))
-    blocks.extend(
-        [
-            {"type": "section", "text": {"type": "mrkdwn", "text": "*spend*\n" + _usage_line(db, settings)}},
-            {"type": "section", "text": {"type": "mrkdwn", "text": "*workspace*\n" + _counts_line(db)}},
-            {"type": "section", "text": {"type": "mrkdwn", "text": "*you*\n" + _personal_lines(db, user_id)}},
-        ]
+    blocks.extend([{"type": "divider"}, *_status_blocks(db, settings, message_line)])
+    blocks.extend([{"type": "divider"}, *_controls_blocks(settings)])
+    footer = (
+        "toggles save instantly · `/nugget home` refreshes · "
+        "setup opens the same forms as `/nugget setup`"
+        if can_configure
+        else "`/nugget home` refreshes · ask me anything in a DM"
     )
-    blocks.extend(_quick_add_blocks())
-    blocks.extend(_task_blocks(db, user_id))
-    blocks.extend(_reminder_blocks(db, user_id))
-    blocks.extend(_mute_blocks(db, user_id))
-    if message_line:
-        blocks.append(
-            {"type": "section", "text": {"type": "mrkdwn", "text": "*messages*\n" + message_line}}
-        )
-    blocks.extend(
-        [
-            {"type": "section", "text": {"type": "mrkdwn", "text": "*quality · 7 days*\n" + _quality_lines(db)}},
-            {"type": "section", "text": {"type": "mrkdwn", "text": "*surfaces*\n" + _feature_lines(db)}},
-            {"type": "divider"},
-            {
-                "type": "actions",
-                "elements": [
-                    {
-                        "type": "button",
-                        "action_id": "nugget_home_refresh",
-                        "text": {"type": "plain_text", "text": "Refresh"},
-                    },
-                    {
-                        "type": "button",
-                        "action_id": "nugget_home_stop",
-                        "text": {"type": "plain_text", "text": "Stop my turns"},
-                        "style": "danger",
-                    },
-                ],
-            },
-            {
-                "type": "context",
-                "elements": [
-                    {
-                        "type": "mrkdwn",
-                        "text": "toggles save instantly · setup buttons open the same forms as `/nugget setup`",
-                    }
-                ],
-            },
-        ]
+    blocks.append(
+        {
+            "type": "context",
+            "elements": [{"type": "mrkdwn", "text": footer}],
+        }
     )
     return blocks[:50]
 
@@ -572,13 +1116,23 @@ def _can_configure(user_id: str) -> bool:
     return bool(is_admin(user_id)) if callable(is_admin) else False
 
 
-def build_guest_home(db: Any, settings: Any, user_id: str) -> list[dict[str, Any]]:
+def build_guest_home(
+    db: Any,
+    settings: Any,
+    user_id: str,
+    *,
+    display_name: str = "",
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
     """The member Home tab.
 
     The full tab exposes AI spend, database size, workspace totals and answer
-    quality, which belong to the operator. Everyone still gets quick add, their
-    own tasks, reminders, quiet mode and the stop button.
+    quality, which belong to the operator. Everyone still gets the greeting,
+    quick add, their own tasks, reminders, quiet mode, commands and stop button.
     """
+    current = _aware_now(now)
+    stamp = current.strftime("%a %d %b · %H:%M")
+    context = f"home for <@{user_id}> · updated {stamp}" if user_id else f"home · updated {stamp}"
     blocks: list[dict[str, Any]] = [
         {
             "type": "header",
@@ -587,63 +1141,34 @@ def build_guest_home(db: Any, settings: Any, user_id: str) -> list[dict[str, Any
                 "text": str(getattr(settings, "bot_name", "chicen nugget")),
             },
         },
+        {"type": "context", "elements": [{"type": "mrkdwn", "text": context}]},
+        *_greeting_blocks(db, user_id, display_name=display_name, now=current),
+        *_snapshot_blocks(db, user_id, current),
+        {"type": "divider"},
+        *_quick_add_blocks(),
+    ]
+    reminders = _reminder_blocks(db, user_id, current)
+    tasks = _task_blocks(db, user_id)
+    if reminders or tasks:
+        blocks.extend(reminders)
+        blocks.extend(tasks)
+    else:
+        blocks.extend(_empty_day_blocks())
+    blocks.extend(_mute_blocks(db, user_id))
+    blocks.extend(_commands_blocks(False))
+    blocks.extend([{"type": "divider"}, *_controls_blocks(settings)])
+    blocks.append(
         {
             "type": "context",
             "elements": [
-                {"type": "mrkdwn", "text": f"home for <@{user_id}>" if user_id else "home"}
-            ],
-        },
-        {
-            "type": "section",
-            "text": {"type": "mrkdwn", "text": "*you*\n" + _personal_lines(db, user_id)},
-        },
-    ]
-    blocks.extend(_quick_add_blocks())
-    blocks.extend(_task_blocks(db, user_id))
-    blocks.extend(_reminder_blocks(db, user_id))
-    blocks.extend(_mute_blocks(db, user_id))
-    blocks.extend(
-        [
-            {
-                "type": "section",
-                "text": {
+                {
                     "type": "mrkdwn",
-                    "text": (
-                        "*commands*\n"
-                        "• `/nugget help` shows everything\n"
-                        "• `/nugget todo` lists every task\n"
-                        "• `/nugget reminders` lists every reminder"
-                    ),
-                },
-            },
-            {
-                "type": "actions",
-                "elements": [
-                    {
-                        "type": "button",
-                        "action_id": "nugget_home_refresh",
-                        "text": {"type": "plain_text", "text": "Refresh"},
-                    },
-                    {
-                        "type": "button",
-                        "action_id": "nugget_home_stop",
-                        "text": {"type": "plain_text", "text": "Stop my turns"},
-                        "style": "danger",
-                    },
-                ],
-            },
-            {
-                "type": "context",
-                "elements": [
-                    {
-                        "type": "mrkdwn",
-                        "text": "spend, quality and workspace stats are visible to the owner",
-                    }
-                ],
-            },
-        ]
+                    "text": "`/nugget help` lists every command · ask me anything in a DM",
+                }
+            ],
+        }
     )
-    return blocks
+    return blocks[:50]
 
 
 async def _message_line() -> str:
@@ -666,7 +1191,9 @@ async def _message_line() -> str:
 async def publish_home(client: Any, user_id: str) -> None:
     try:
         operator = _operator(user_id)
+        display_name = await _display_name(client, user_id)
         message_line = await _message_line() if _owner_private(user_id) else ""
+        now = datetime.now(tzinfo())
         blocks = (
             build_home(
                 runtime.db,
@@ -674,9 +1201,17 @@ async def publish_home(client: Any, user_id: str) -> None:
                 user_id,
                 message_line=message_line,
                 can_configure=_can_configure(user_id),
+                display_name=display_name,
+                now=now,
             )
             if operator
-            else build_guest_home(runtime.db, runtime.settings, user_id)
+            else build_guest_home(
+                runtime.db,
+                runtime.settings,
+                user_id,
+                display_name=display_name,
+                now=now,
+            )
         )
         await client.views_publish(
             user_id=user_id,
@@ -872,6 +1407,73 @@ async def on_home_remind_add(ack, body, client) -> None:
     await publish_home(client, user_id)
 
 
+def _modal_value(view: dict[str, Any], block_id: str, action_id: str) -> str:
+    values = (view.get("state") or {}).get("values") or {}
+    element = (values.get(block_id) or {}).get(action_id) or {}
+    return str(element.get("value") or "").strip()
+
+
+async def on_home_reminder_new(ack, body, client) -> None:
+    await ack()
+    user_id = str((body.get("user") or {}).get("id") or "")
+    trigger_id = str(body.get("trigger_id") or "")
+    if not user_id or not trigger_id or is_banned(user_id):
+        return
+    try:
+        await client.views_open(trigger_id=trigger_id, view=_reminder_modal())
+    except Exception:  # noqa: BLE001 - the Home tab still works without the modal
+        logger.warning(
+            "could not open the reminder modal for %s", user_id, exc_info=True
+        )
+
+
+async def on_home_reminder_submit(ack, body, view, client) -> None:
+    user_id = str((body.get("user") or {}).get("id") or "")
+    text = _modal_value(view, REMINDER_MODAL_TEXT, "text")
+    when = _modal_value(view, REMINDER_MODAL_WHEN, "when")
+    if not user_id or is_banned(user_id):
+        await ack()
+        return
+    tz = tzinfo()
+    raw = f"{when} {text}".strip()
+    parsed = parse_when(raw, tz=tz) if raw else None
+    if parsed is None:
+        await ack(
+            response_action="errors",
+            errors={
+                REMINDER_MODAL_WHEN: (
+                    "couldn't read that time. try `10m`, `tomorrow 09:00`, "
+                    "or `daily 08:30`."
+                )
+            },
+        )
+        return
+    await ack()
+    if runtime.db is None:
+        return
+    target = dm_target(user_id)
+    reminder = create_reminder(
+        runtime.db,
+        runtime.settings,
+        user_id=user_id,
+        target=target,
+        parsed=parsed,
+        text=text or parsed.rest,
+        tz=tz,
+    )
+    if reminder is None:
+        await _tell_user(
+            client,
+            user_id,
+            "you've hit your reminder limit; cancel some first.",
+        )
+    else:
+        await _tell_user(
+            client, user_id, confirmation_text(reminder, tz, target)
+        )
+    await publish_home(client, user_id)
+
+
 def _reminder_action(value: str) -> tuple[int, str, str] | None:
     parts = value.split(":")
     if len(parts) < 3 or parts[0] != "reminder":
@@ -908,7 +1510,7 @@ async def on_home_reminder(ack, body, client) -> None:
         now = datetime.now(tz)
         if argument == "tomorrow":
             when = datetime.combine(
-                (now + timedelta(days=1)).date(), time(9, 0), tzinfo=tz
+                (now + timedelta(days=1)).date(), dtime(9, 0), tzinfo=tz
             )
         else:
             try:
@@ -961,6 +1563,8 @@ def register(app) -> None:
     app.action(TASK_INPUT_ACTION)(on_home_task_add)
     app.action(REMIND_ADD_ACTION)(on_home_remind_add)
     app.action(REMIND_INPUT_ACTION)(on_home_remind_add)
+    app.action(REMINDER_NEW_ACTION)(on_home_reminder_new)
+    app.view(REMINDER_MODAL_CALLBACK)(on_home_reminder_submit)
     app.action("nugget_home_reminder")(on_home_reminder)
     app.action("nugget_home_mute")(on_home_mute)
     app.action("nugget_home_setup_more")(on_home_setup_more)
@@ -977,6 +1581,8 @@ __all__ = [
     "on_home_refresh",
     "on_home_remind_add",
     "on_home_reminder",
+    "on_home_reminder_new",
+    "on_home_reminder_submit",
     "on_home_setup_more",
     "on_home_stop",
     "on_home_task_add",
