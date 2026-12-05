@@ -625,7 +625,6 @@ class UserGateway:
             thread_ts=thread_ts,
             current_ts=ts,
             agent_user_id=self.user_id or runtime.user_id or "",
-            agent_name=assistant_name(runtime.settings, runtime.db),
         )
         named = _looks_named(text)
         if (

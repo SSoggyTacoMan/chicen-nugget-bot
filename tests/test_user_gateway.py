@@ -1072,3 +1072,76 @@ def test_user_gateway_channel_reply_is_delivered_as_boi_by_the_app():
             ) = old
 
     asyncio.run(run())
+
+
+def test_boi_stays_out_of_a_shared_thread_the_app_answered_last(tmp_path):
+    from bot.db import Database
+
+    async def run():
+        db = Database(str(tmp_path / "shared_thread.db"))
+        db.init()
+        db.mark_thread("C_TEST", "1.0", owner="user")
+        db.mark_thread("C_TEST", "1.0", owner="bot")
+        user_client = AsyncMock()
+        user_client.conversations_replies = AsyncMock(
+            return_value={
+                "messages": [
+                    {"user": "U_OWNER", "ts": "1.1", "text": "question"},
+                    {
+                        "bot_id": "B1",
+                        "username": "Chicen Nugget Boi",
+                        "ts": "1.2",
+                        "text": "answer from the app",
+                    },
+                    {"user": "U_OWNER", "ts": "1.3", "text": "what about the other one?"},
+                ]
+            }
+        )
+        gw = UserGateway(
+            token="xoxc-test",
+            cookie="xoxd-test",
+            user_id="U_ALT",
+            user_client=user_client,
+        )
+        agent = AsyncMock()
+        agent.reply = AsyncMock(return_value="should not answer")
+        old = (
+            runtime.agent,
+            runtime.db,
+            runtime.settings,
+            runtime.bot_user_id,
+            runtime.user_id,
+        )
+        runtime.agent = agent
+        runtime.db = db
+        runtime.bot_user_id = "U_BOT"
+        runtime.user_id = "U_ALT"
+        runtime.settings = MagicMock()
+        runtime.settings.owner_user_id = "U_OWNER"
+        runtime.settings.ai_enabled = True
+        runtime.settings.ai_allowed.return_value = True
+        runtime.settings.ai_thread_cooldown = 0
+        try:
+            await gw._handle_event(
+                {
+                    "type": "message",
+                    "channel": "C_TEST",
+                    "channel_type": "channel",
+                    "user": "U_OWNER",
+                    "text": "what about the other one?",
+                    "ts": "1.3",
+                    "thread_ts": "1.0",
+                }
+            )
+            agent.reply.assert_not_awaited()
+        finally:
+            (
+                runtime.agent,
+                runtime.db,
+                runtime.settings,
+                runtime.bot_user_id,
+                runtime.user_id,
+            ) = old
+            db.close()
+
+    asyncio.run(run())
