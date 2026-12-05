@@ -238,3 +238,25 @@ def test_sync_force_updates_the_visible_name_even_if_real_name_matches():
     client.users_profile_set.assert_awaited_once_with(
         profile={"display_name": "Chicen Nugget Boi", "real_name": "Chicen Nugget Boi"}
     )
+
+
+def test_assistant_name_never_equals_the_bot_name():
+    settings = SimpleNamespace(boi_name="Chicen Nugget Bot", bot_name="Chicen Nugget Bot")
+    assert assistant_name(settings) == DEFAULT_BOI_NAME
+
+
+def test_sync_refuses_a_name_that_matches_the_bot():
+    client = _client(display="Chicen Nugget Boi", real="Chicen Nugget Boi")
+
+    result = asyncio.run(
+        sync_profile_name(
+            client,
+            "U_BOI",
+            desired="Chicen Nugget Bot",
+            bot_name="Chicen Nugget Bot",
+            force=True,
+        )
+    )
+
+    assert "different from the bot app" in result.error
+    client.users_profile_set.assert_not_awaited()

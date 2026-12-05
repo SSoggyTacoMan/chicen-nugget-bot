@@ -31,14 +31,20 @@ def assistant_name(settings: Settings | object, db: Database | None = None) -> s
     if db is not None:
         values.append(db.kv_get(BOI_NAME_KEY))
     values.append(getattr(settings, "boi_name", ""))
+    bot_name = getattr(settings, "bot_name", "")
     for value in values:
         if isinstance(value, str) and value.strip():
-            return " ".join(value.split())
+            name = " ".join(value.split())
+            if _same_identity(name, bot_name):
+                return DEFAULT_BOI_NAME
+            return name
     return DEFAULT_BOI_NAME
 
 
 def _key(value: str | None) -> str:
-    return re.sub(r"[^a-z0-9]+", "", (value or "").lower())
+    if not isinstance(value, str):
+        return ""
+    return re.sub(r"[^a-z0-9]+", "", value.lower())
 
 
 def _same_identity(left: str | None, right: str | None) -> bool:
@@ -104,6 +110,11 @@ async def sync_profile_name(
     desired = " ".join((desired or "").split())[:80]
     if not desired:
         return ProfileNameResult(error="a name is required", desired=desired)
+    if _same_identity(desired, bot_name):
+        return ProfileNameResult(
+            error="Boi's name must be different from the bot app's name",
+            desired=desired,
+        )
     if client is None or not user_id:
         return ProfileNameResult(
             error="Boi is not configured (SLACK_USER_TOKEN is missing)",

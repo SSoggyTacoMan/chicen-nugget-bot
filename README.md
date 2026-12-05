@@ -68,7 +68,7 @@ the accounts are separate tokens, but they share the same code, database and too
 
 boi connects to `wss://wss-primary.slack.com` with a browser session token (`xoxc-...`) and matching cookie (`xoxd-...`). that's not an app token and there's no oauth install.
 
-keep the two identities visually distinct. the bot app shows Slack's `APP` badge and is named `Chicen Nugget Bot`; boi's own user account has no badge, and its display name defaults to `Chicen Nugget Boi`. set `BOI_NAME` to change that default, or run `/nugget boi name <name>` to rename the live account. the chat rename is stored in SQLite, so the prompt and `/nugget accounts` follow it, and startup enforces that saved name. `/nugget boi` shows both identities and their ids. a manual Slack rename is left alone unless it still carries the bot app's name.
+keep the two identities visually distinct. the bot app shows Slack's `APP` badge and is named `Chicen Nugget Bot`; boi's own user account has no badge, and its display name defaults to `Chicen Nugget Boi`. set `BOI_NAME` to change that default, or run `/nugget boi name <name>` to rename the live account. the chat rename is stored in SQLite, so the prompt and `/nugget accounts` follow it. startup enforces the configured name (`BOI_NAME` or the saved rename), so a manual Slack rename is temporary. `/nugget boi` shows both identities and their ids.
 
 the `Sent by` line under an owner-name post is a disclosure, not a second bot: it names the identity that actually composed the message. the app credits itself, boi credits itself. it never means both accounts sent it.
 
