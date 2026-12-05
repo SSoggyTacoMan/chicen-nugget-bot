@@ -122,6 +122,10 @@ def approval_reason(
             "mark_unread",
             "draft",
             "label",
+            "trash",
+            "untrash",
+            "delete",
+            "move",
             "star",
             "unstar",
         }:

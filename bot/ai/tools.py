@@ -1903,9 +1903,10 @@ class Toolbox:
                 "gmail",
                 "Gmail: search or read mail, send or reply, save drafts, list/add/remove labels, star, archive, mark read, or save an attachment into a sandbox workspace. Owner/admin only.",
                 {
-                    "action": {"type": "string", "enum": ["list", "read", "search", "send", "reply", "draft", "labels", "label", "star", "unstar", "archive", "mark_read", "mark_unread", "attachment"], "description": "Action: 'list', 'search', 'read', 'send', 'reply', 'draft', 'labels' (list all), 'label' (add/remove one), 'star', 'unstar', 'archive', 'mark_read', 'mark_unread', or 'attachment'."},
+                    "action": {"type": "string", "enum": ["list", "read", "search", "send", "reply", "draft", "labels", "label", "star", "unstar", "archive", "mark_read", "mark_unread", "trash", "untrash", "delete", "move", "attachment"], "description": "Action: 'list', 'search', 'read', 'send', 'reply', 'draft', 'labels' (list all), 'label' (add/remove one), 'star', 'unstar', 'archive', 'mark_read', 'mark_unread', 'trash', 'untrash', 'delete' (permanent), 'move' (to a label), or 'attachment'."},
                     "query": {"type": "string", "description": "Search query (e.g. 'is:unread', 'from:alice', or keywords)."},
                     "message_id": {"type": "string", "description": "Message ID for read/reply/draft/label/star/archive/attachment."},
+                    "message_ids": {"type": "array", "items": {"type": "string"}, "description": "Multiple message IDs for batch archive/trash/delete/label/star/move actions."},
                     "to": {"type": "string", "description": "Recipient email address for send/draft."},
                     "subject": {"type": "string", "description": "Email subject for send/draft."},
                     "body": {"type": "string", "description": "Email body for send/reply/draft."},
@@ -5467,14 +5468,35 @@ class Toolbox:
                 ]
             )
 
-        if action in {"label", "star", "unstar"}:
-            msg_id = str(args.get("message_id") or "").strip()
-            if not msg_id:
-                return _error("message_id is required")
-            wanted = "STARRED" if action in {"star", "unstar"} else str(args.get("label") or "").strip()
-            if not wanted:
-                return _error("label is required")
-            adding = action != "unstar" and str(args.get("apply") or "add").lower() != "remove"
+        def _gmail_ids() -> list[str]:
+            ids: list[str] = []
+            single = str(args.get("message_id") or "").strip()
+            if single:
+                ids.append(single)
+            for item in args.get("message_ids") or []:
+                text = str(item or "").strip()
+                if text and text not in ids:
+                    ids.append(text)
+            return ids[:100]
+
+        if action in {"label", "star", "unstar", "move"}:
+            ids = _gmail_ids()
+            if not ids:
+                return _error("message_id (or message_ids) is required")
+            if action == "star":
+                wanted = "STARRED"
+            elif action == "unstar":
+                wanted = "STARRED"
+            elif action == "move":
+                wanted = str(args.get("label") or "").strip()
+                if not wanted:
+                    return _error("label is required to move")
+            else:
+                wanted = str(args.get("label") or "").strip()
+                if not wanted and action not in {"star", "unstar"}:
+                    return _error("label is required")
+            if action in {"star", "unstar"}:
+                wanted = "STARRED"
             async with httpx.AsyncClient(timeout=15, headers=headers) as http:
                 labels_resp = await http.get(f"{base}/labels")
                 if labels_resp.status_code != 200:
@@ -5490,42 +5512,83 @@ class Toolbox:
                         break
                 if not label_id:
                     return _error(f"no Gmail label named {wanted!r}")
-                body: dict[str, Any] = {}
-                key = "addLabelIds" if adding else "removeLabelIds"
-                body[key] = [label_id]
-                resp = await http.post(
-                    f"{base}/messages/{quote(msg_id)}/modify",
-                    json=body,
-                )
+                adding = action != "unstar"
+                if action in {"star", "unstar"}:
+                    adding = action == "star"
+                add_ids: list[str] = [label_id] if adding else []
+                remove_ids: list[str] = [] if adding else [label_id]
+                if action == "move":
+                    add_ids = [label_id]
+                    remove_ids = ["INBOX"]
+                body = {"ids": ids}
+                if add_ids:
+                    body["addLabelIds"] = add_ids
+                if remove_ids:
+                    body["removeLabelIds"] = remove_ids
+                if len(ids) == 1:
+                    body2 = {k: v for k, v in body.items() if k != "ids"}
+                    resp = await http.post(
+                        f"{base}/messages/{quote(ids[0])}/modify", json=body2
+                    )
+                else:
+                    resp = await http.post(f"{base}/messages/batchModify", json=body)
             if resp.status_code != 200:
                 return _google_api_error("Gmail", resp)
-            verb = "added" if adding else "removed"
-            return f"{verb} label '{wanted}' on Gmail message `{msg_id}`."
+            noun = "messages" if len(ids) > 1 else "message"
+            return f"updated {len(ids)} {noun}: {action} {wanted}."
 
-        if action in {"archive", "mark_read", "mark_unread"}:
-            msg_id = str(args.get("message_id") or "").strip()
-            if not msg_id:
-                return _error("message_id is required")
-            body: dict[str, Any] = {}
+        if action in {"archive", "mark_read", "mark_unread", "trash", "untrash"}:
+            ids = _gmail_ids()
+            if not ids:
+                return _error("message_id (or message_ids) is required")
+            body: dict[str, Any] = {"ids": ids}
             if action == "archive":
                 body["removeLabelIds"] = ["INBOX"]
             elif action == "mark_read":
                 body["removeLabelIds"] = ["UNREAD"]
-            else:
+            elif action == "mark_unread":
                 body["addLabelIds"] = ["UNREAD"]
+            elif action == "trash":
+                body["addLabelIds"] = ["TRASH"]
+                body["removeLabelIds"] = ["INBOX"]
+            else:
+                body["removeLabelIds"] = ["TRASH"]
+                body["addLabelIds"] = ["INBOX"]
             async with httpx.AsyncClient(timeout=15, headers=headers) as http:
-                resp = await http.post(
-                    f"{base}/messages/{quote(msg_id)}/modify",
-                    json=body,
-                )
-            if resp.status_code != 200:
+                if len(ids) == 1:
+                    body2 = {k: v for k, v in body.items() if k != "ids"}
+                    resp = await http.post(
+                        f"{base}/messages/{quote(ids[0])}/modify", json=body2
+                    )
+                else:
+                    resp = await http.post(f"{base}/messages/batchModify", json=body)
+            if resp.status_code not in {200, 204}:
                 return _google_api_error("Gmail", resp)
-            words = {
+            verb = {
                 "archive": "archived",
                 "mark_read": "marked read",
                 "mark_unread": "marked unread",
-            }
-            return f"{words[action]} Gmail message `{msg_id}`."
+                "trash": "trashed",
+                "untrash": "restored",
+            }[action]
+            noun = "messages" if len(ids) > 1 else "message"
+            return f"{verb} {len(ids)} {noun}."
+
+        if action == "delete":
+            ids = _gmail_ids()
+            if not ids:
+                return _error("message_id (or message_ids) is required")
+            async with httpx.AsyncClient(timeout=15, headers=headers) as http:
+                if len(ids) == 1:
+                    resp = await http.delete(f"{base}/messages/{quote(ids[0])}")
+                else:
+                    resp = await http.post(
+                        f"{base}/messages/batchDelete", json={"ids": ids}
+                    )
+            if resp.status_code not in {200, 204}:
+                return _google_api_error("Gmail", resp)
+            noun = "messages" if len(ids) > 1 else "message"
+            return f"permanently deleted {len(ids)} {noun}."
 
         if action == "attachment":
             if not ctx.is_dm:
