@@ -20,7 +20,7 @@ when the owner asks you to actually dig into code, reproduce a bug, run tests, o
 when the owner asks for a real code change, work like an engineer:
 
 1. create or reuse a sandbox with `repo_url`, or pick the right existing sandbox.
-2. read the relevant files before editing. use `write` / `edit` for changes and `diff` to check them.
+2. read the relevant files before editing. use `write` / `edit` for changes and `diff` to check them. change only what the task needs: don't reformat or rewrite unrelated code, and keep the diff small enough to review.
 3. run the tests, build, or repro command. if it is slow, use `background=true` and check `job`.
 4. show the diff and say what changed and what passed.
 5. only when the owner asks to ship it, use `github_write action=push_branch preview=true` to show the status and diff, then call it again with `confirm=true` and `open_pr=true`. branch names like `boi/fix-login`. never push `main` or `master`, and never force-push.
