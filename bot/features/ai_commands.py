@@ -20,6 +20,7 @@ from bot.ai import tts
 from bot.ai.gate import IMAGE_CHECK_DOWN, SAFETY_CHECK_DOWN, Gate, SafetyVerdict
 from bot.ai.limits import user_retry_after
 from bot.config import dm_ai_allowed
+from bot.features import control as control_channel
 from bot.runtime import runtime
 from bot.slack_api import (
     _download_capped,
@@ -279,16 +280,20 @@ def _forget_private(user: str) -> bool:
 
 def _channel_thread_keys(channel: str, thread_ts: str) -> list[str]:
     """Bot-app and Boi use different channel/MPIM conversation keys."""
+    keys = [f"control:{channel}"] if control_channel.is_control_channel(channel) else []
     if not thread_ts:
-        return []
-    return [
-        f"ch:{channel}:{thread_ts}",
-        f"mpim:{channel}:{thread_ts}",
-        f"mpim:{channel}",
-        f"user_ch:{channel}:{thread_ts}",
-        f"user_mpim:{channel}",
-        f"user_mpim:{channel}:{thread_ts}",
-    ]
+        return keys
+    keys.extend(
+        [
+            f"ch:{channel}:{thread_ts}",
+            f"mpim:{channel}:{thread_ts}",
+            f"mpim:{channel}",
+            f"user_ch:{channel}:{thread_ts}",
+            f"user_mpim:{channel}",
+            f"user_mpim:{channel}:{thread_ts}",
+        ]
+    )
+    return keys
 
 
 def _dm_forget_keys(conversation: str, user: str) -> list[str]:
@@ -593,6 +598,7 @@ async def cmd_forget(ack, command, client) -> None:
     cleared += runtime.db.clear_history_prefix(f"mpim:{channel}:")
     cleared += runtime.db.clear_history(f"user_mpim:{channel}")
     cleared += runtime.db.clear_history_prefix(f"user_mpim:{channel}:")
+    cleared += runtime.db.clear_history(f"control:{channel}")
     await post_ephemeral(
         client,
         channel,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 
+from bot.features import control as control_channel
 from bot.features import dm_chats
 from bot.runtime import runtime
 from bot.slack_api import post_ephemeral
@@ -37,6 +38,8 @@ async def cmd_compact(ack, command, client) -> None:
             conversation = resolved[0] if resolved else f"dm:{user_id}:{thread_ts}"
         else:
             conversation = f"dm:{user_id}"
+    elif control_channel.is_control_channel(channel_id):
+        conversation = f"control:{channel_id}"
     elif thread_ts:
         conversation = f"ch:{channel_id}:{thread_ts}"
     else:

@@ -78,6 +78,8 @@ async def cmd_doctor(ack, command, client) -> None:
         name = f"#{info.get('name')}" if info and info.get("name") else control_id
         if info is None:
             state = "unreadable"
+        elif info.get("is_archived"):
+            state = "archived"
         elif info.get("is_member"):
             state = "joined"
         else:

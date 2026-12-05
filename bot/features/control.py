@@ -237,7 +237,8 @@ async def cmd_control(ack, command, client) -> None:
 
     if action == "create":
         existing = control_channel_id()
-        if existing and await channel_info(client, existing):
+        existing_info = await channel_info(client, existing) if existing else None
+        if existing and existing_info and not existing_info.get("is_archived"):
             await post_ephemeral(
                 client,
                 channel,
@@ -306,6 +307,14 @@ async def cmd_control(ack, command, client) -> None:
                 "that channel is public. the control channel must be private.",
             )
             return
+        if info.get("is_archived"):
+            await post_ephemeral(
+                client,
+                channel,
+                speaker,
+                "that channel is archived. unarchive it first, then set it again.",
+            )
+            return
         if not info.get("is_member"):
             await post_ephemeral(
                 client,
@@ -371,7 +380,11 @@ async def cmd_control(ack, command, client) -> None:
         member_line = f"\n• members: {member_count}"
     except Exception:  # noqa: BLE001 - the status still helps
         member_line = ""
-    state = "" if info.get("is_member") else "\n• warning: i'm not in that channel"
+    state = ""
+    if info.get("is_archived"):
+        state = "\n• warning: that channel is archived"
+    elif not info.get("is_member"):
+        state = "\n• warning: i'm not in that channel"
     await post_ephemeral(
         client,
         channel,

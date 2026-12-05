@@ -391,3 +391,24 @@ def test_adopt_retries_a_rate_limited_member_list(tmp_path):
     finally:
         runtime.bot_user_id, runtime.user_id = old
         db.close()
+
+
+def test_forget_targets_the_control_conversation(tmp_path):
+    from bot.features.ai_commands import _channel_thread_keys
+
+    db = Database(str(tmp_path / "control_forget.db"))
+    db.init()
+    db.kv_set(control.CONTROL_KEY, "C_CTRL")
+    old = (runtime.db, runtime.settings)
+    runtime.db = db
+    runtime.settings = SimpleNamespace(
+        owner_user_id="U_OWNER",
+        control_channel_id="",
+        control_channel_name="agentic-helpers",
+    )
+    try:
+        assert _channel_thread_keys("C_CTRL", "") == ["control:C_CTRL"]
+        assert _channel_thread_keys("C_OTHER", "") == []
+    finally:
+        runtime.db, runtime.settings = old
+        db.close()
