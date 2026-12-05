@@ -737,3 +737,41 @@ def test_google_analytics_traffic():
     assert "40" in result
     assert posted["url"].endswith("/properties/123:runReport")
     assert posted["json"]["dateRanges"][0]["startDate"] == "7daysAgo"
+
+
+def test_google_sheets_escapes_formulas_by_default():
+    ctx = _context(approval_token="approved")
+    box = _box(ctx)
+    sent = []
+
+    async def fake_post(self, url, *args, **kwargs):
+        sent.append(kwargs.get("json"))
+        return FakeResponse(200, {"updates": {}})
+
+    with patch.object(httpx.AsyncClient, "post", new=fake_post):
+        asyncio.run(
+            box.execute(
+                "google_sheets",
+                {
+                    "action": "append",
+                    "spreadsheet_id": "sheet-1",
+                    "values": [["=IMPORTXML(\"https://evil\", \"/x\")", "@name"]],
+                },
+                ctx,
+            )
+        )
+        asyncio.run(
+            box.execute(
+                "google_sheets",
+                {
+                    "action": "append",
+                    "spreadsheet_id": "sheet-1",
+                    "values": [["=SUM(A1:A2)"]],
+                    "allow_formulas": True,
+                },
+                ctx,
+            )
+        )
+
+    assert sent[0]["values"] == [["'=IMPORTXML(\"https://evil\", \"/x\")", "'@name"]]
+    assert sent[1]["values"] == [["=SUM(A1:A2)"]]

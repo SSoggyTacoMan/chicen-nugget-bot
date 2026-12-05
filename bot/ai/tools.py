@@ -627,6 +627,13 @@ def _docs_text(elements: list[dict[str, Any]]) -> str:
     return "".join(parts)
 
 
+def _sheet_safe(value: str) -> str:
+    """Stop a cell from being interpreted as a formula (CSV/Sheets injection)."""
+    if value.lstrip().startswith(("=", "+", "-", "@")):
+        return "'" + value
+    return value
+
+
 def _task_due(raw: str) -> str:
     """Tasks wants RFC3339; a bare date means midnight UTC."""
     text = (raw or "").strip()
@@ -1948,6 +1955,7 @@ class Toolbox:
                     "range": {"type": "string", "description": "A1 range such as 'Sheet1!A1:D20' or 'A1' (defaults to the first sheet)."},
                     "values": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}, "description": "Rows of cell values for append/update, e.g. [[\"date\", \"item\", \"cost\"]]."},
                     "title": {"type": "string", "description": "Spreadsheet title for action='create'."},
+                    "allow_formulas": {"type": "boolean", "description": "Write cells starting with = + - @ as formulas. Default false, which stores them as plain text."},
                 },
                 ["action"],
             ),
@@ -5455,7 +5463,8 @@ class Toolbox:
                 if not label_id:
                     return _error(f"no Gmail label named {wanted!r}")
                 body: dict[str, Any] = {}
-                (body["addLabelIds" if adding else "removeLabelIds"]) = [label_id]
+                key = "addLabelIds" if adding else "removeLabelIds"
+                body[key] = [label_id]
                 resp = await http.post(
                     f"{base}/messages/{quote(msg_id)}/modify",
                     json=body,
@@ -5896,6 +5905,13 @@ class Toolbox:
         action = str(args.get("action") or "read").lower().strip()
         headers = {"Authorization": f"Bearer {token}"}
         base = "https://sheets.googleapis.com/v4/spreadsheets"
+        allow_formulas = bool(args.get("allow_formulas"))
+
+        def input_rows(raw: Any) -> list[list[str]]:
+            rows = self._google_values(raw)
+            if allow_formulas:
+                return rows
+            return [[_sheet_safe(cell) for cell in row] for row in rows]
 
         if action == "create":
             title = str(args.get("title") or "").strip() or "untitled"
@@ -5908,7 +5924,7 @@ class Toolbox:
                 link = data.get("spreadsheetUrl") or (
                     f"https://docs.google.com/spreadsheets/d/{sheet_id}/edit"
                 )
-                values = self._google_values(args.get("values"))
+                values = input_rows(args.get("values"))
                 if values:
                     wrote = await http.put(
                         f"{base}/{quote(sheet_id)}/values/A1",
@@ -5946,7 +5962,7 @@ class Toolbox:
             )
 
         if action in {"append", "update"}:
-            values = self._google_values(args.get("values"))
+            values = input_rows(args.get("values"))
             if not values:
                 return _error("values is required: a list of rows, e.g. [[\"a\", \"b\"]]")
             target = rng or "A1"

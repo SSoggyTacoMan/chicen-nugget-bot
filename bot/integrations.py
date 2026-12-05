@@ -99,7 +99,6 @@ DISCONNECT_KEYS: dict[str, tuple[str, ...]] = {
         "google_redirect_uri",
         "google_oauth_state",
         "google_email",
-        "google_api_key",
     ),
     "mac": ("mac_bridge_url", "mac_bridge_token"),
     "github": ("github_username", "github_token", "repo_url"),

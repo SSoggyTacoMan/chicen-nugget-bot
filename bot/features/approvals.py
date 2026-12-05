@@ -120,6 +120,7 @@ def approval_reason(
             "archive",
             "mark_read",
             "mark_unread",
+            "draft",
             "label",
             "star",
             "unstar",
