@@ -92,6 +92,7 @@ class Settings:
     bot_name: str
     boi_name: str
     control_channel_id: str
+    control_channel_name: str
     owner_user_id: str
     admin_user_ids: frozenset[str]
     moderator_user_ids: frozenset[str]
@@ -435,6 +436,8 @@ def load_settings() -> Settings:
         bot_name=_str("BOT_NAME", "Chicen Nugget Bot") or "Chicen Nugget Bot",
         boi_name=_str("BOI_NAME", "Chicen Nugget Boi") or "Chicen Nugget Boi",
         control_channel_id=_str("CONTROL_CHANNEL_ID"),
+        control_channel_name=_str("CONTROL_CHANNEL_NAME", "agentic-helpers")
+        or "agentic-helpers",
         owner_user_id=owner,
         admin_user_ids=frozenset(admins),
         moderator_user_ids=frozenset(moderators),

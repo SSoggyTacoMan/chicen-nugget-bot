@@ -25,7 +25,9 @@ from bot.utils.text import escape_mrkdwn, extract_id
 logger = logging.getLogger(__name__)
 
 CONTROL_KEY = "config:control_channel_id"
+CONTROL_NAME_KEY = "config:control_channel_name"
 DEFAULT_NAME = "nugget-control"
+DEFAULT_ADOPT_NAME = "agentic-helpers"
 MAX_NAME_ATTEMPTS = 6
 
 
@@ -48,6 +50,71 @@ def is_control_channel(
     channel: str | None, db: Any | None = None, settings: Any | None = None
 ) -> bool:
     return bool(channel) and channel == control_channel_id(db, settings)
+
+
+def control_channel_name(db: Any | None = None, settings: Any | None = None) -> str:
+    """The private channel startup may adopt when no id is configured."""
+    db = db if db is not None else runtime.db
+    settings = settings if settings is not None else runtime.settings
+    if db is not None:
+        stored = db.kv_get(CONTROL_NAME_KEY)
+        if isinstance(stored, str) and stored.strip():
+            return stored.strip().lstrip("#")
+    value = getattr(settings, "control_channel_name", DEFAULT_ADOPT_NAME)
+    if isinstance(value, str) and value.strip():
+        return value.strip().lstrip("#")
+    return DEFAULT_ADOPT_NAME
+
+
+async def adopt_existing_control_channel(client, db, settings) -> str:
+    """Adopt a private channel that already has the owner and both accounts."""
+    if client is None or db is None:
+        return ""
+    if control_channel_id(db, settings):
+        return ""
+    stored = db.kv_get(CONTROL_KEY)
+    if isinstance(stored, str) and stored.strip().lower() in {
+        "off",
+        "none",
+        "0",
+        "false",
+        "no",
+    }:
+        # The owner explicitly turned the control channel off.
+        return ""
+    wanted = control_channel_name(db, settings).lower()
+    if not wanted:
+        return ""
+    owner = str(getattr(settings, "owner_user_id", "") or "")
+    bot = str(getattr(runtime, "bot_user_id", "") or "")
+    boi = str(getattr(runtime, "user_id", "") or "")
+    if not owner or not bot:
+        return ""
+    required = {owner, bot} | ({boi} if boi else set())
+    for channel in await all_channels(client):
+        if str(channel.get("name") or "").lower() != wanted:
+            continue
+        if not channel.get("is_private") or not channel.get("is_member"):
+            continue
+        channel_id = str(channel.get("id") or "")
+        if not channel_id:
+            continue
+        try:
+            response = await client.conversations_members(channel=channel_id, limit=200)
+            members = {str(item) for item in (response.get("members") or [])}
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("could not read members of #%s: %s", wanted, error_code(exc))
+            continue
+        missing = required - members
+        if missing:
+            logger.info(
+                "not adopting #%s: missing %s", wanted, ", ".join(sorted(missing))
+            )
+            continue
+        db.kv_set(CONTROL_KEY, channel_id)
+        logger.info("adopted #%s (%s) as the control channel", wanted, channel_id)
+        return channel_id
+    return ""
 
 
 def _channel_name(raw: str) -> str:

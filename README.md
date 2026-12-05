@@ -76,7 +76,7 @@ chat replies use one visible identity. in channels, group DMs, the bot app's own
 
 ### control channel
 
-`/nugget control create` makes a private channel with you, the bot app and Boi, and remembers it. every message there is answered like a DM, with no mention needed. use `/nugget control set #channel` for an existing private channel, `/nugget control status` to see it, and `/nugget control off` to stop treating it specially. `CONTROL_CHANNEL_ID` is the env fallback for a fresh host.
+`/nugget control create` makes a private channel with you, the bot app and Boi, and remembers it. every message there is answered like a DM, with no mention needed. use `/nugget control set #channel` for an existing private channel, `/nugget control status` to see it, and `/nugget control off` to stop treating it specially. if no control channel is set, startup adopts a private channel named `agentic-helpers` (change it with `CONTROL_CHANNEL_NAME`) when it already has you, the bot app and Boi. `CONTROL_CHANNEL_ID` is the env fallback for a fresh host.
 
 you can split the credentials: `SLACK_USER_TOKEN` (ideally `xoxp`) handles api calls and search, while `SLACK_WEB_TOKEN` + `SLACK_WEB_COOKIE` handle presence and typing. if the web pair is empty, boi falls back to the user token and cookie.
 

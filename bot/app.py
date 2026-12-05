@@ -22,6 +22,7 @@ from bot.ai.providers import fallback_provider
 from bot.config import secure_runtime_paths, settings
 from bot.db import Database
 from bot.features import access, scheduler
+from bot.features import control as control_channel
 from bot.handlers import register
 from bot.identity import assistant_name, sync_profile_name
 from bot.logging_setup import setup_logging
@@ -175,6 +176,26 @@ async def run() -> None:
                 logger.warning("Boi account name check: %s", name_result.error)
         except Exception:  # noqa: BLE001 - a profile rename must not stop startup
             logger.warning("Boi account name check failed", exc_info=True)
+
+    if db is not None:
+        # A private channel with the owner and both bots is already a control
+        # room; adopt it instead of asking the owner to create another one.
+        try:
+            adopted = await control_channel.adopt_existing_control_channel(
+                app.client, db, settings
+            )
+            if adopted:
+                logger.info("using %s as the control channel", adopted)
+                if settings.owner_user_id:
+                    with suppress(Exception):
+                        await post(
+                            app.client,
+                            settings.owner_user_id,
+                            f"using <#{adopted}> as the private control room. messages there "
+                            "answer without a mention and show up as Boi.",
+                        )
+        except Exception:  # noqa: BLE001 - adoption must not stop startup
+            logger.warning("control channel adoption failed", exc_info=True)
 
     owner_result = await activate_owner_posting(db, settings)
     if owner_result.error:

@@ -193,3 +193,105 @@ def test_control_message_uses_a_dm_like_turn_and_delivers_as_boi(tmp_path):
     finally:
         runtime.db, runtime.settings, runtime.agent, runtime.client, runtime.user_id = old
         db.close()
+
+
+def test_adopt_existing_control_channel_with_both_bots(tmp_path):
+    db = Database(str(tmp_path / "control_adopt.db"))
+    db.init()
+    client = AsyncMock()
+    client.conversations_members = AsyncMock(
+        return_value={"members": ["U_OWNER", "U_BOT", "U_BOI"]}
+    )
+    old = (runtime.bot_user_id, runtime.user_id)
+    runtime.bot_user_id = "U_BOT"
+    runtime.user_id = "U_BOI"
+    settings = SimpleNamespace(
+        owner_user_id="U_OWNER",
+        control_channel_id="",
+        control_channel_name="agentic-helpers",
+    )
+    try:
+        with patch(
+            "bot.features.control.all_channels",
+            AsyncMock(
+                return_value=[
+                    {
+                        "id": "C_CTRL",
+                        "name": "agentic-helpers",
+                        "is_private": True,
+                        "is_member": True,
+                    }
+                ]
+            ),
+        ):
+            adopted = asyncio.run(
+                control.adopt_existing_control_channel(client, db, settings)
+            )
+        assert adopted == "C_CTRL"
+        assert db.kv_get(control.CONTROL_KEY) == "C_CTRL"
+    finally:
+        runtime.bot_user_id, runtime.user_id = old
+        db.close()
+
+
+def test_adopt_skips_a_channel_missing_an_account(tmp_path):
+    db = Database(str(tmp_path / "control_adopt_missing.db"))
+    db.init()
+    client = AsyncMock()
+    client.conversations_members = AsyncMock(
+        return_value={"members": ["U_OWNER", "U_BOT"]}
+    )
+    old = (runtime.bot_user_id, runtime.user_id)
+    runtime.bot_user_id = "U_BOT"
+    runtime.user_id = "U_BOI"
+    settings = SimpleNamespace(
+        owner_user_id="U_OWNER",
+        control_channel_id="",
+        control_channel_name="agentic-helpers",
+    )
+    try:
+        with patch(
+            "bot.features.control.all_channels",
+            AsyncMock(
+                return_value=[
+                    {
+                        "id": "C_CTRL",
+                        "name": "agentic-helpers",
+                        "is_private": True,
+                        "is_member": True,
+                    }
+                ]
+            ),
+        ):
+            adopted = asyncio.run(
+                control.adopt_existing_control_channel(client, db, settings)
+            )
+        assert adopted == ""
+        assert db.kv_get(control.CONTROL_KEY) is None
+    finally:
+        runtime.bot_user_id, runtime.user_id = old
+        db.close()
+
+
+def test_adopt_respects_an_explicit_off(tmp_path):
+    db = Database(str(tmp_path / "control_adopt_off.db"))
+    db.init()
+    db.kv_set(control.CONTROL_KEY, "off")
+    client = AsyncMock()
+    settings = SimpleNamespace(
+        owner_user_id="U_OWNER",
+        control_channel_id="",
+        control_channel_name="agentic-helpers",
+    )
+    old = (runtime.bot_user_id, runtime.user_id)
+    runtime.bot_user_id = "U_BOT"
+    runtime.user_id = "U_BOI"
+    try:
+        adopted = asyncio.run(
+            control.adopt_existing_control_channel(client, db, settings)
+        )
+        assert adopted == ""
+        client.conversations_members.assert_not_awaited()
+    finally:
+        runtime.bot_user_id, runtime.user_id = old
+        db.close()
