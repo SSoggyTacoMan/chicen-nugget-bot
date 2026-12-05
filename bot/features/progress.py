@@ -1,9 +1,10 @@
-"""One quiet status message for a slow agent turn.
+"""One quiet status message for an agent turn that starts using tools.
 
-Posting nothing for thirty seconds feels broken; posting a line per tool is
+Posting nothing during a long tool run feels broken; posting a line per tool is
 noise. This keeps at most one temporary message per turn: it appears only after
-a short delay, is edited in place as tools run, and is removed when the answer
-lands. Fast turns never create it.
+the first tool call has been running for a short delay, is edited in place as
+tools run, and is removed when the answer lands. A quick answer that never
+touches a tool stays silent, even when model latency makes it slow.
 """
 
 from __future__ import annotations
@@ -86,7 +87,7 @@ def progress_enabled(settings: Any, db: Any, trigger: str) -> bool:
 
 
 class ProgressReporter:
-    """A single editable message, created lazily after ``delay`` seconds."""
+    """A single editable message, created after ``delay`` seconds of tool work."""
 
     def __init__(
         self,
@@ -102,14 +103,26 @@ class ProgressReporter:
         self.thread_ts = thread_ts
         self.delay = max(0.0, float(delay))
         self.enabled = bool(enabled)
-        self._label = "thinking"
+        self._label = "working on it"
         self._message_ts: str | None = None
         self._task: asyncio.Task[None] | None = None
         self._finished = False
+        self._started = False
         self._lock = asyncio.Lock()
 
     def start(self) -> None:
-        if not self.enabled or self._task is not None:
+        """Mark the turn active without posting anything yet.
+
+        The status timer starts with the first tool call, not with the turn, so
+        a quick answer that never touches a tool never creates a message.
+        """
+        if self.enabled:
+            self._started = True
+
+    def _begin(self) -> None:
+        if not self.enabled or not self._started:
+            return
+        if self._finished or self._message_ts or self._task is not None:
             return
         self._task = asyncio.create_task(self._show_later())
 
@@ -137,10 +150,15 @@ class ProgressReporter:
         except Exception:  # noqa: BLE001 - progress must never break a turn
             logger.debug("progress message failed", exc_info=True)
 
-    async def step(self, label: str) -> None:
+    async def step(self, label: str, *, final: bool = False) -> None:
+        """Update the status. ``final`` never creates the first message."""
         if not self.enabled:
             return
         self._label = (label or "working on it").strip() or "working on it"
+        if self._finished:
+            return
+        if not final:
+            self._begin()
         if not self._message_ts:
             return
         async with self._lock:

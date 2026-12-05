@@ -47,7 +47,7 @@ if something feels off, `/nugget doctor` is the first stop. it checks scopes, to
 - timers, alarms, reminders, tasks and durable notes for boi and the bot
 - post-huddle summaries from slack ai notes
 - ordered fallback models on any OpenAI- or Anthropic-compatible endpoint when the main provider is unavailable, with per-model tool calling
-- `/nugget stop` cancels the reply that is running in this thread, and slow turns show one temporary status line instead of silence
+- `/nugget stop` cancels the reply that is running in this thread, and turns that use tools show one temporary status line instead of silence
 - `/nugget mute` stops every reply to you until you unmute. `/nugget mute here` (admin) quiets the current channel or thread until someone @mentions the bot, and `/nugget unmute here` or a real mention wakes it. a message starting with `# ` is ignored, always, as a one-message opt-out
 
 ## how it fits
@@ -545,7 +545,7 @@ message shortcuts: **explain this** and **summarize thread**. both answer in the
 a model turn can take a while when it is reading a long thread or running code. two small things keep that from feeling broken:
 
 - `/nugget stop` cancels the turn running in this thread. the conversation lock is released, the temporary status message is removed, and the bot posts a one-line `_stopped._` in the thread. admins can stop any turn in the channel; everyone else can only stop their own. the same registry covers mentions, DMs, reactions and message shortcuts (`bot/ai/turns.py`).
-- a slow turn posts one italic status line after 3 seconds (when native streaming is off) and edits it in place as tools run ("searching Slack", "reading a page", "running code"), then deletes it when the answer lands. fast turns never create it. ambient and thread-follow-up turns stay silent. turn it off with `/nugget config progress_messages false`.
+- a turn that uses tools posts one italic status line after 3 seconds of tool work (when native streaming is off) and edits it in place as tools run ("searching Slack", "reading a page", "running code"), then deletes it when the answer lands. quick answers that never touch a tool stay silent, even when the model is slow. ambient and thread-follow-up turns stay silent. turn it off with `/nugget config progress_messages false`.
 
 nothing is cancelled on restart because there is nothing left to cancel; a stopped turn is not retried automatically.
 
@@ -961,7 +961,7 @@ after updating the manifest, reinstall the app and refresh `SLACK_BOT_TOKEN` if 
 optional runtime settings, all through `/nugget config`:
 
 ```text
-progress_messages          on|off   one temporary status line for slow turns
+progress_messages          on|off   one temporary status line for tool-using turns
 approval_timeout_minutes   5        how long an approval card stays live
 anchor_approvals           2        admins needed for an anchor text change
 anchor_proposal_expiry_days 21      stale anchor proposals
@@ -1011,7 +1011,7 @@ bot/
   features/
     agent.py               mention, dm, thread, reaction and group dm handling
     shortcuts.py           message shortcuts
-    progress.py            one editable status message for slow turns
+    progress.py            one editable status message for tool-using turns
     stop.py                /nugget stop
     feedback.py            ratings, model reports and /nugget quality
     approvals.py           approval cards for destructive tool calls

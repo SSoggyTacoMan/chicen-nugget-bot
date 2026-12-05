@@ -33,15 +33,46 @@ def test_reporter_posts_updates_and_deletes():
         client.chat_postMessage.return_value = SimpleNamespace(data={"ts": "9.1"})
         reporter = ProgressReporter(client, "C1", "1.2", delay=0)
         reporter.start()
+        await reporter.step("searching Slack")
         for _ in range(5):
             await asyncio.sleep(0)
-        await reporter.step("searching Slack")
+        await reporter.step("reading a page")
         await reporter.finish()
 
         client.chat_postMessage.assert_awaited_once()
         client.chat_update.assert_awaited_once()
         client.chat_delete.assert_awaited_once()
-        assert "searching Slack" in client.chat_update.await_args.kwargs["text"]
+        assert "reading a page" in client.chat_update.await_args.kwargs["text"]
+
+    asyncio.run(main())
+
+
+def test_quick_turn_never_posts():
+    async def main():
+        client = AsyncMock()
+        reporter = ProgressReporter(client, "C1", "1.2", delay=0)
+        reporter.start()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        await reporter.finish()
+
+        client.chat_postMessage.assert_not_awaited()
+        client.chat_delete.assert_not_awaited()
+
+    asyncio.run(main())
+
+
+def test_final_answer_step_alone_never_posts():
+    async def main():
+        client = AsyncMock()
+        reporter = ProgressReporter(client, "C1", "1.2", delay=0)
+        reporter.start()
+        await reporter.step("putting it together", final=True)
+        for _ in range(5):
+            await asyncio.sleep(0)
+        await reporter.finish()
+
+        client.chat_postMessage.assert_not_awaited()
 
     asyncio.run(main())
 

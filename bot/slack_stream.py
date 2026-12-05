@@ -90,7 +90,7 @@ class ReplySurface:
             self.enabled = False
         return self.started
 
-    async def step(self, label: str) -> None:
+    async def step(self, label: str, *, final: bool = False) -> None:
         if not self.started or not self.ts:
             return
         now = time.monotonic()

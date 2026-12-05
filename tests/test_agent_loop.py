@@ -160,6 +160,16 @@ def test_tool_budget_exhaustion_still_answers(tmp_path):
     assert seen["rounds"] == 7
 
 
+def test_final_answer_progress_does_not_start_a_message(tmp_path):
+    agent = _agent(tmp_path)
+    progress = MagicMock()
+    progress.step = AsyncMock()
+
+    asyncio.run(agent._progress_step(progress, "final_answer"))
+
+    progress.step.assert_awaited_once_with("putting it together", final=True)
+
+
 def test_fast_path_turns_tools_on_after_a_narrated_call(tmp_path):
     db = Database(str(tmp_path / "fast.db"))
     db.init()

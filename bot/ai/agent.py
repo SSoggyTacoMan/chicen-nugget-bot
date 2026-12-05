@@ -916,7 +916,10 @@ class Agent:
         try:
             from bot.features.progress import progress_label
 
-            await progress.step(progress_label(tool_name))
+            await progress.step(
+                progress_label(tool_name),
+                final=tool_name == "final_answer",
+            )
         except Exception:  # noqa: BLE001 - progress is not part of the answer
             logger.debug("progress update failed", exc_info=True)
 
