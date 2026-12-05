@@ -450,14 +450,79 @@ def test_fetch_slack_images():
         ]
     }
 
-    async def mock_download(http, url, max_bytes):
-        return 200, b"fake_png_data", {}
+    async def mock_download(http, url, max_bytes, headers=None):
+        return 200, b"\x89PNG\r\n\x1a\n" + b"pixels", {}
 
     async def run():
         with patch("bot.slack_api._download_capped", new=mock_download):
             urls = await fetch_slack_images(event, "xoxb-test")
             assert len(urls) == 1
             assert urls[0].startswith("data:image/png;base64,")
+
+    asyncio.run(run())
+
+
+def test_fetch_slack_images_retries_with_session_cookie():
+    """A bot token gets a login page for Enterprise Grid files; the cookie works."""
+    import asyncio
+    from unittest.mock import patch
+
+    from bot.slack_api import fetch_slack_images
+
+    event = {
+        "files": [
+            {
+                "mimetype": "image/png",
+                "url_private": "https://files.slack.com/img.png",
+                "size": 1024,
+            }
+        ]
+    }
+    login_page = b"<!DOCTYPE html><html>sign in</html>"
+    png = b"\x89PNG\r\n\x1a\n" + b"pixels"
+    seen: list[dict[str, str]] = []
+
+    async def mock_download(http, url, max_bytes, headers=None):
+        seen.append(dict(headers or {}))
+        if (headers or {}).get("Authorization"):
+            return 200, login_page, {"content-type": "text/html"}
+        return 200, png, {"content-type": "image/png"}
+
+    async def run():
+        with patch("bot.slack_api._download_capped", new=mock_download):
+            urls = await fetch_slack_images(event, "xoxb-test", cookie="cookie-value")
+            assert len(urls) == 1
+            assert urls[0].startswith("data:image/png;base64,")
+            assert seen == [
+                {"Authorization": "Bearer xoxb-test"},
+                {"Cookie": "d=cookie-value"},
+            ]
+
+    asyncio.run(run())
+
+
+def test_fetch_slack_images_skips_html_instead_of_sending_it():
+    import asyncio
+    from unittest.mock import patch
+
+    from bot.slack_api import fetch_slack_images
+
+    event = {
+        "files": [
+            {
+                "mimetype": "image/png",
+                "url_private": "https://files.slack.com/img.png",
+                "size": 1024,
+            }
+        ]
+    }
+
+    async def mock_download(http, url, max_bytes, headers=None):
+        return 200, b"<!DOCTYPE html><html>sign in</html>", {}
+
+    async def run():
+        with patch("bot.slack_api._download_capped", new=mock_download):
+            assert await fetch_slack_images(event, "xoxb-test") == []
 
     asyncio.run(run())
 
@@ -2914,11 +2979,8 @@ def test_transcribe_slack_audio():
             ]
         }
 
-        async def fake_audio_http_get(self, url, *args, **kwargs):
-            resp = MagicMock(spec=httpx.Response)
-            resp.status_code = 200
-            resp.content = b"RIFFfakeaudiobytes"
-            return resp
+        async def fake_download(http, url, max_bytes, headers=None):
+            return 200, b"RIFFfakeaudiobytes", {"content-type": "audio/wav"}
 
         async def fake_audio_http_post(self, url, *args, **kwargs):
             resp = MagicMock(spec=httpx.Response)
@@ -2927,7 +2989,7 @@ def test_transcribe_slack_audio():
             return resp
 
         with (
-            patch.object(httpx.AsyncClient, "get", new=fake_audio_http_get),
+            patch("bot.slack_api._download_capped", new=fake_download),
             patch.object(httpx.AsyncClient, "post", new=fake_audio_http_post),
         ):
             res_whisper = await transcribe_slack_audio(event_raw_audio, "xoxb-token", settings)
@@ -3091,11 +3153,8 @@ def test_transcribe_slack_audio_falls_back_to_chat_audio():
         ]
     }
 
-    async def fake_audio_http_get(self, url, *args, **kwargs):
-        resp = MagicMock(spec=httpx.Response)
-        resp.status_code = 200
-        resp.content = b"RIFFfakeaudiobytes"
-        return resp
+    async def fake_download(http, url, max_bytes, headers=None):
+        return 200, b"RIFFfakeaudiobytes", {"content-type": "audio/wav"}
 
     async def fake_audio_http_post(self, url, *args, **kwargs):
         resp = MagicMock(spec=httpx.Response)
@@ -3111,7 +3170,7 @@ def test_transcribe_slack_audio_falls_back_to_chat_audio():
 
     async def run():
         with (
-            patch.object(httpx.AsyncClient, "get", new=fake_audio_http_get),
+            patch("bot.slack_api._download_capped", new=fake_download),
             patch.object(httpx.AsyncClient, "post", new=fake_audio_http_post),
         ):
             result = await transcribe_slack_audio(event, "xoxb-token", settings)
@@ -3147,11 +3206,8 @@ def test_transcribe_slack_audio_uses_gpt_audio_on_hackclub():
     }
     seen: list[str] = []
 
-    async def fake_audio_http_get(self, url, *args, **kwargs):
-        resp = MagicMock(spec=httpx.Response)
-        resp.status_code = 200
-        resp.content = b"RIFFfakeaudiobytes"
-        return resp
+    async def fake_download(http, url, max_bytes, headers=None):
+        return 200, b"RIFFfakeaudiobytes", {"content-type": "audio/wav"}
 
     async def fake_audio_http_post(self, url, *args, **kwargs):
         resp = MagicMock(spec=httpx.Response)
@@ -3166,7 +3222,7 @@ def test_transcribe_slack_audio_uses_gpt_audio_on_hackclub():
 
     async def run():
         with (
-            patch.object(httpx.AsyncClient, "get", new=fake_audio_http_get),
+            patch("bot.slack_api._download_capped", new=fake_download),
             patch.object(httpx.AsyncClient, "post", new=fake_audio_http_post),
         ):
             result = await transcribe_slack_audio(event, "xoxb-token", settings)
@@ -3410,3 +3466,95 @@ def test_public_veto_regex_catches_internal_details():
     assert not PRIVATE_DETAIL_RE.search(
         "run the tests before merging and check the diff"
     )
+
+
+def _friendliness_agent():
+    from bot.ai.agent import Agent
+
+    agent = object.__new__(Agent)
+    agent._tracks_hackclub_quota = lambda: True
+    return agent
+
+
+def test_friendly_error_blames_the_image_not_the_key():
+    agent = _friendliness_agent()
+    exc = Exception(
+        "Error code: 400 - {'error': {'message': 'Provider returned error', "
+        "'metadata': {'previous_errors': [{'code': 401, 'raw': "
+        "'{\"error\": {\"message\": \"Your API key has expired.\"}}'}]}}} "
+        "The image data you provided does not represent a valid image."
+    )
+    out = agent._friendly_error(exc)
+    assert "image" in out
+    assert "key got rejected" not in out
+
+
+def test_friendly_error_reports_a_real_key_rejection():
+    agent = _friendliness_agent()
+    out = agent._friendly_error(Exception("Error code: 401 - Incorrect API key provided"))
+    assert "key got rejected" in out
+
+
+def test_friendly_error_ignores_a_nested_upstream_401():
+    agent = _friendliness_agent()
+    exc = Exception(
+        "Error code: 400 - provider returned error; previous_errors: "
+        "{\"code\": 401, \"message\": \"Your API key has expired\"}"
+    )
+    out = agent._friendly_error(exc)
+    assert "key got rejected" not in out
+
+
+def test_transcribe_slack_audio_retries_with_session_cookie():
+    """Audio downloads must send auth at all, and fall back to the web cookie."""
+    import asyncio
+    from unittest.mock import MagicMock, patch
+
+    import httpx
+
+    from bot.slack_api import transcribe_slack_audio
+
+    settings = MagicMock()
+    settings.ai_api_key = "test-api-key"
+    settings.ai_base_url = "https://ai.example.com/v1"
+    settings.ai_model = "test-model"
+    event = {
+        "files": [
+            {
+                "name": "voice.webm",
+                "mimetype": "audio/webm",
+                "filetype": "webm",
+                "url_private_download": "https://slack.com/files/voice.webm",
+                "size": 1024,
+            }
+        ]
+    }
+    seen: list[dict[str, str]] = []
+
+    async def fake_download(http, url, max_bytes, headers=None):
+        seen.append(dict(headers or {}))
+        if (headers or {}).get("Authorization"):
+            return 200, b"<!DOCTYPE html><html>login</html>", {"content-type": "text/html"}
+        return 200, b"RIFFaudio", {"content-type": "audio/wav"}
+
+    async def fake_post(self, url, *args, **kwargs):
+        resp = MagicMock(spec=httpx.Response)
+        resp.status_code = 200
+        resp.json.return_value = {"text": "from the cookie"}
+        return resp
+
+    async def run():
+        with (
+            patch("bot.slack_api._download_capped", new=fake_download),
+            patch.object(httpx.AsyncClient, "post", new=fake_post),
+        ):
+            result = await transcribe_slack_audio(
+                event, "xoxb-token", settings, cookie="cookie-value"
+            )
+        assert result == ["from the cookie"]
+        assert seen == [
+            {"Authorization": "Bearer xoxb-token"},
+            {"Cookie": "d=cookie-value"},
+        ]
+
+    asyncio.run(run())

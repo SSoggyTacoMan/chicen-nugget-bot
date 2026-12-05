@@ -69,14 +69,62 @@ def is_slack_file_url(url: str) -> bool:
     return any(host == suffix[1:] or host.endswith(suffix) for suffix in _SLACK_FILE_HOSTS)
 
 
+def _sniff_image_mime(data: bytes) -> str | None:
+    """Return the image type of ``data`` from its magic bytes, or None.
+
+    Slack redirects an unauthorized file download to the workspace login page
+    with a 200, so trusting the declared mimetype sends HTML to the model.
+    """
+    if len(data) < 12:
+        return None
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _looks_like_html(content: bytes, headers: Mapping[str, str] | None = None) -> bool:
+    """True when a download actually returned an HTML page (e.g. a login redirect)."""
+    ctype = str((headers or {}).get("content-type", "")).lower()
+    if "text/html" in ctype:
+        return True
+    head = content.lstrip()[:64].lower()
+    return head.startswith(b"<!doctype") or head.startswith(b"<html") or head.startswith(b"<")
+
+
+def _slack_file_auth(token: str | None, cookie: str | None) -> list[dict[str, str]]:
+    """Auth header sets to try for a private file, in order.
+
+    A bot token can download files in its own workspace, but files that live in
+    another workspace of an Enterprise Grid answer it with a login redirect.
+    The signed-in web session cookie still works there, and the two must be
+    sent separately: a request carrying both is redirected as well.
+    """
+    attempts: list[dict[str, str]] = []
+    if token:
+        attempts.append({"Authorization": f"Bearer {token}"})
+    if cookie:
+        attempts.append({"Cookie": f"d={cookie}"})
+    return attempts
+
+
 async def _download_capped(
-    http: httpx.AsyncClient, url: str, max_bytes: int
+    http: httpx.AsyncClient,
+    url: str,
+    max_bytes: int,
+    headers: Mapping[str, str] | None = None,
 ) -> tuple[int, bytes | None, Mapping[str, str]]:
     """GET a url, stopping as soon as the body passes ``max_bytes``.
 
     Returns (status, body, headers); body is None on a non-200 or when too large.
     """
-    async with http.stream("GET", url) as resp:
+    kwargs = {"headers": headers} if headers else {}
+    async with http.stream("GET", url, **kwargs) as resp:
         if resp.status_code != 200:
             return resp.status_code, None, resp.headers
         declared = resp.headers.get("content-length", "")
@@ -581,30 +629,38 @@ async def fetch_slack_images(
     ][:max_images]
 
     data_urls: list[str] = []
-    if images and token:
-        slack_headers = {"Authorization": f"Bearer {token}"}
-        if cookie:
-            slack_headers["Cookie"] = f"d={cookie}"
+    attempts = _slack_file_auth(token, cookie)
+    if images and attempts:
         async with httpx.AsyncClient(
             timeout=20, follow_redirects=True, event_hooks={"request": [slack_host_filter]}
         ) as http:
             for f in images:
                 url = f.get("url_private_download") or f.get("url_private")
-                mimetype = f.get("mimetype", "image/png")
                 size = f.get("size", 0)
                 if not url or not is_slack_file_url(url) or (size and size > 15 * 1024 * 1024):
                     continue
-                try:
-                    status, content, _ = await _download_capped(
-                        http, url, 15 * 1024 * 1024
-                    )
-                    if status == 200 and content:
-                        b64 = base64.b64encode(content).decode("ascii")
-                        data_urls.append(f"data:{mimetype};base64,{b64}")
-                    else:
+                for headers in attempts:
+                    try:
+                        status, content, _ = await _download_capped(
+                            http, url, 15 * 1024 * 1024, headers=headers
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("exception fetching slack image %s: %s", url, exc)
+                        continue
+                    if status != 200 or not content:
                         logger.warning("failed to fetch slack image %s: HTTP %s", url, status)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("exception fetching slack image %s: %s", url, exc)
+                        continue
+                    mimetype = _sniff_image_mime(content)
+                    if mimetype is None:
+                        logger.warning(
+                            "slack file %s is not a decodable image (%s bytes)",
+                            url,
+                            len(content),
+                        )
+                        continue
+                    b64 = base64.b64encode(content).decode("ascii")
+                    data_urls.append(f"data:{mimetype};base64,{b64}")
+                    break
 
     if not data_urls:
         text = event.get("text") or ""
@@ -707,9 +763,7 @@ async def transcribe_slack_audio(
     if not clips:
         return []
 
-    slack_headers = {"Authorization": f"Bearer {token}"} if token else {}
-    if cookie and slack_headers:
-        slack_headers["Cookie"] = f"d={cookie}"
+    attempts = _slack_file_auth(token, cookie)
 
     api_key = getattr(settings, "ai_api_key", None)
     base_url = str(getattr(settings, "ai_base_url", "") or "").rstrip("/")
@@ -725,26 +779,33 @@ async def transcribe_slack_audio(
 
             url = f.get("url_private_download") or f.get("url_private")
             size = f.get("size", 0)
-            if not url or not token or not is_slack_file_url(url) or (size and size > 25 * 1024 * 1024):
+            if not url or not attempts or not is_slack_file_url(url) or (size and size > 25 * 1024 * 1024):
                 transcripts.append(f"[Voice message attached: {name}, could not download]")
                 continue
 
-            try:
-                # Separate client: the Slack token must never follow a redirect off Slack.
-                async with httpx.AsyncClient(
-                    timeout=30,
-                    follow_redirects=True,
-                    event_hooks={"request": [slack_host_filter]},
-                ) as slack_http:
-                    status, audio_bytes, _ = await _download_capped(
-                        slack_http, url, 25 * 1024 * 1024
-                    )
-                if status != 200 or not audio_bytes:
-                    logger.warning("failed to fetch slack audio %s: HTTP %s", url, status)
-                    transcripts.append(f"[Voice message attached: {name}, download HTTP {status}]")
+            audio_bytes = None
+            status = 0
+            for headers in attempts:
+                try:
+                    # Separate client: the Slack token must never follow a redirect
+                    # off Slack, and the web session cookie is only ever sent to
+                    # Slack's own file hosts.
+                    async with httpx.AsyncClient(
+                        timeout=30,
+                        follow_redirects=True,
+                        event_hooks={"request": [slack_host_filter]},
+                    ) as slack_http:
+                        status, content, resp_headers = await _download_capped(
+                            slack_http, url, 25 * 1024 * 1024, headers=headers
+                        )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("exception fetching slack audio %s: %s", url, exc)
                     continue
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("exception fetching slack audio %s: %s", url, exc)
+                if status == 200 and content and not _looks_like_html(content, resp_headers):
+                    audio_bytes = content
+                    break
+                logger.warning("failed to fetch slack audio %s: HTTP %s", url, status)
+            if not audio_bytes:
                 transcripts.append(f"[Voice message attached: {name}, download failed]")
                 continue
 

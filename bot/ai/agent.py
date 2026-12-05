@@ -206,6 +206,50 @@ def redact_error(text: str, limit: int = 200) -> str:
     return line if len(line) <= limit else line[: limit - 1] + "…"
 
 
+_IMAGE_ERROR_PHRASES = (
+    "valid image",
+    "image data",
+    "image format",
+    "image processing",
+    "supported image",
+    "measure image",
+)
+
+
+def _error_status(exc: Exception) -> int | None:
+    """The HTTP status a provider error carries, if it carries one.
+
+    OpenAI-style exceptions expose ``status_code``; other clients only leave
+    ``Error code: 400`` in the message. A wrapped upstream error can mention a
+    nested 401 of its own, which must not be mistaken for ours.
+    """
+    code = getattr(exc, "status_code", None)
+    if isinstance(code, int):
+        return code
+    match = re.match(r"Error code:\s*(\d{3})", str(exc) or "")
+    return int(match.group(1)) if match else None
+
+
+def _image_input_error(lower: str) -> bool:
+    """True when the provider rejected the image payload itself."""
+    if "image" not in lower:
+        return False
+    return any(phrase in lower for phrase in _IMAGE_ERROR_PHRASES)
+
+
+def _auth_rejected(status: int | None, lower: str) -> bool:
+    """True when the provider rejected our credentials, not a nested upstream key."""
+    if status == 401:
+        return True
+    if status is not None:
+        return False
+    return (
+        "api key" in lower
+        or "unauthorized" in lower
+        or "invalid_auth" in lower
+    )
+
+
 class QuotaExhausted(RuntimeError):
     """Hack Club AI is unavailable and the fallback could not answer either."""
 
@@ -1396,6 +1440,7 @@ class Agent:
     def _friendly_error(self, exc: Exception, model: str | None = None) -> str:
         text = str(exc)
         lower = text.lower()
+        status = _error_status(exc)
         if isinstance(exc, QuotaExhausted):
             kind = getattr(exc, "kind", KIND_UNKNOWN)
             if kind == KIND_DAILY:
@@ -1435,8 +1480,13 @@ class Agent:
                 "`/nugget setup fallback`; i'll retry hacai automatically. voice, "
                 "images and memory search need hacai quota."
             )
+        if status != 401 and _image_input_error(lower):
+            return (
+                "i couldn't open that image. slack gave me something that isn't a "
+                "picture (a login page, usually), so try resending it as a png or jpeg."
+            )
         if not self._tracks_hackclub_quota():
-            if "api key" in lower or "401" in text or "unauthorized" in lower:
+            if _auth_rejected(status, lower):
                 return (
                     "my ai key got rejected. check AI_API_KEY, AI_BASE_URL and "
                     "AI_PROVIDER in my .env."
@@ -1471,7 +1521,7 @@ class Agent:
             )
         if "budget" in lower:
             return "my hack club ai daily budget is used up. it resets at 00:00 UTC."
-        if "api key" in lower or "401" in text or "unauthorized" in lower:
+        if _auth_rejected(status, lower):
             return "my ai key got rejected. check AI_API_KEY / AI_BASE_URL in my .env."
         if "model" in lower and ("not found" in lower or "does not exist" in lower):
             return f"i couldn't find the model `{model or self.settings.ai_model}`. check AI_MODEL."

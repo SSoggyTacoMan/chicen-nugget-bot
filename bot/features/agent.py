@@ -283,9 +283,16 @@ async def on_app_mention(event: dict[str, Any], client) -> None:
                 "unmuted %s after an @mention",
                 thread_ts or channel,
             )
-    images = await fetch_slack_images(event, runtime.settings.slack_bot_token)
+    images = await fetch_slack_images(
+        event,
+        runtime.settings.slack_bot_token,
+        cookie=getattr(runtime.settings, "slack_user_cookie", None),
+    )
     voice_transcripts = await transcribe_slack_audio(
-        event, runtime.settings.slack_bot_token, runtime.settings
+        event,
+        runtime.settings.slack_bot_token,
+        runtime.settings,
+        cookie=getattr(runtime.settings, "slack_user_cookie", None),
     )
     text = incoming_text(
         message_text(event),
@@ -541,9 +548,12 @@ async def _handle_dm(event: dict[str, Any], client) -> None:
         )
         return
 
-    images = await fetch_slack_images(event, settings.slack_bot_token)
+    cookie = getattr(settings, "slack_user_cookie", None)
+    images = await fetch_slack_images(
+        event, settings.slack_bot_token, cookie=cookie
+    )
     voice_transcripts = await transcribe_slack_audio(
-        event, settings.slack_bot_token, settings
+        event, settings.slack_bot_token, settings, cookie=cookie
     )
     text = message_text(event).strip()
     if voice_transcripts:
@@ -787,9 +797,16 @@ async def _handle_named_mention(event: dict[str, Any], client) -> bool:
     if not _looks_named(text):
         return False
 
-    images = await fetch_slack_images(event, runtime.settings.slack_bot_token)
+    images = await fetch_slack_images(
+        event,
+        runtime.settings.slack_bot_token,
+        cookie=getattr(runtime.settings, "slack_user_cookie", None),
+    )
     voice_transcripts = await transcribe_slack_audio(
-        event, runtime.settings.slack_bot_token, runtime.settings
+        event,
+        runtime.settings.slack_bot_token,
+        runtime.settings,
+        cookie=getattr(runtime.settings, "slack_user_cookie", None),
     )
     clean_text = incoming_text(
         message_text(event),
@@ -872,9 +889,16 @@ async def _handle_thread_continuation(event: dict[str, Any], client) -> None:
     if len(text) < 4:
         return
 
-    images = await fetch_slack_images(event, runtime.settings.slack_bot_token)
+    images = await fetch_slack_images(
+        event,
+        runtime.settings.slack_bot_token,
+        cookie=getattr(runtime.settings, "slack_user_cookie", None),
+    )
     voice_transcripts = await transcribe_slack_audio(
-        event, runtime.settings.slack_bot_token, runtime.settings
+        event,
+        runtime.settings.slack_bot_token,
+        runtime.settings,
+        cookie=getattr(runtime.settings, "slack_user_cookie", None),
     )
     if voice_transcripts:
         voice_block = "\n".join(voice_transcripts)
