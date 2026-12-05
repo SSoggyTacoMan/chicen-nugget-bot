@@ -1,11 +1,13 @@
 import re
 
 from bot.ai.agent import (
+    GENERIC_WORKSPACE_EMOJI,
     OPS_PATH,
     PROMPT_PATH,
     TRIGGER_TEXT,
     include_ops_manual,
     sync_prompt_digest,
+    workspace_emoji_palette,
 )
 from bot.db import Database
 
@@ -40,6 +42,7 @@ REQUIRED = {
     "memory",
     "integrations",
     "quota",
+    "workspace_emoji",
 }
 
 
@@ -118,6 +121,17 @@ def test_prompt_can_explain_its_quota_and_ground_claims():
     assert "never say you read, opened, cloned, diffed" in text
     # and it got pulled into a bot-to-bot ping-pong
     assert "another bot is not a conversation partner" in text
+
+
+def test_workspace_emoji_pack_is_hackclub_only():
+    hc = workspace_emoji_palette("T0266FRGM")
+    assert ":ultrafastparrot:" in hc
+    assert ":heidi-paws:" in hc
+
+    other = workspace_emoji_palette("T00000000")
+    assert other == GENERIC_WORKSPACE_EMOJI
+    assert ":ultrafastparrot:" not in other
+    assert workspace_emoji_palette("") == GENERIC_WORKSPACE_EMOJI
 
 
 def test_every_trigger_has_words():

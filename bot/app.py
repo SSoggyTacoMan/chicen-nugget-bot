@@ -220,6 +220,7 @@ async def run() -> None:
                 bot_user_id=runtime.bot_user_id,
                 user_id=runtime.user_id,
                 budget=runtime.budget,
+                team_id=runtime.team_id,
             )
             logger.info(
                 "ai agent enabled with bot model %s%s; Boi model %s%s; quick model %s%s",

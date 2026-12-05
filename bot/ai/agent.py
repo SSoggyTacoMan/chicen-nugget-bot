@@ -55,6 +55,34 @@ logger = logging.getLogger(__name__)
 
 PROMPT_PATH = Path(__file__).resolve().parents[2] / "prompts" / "system.md"
 OPS_PATH = Path(__file__).resolve().parents[2] / "prompts" / "ops.md"
+WORKSPACE_PACK_DIR = Path(__file__).resolve().parents[2] / "prompts" / "workspaces"
+
+# Workspace-specific prompt appendices, keyed by Slack team id. A deployment in
+# any other workspace gets the generic fallback, never another team's palette.
+WORKSPACE_PACKS = {"T0266FRGM": "hackclub"}
+
+GENERIC_WORKSPACE_EMOJI = (
+    "none configured for this workspace. use standard emoji, and check a custom "
+    "name with `flaron` before using it."
+)
+
+
+def workspace_emoji_palette(team_id: str = "") -> str:
+    """The emoji appendix for a Slack team, or a generic fallback.
+
+    The mapped file lives under ``prompts/workspaces`` so one workspace's
+    emoji and in-jokes never leak into another deployment.
+    """
+    name = WORKSPACE_PACKS.get((team_id or "").strip(), "")
+    if not name:
+        return GENERIC_WORKSPACE_EMOJI
+    path = WORKSPACE_PACK_DIR / f"{name}.md"
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        logger.warning("workspace pack %s is missing, using generic emoji", path)
+        return GENERIC_WORKSPACE_EMOJI
+    return text or GENERIC_WORKSPACE_EMOJI
 PROMPT_DIGEST_KEY = "persona_digest"
 MAX_TOOL_ROUNDS = 6
 MAX_IDENTICAL_TOOL_CALLS = 2
@@ -369,6 +397,7 @@ class Agent:
         bot_user_id: str,
         user_id: str = "",
         budget: Budget | None = None,
+        team_id: str = "",
     ) -> None:
         self.settings = settings
         self.db = db
@@ -399,8 +428,10 @@ class Agent:
         self._embedding_tasks: set[asyncio.Task] = set()
         self.system_template = PROMPT_PATH.read_text(encoding="utf-8")
         self.ops_template = OPS_PATH.read_text(encoding="utf-8")
+        self.workspace_emoji = workspace_emoji_palette(team_id)
         sync_prompt_digest(
-            self.db, f"{self.system_template}\n\n{self.ops_template}"
+            self.db,
+            f"{self.system_template}\n\n{self.ops_template}\n\n{self.workspace_emoji}",
         )
 
     def _primary_kind(self) -> str:
@@ -604,6 +635,7 @@ class Agent:
             "{tts_model}": tts_model,
             "{gate_model}": self.settings.ai_gate_model or "none",
             "{repo_url}": self.settings.repo_url,
+            "{workspace_emoji}": self.workspace_emoji,
         }
 
         # Values that change every turn go in a short note after the big
