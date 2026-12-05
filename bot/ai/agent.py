@@ -517,7 +517,7 @@ class Agent:
 
         active_client = client or self.client
         is_user_identity = bool(self.user_client and active_client == self.user_client)
-        boi_name = assistant_name(self.settings)
+        boi_name = assistant_name(self.settings, self.db)
         active_identity = (
             f"{boi_name} (personal assistant user account)"
             if is_user_identity

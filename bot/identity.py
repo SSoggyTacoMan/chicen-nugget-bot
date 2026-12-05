@@ -17,13 +17,23 @@ from bot.config import Settings
 from bot.db import Database
 
 DEFAULT_BOI_NAME = "Chicen Nugget Boi"
-PROFILE_NAME_KEY = "boi:profile_name"
+BOI_NAME_KEY = "config:boi_name"
 
-def assistant_name(settings: Settings | object) -> str:
-    """The configured display name for Boi, never empty."""
-    value = getattr(settings, "boi_name", "")
-    if isinstance(value, str) and value.strip():
-        return " ".join(value.split())
+
+def assistant_name(settings: Settings | object, db: Database | None = None) -> str:
+    """The configured display name for Boi, never empty.
+
+    ``/nugget boi name`` stores a SQLite override so the prompt, App Home and
+    account screen agree with the live Slack profile. The env value stays the
+    default for a fresh database.
+    """
+    values = []
+    if db is not None:
+        values.append(db.kv_get(BOI_NAME_KEY))
+    values.append(getattr(settings, "boi_name", ""))
+    for value in values:
+        if isinstance(value, str) and value.strip():
+            return " ".join(value.split())
     return DEFAULT_BOI_NAME
 
 
@@ -32,7 +42,7 @@ def _key(value: str | None) -> str:
 
 
 def _same_identity(left: str | None, right: str | None) -> bool:
-    """Compare names while tolerating punctuation and a trailing bot/boi word."""
+    """Compare names while tolerating punctuation and a trailing "bot"."""
     a, b = _key(left), _key(right)
     if not a or not b:
         return False
@@ -141,5 +151,5 @@ async def sync_profile_name(
     result.display_name = desired
     result.real_name = desired
     if db is not None:
-        db.kv_set(PROFILE_NAME_KEY, desired)
+        db.kv_set(BOI_NAME_KEY, desired)
     return result

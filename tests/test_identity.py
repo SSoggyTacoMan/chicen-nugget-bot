@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from bot.identity import (
+    BOI_NAME_KEY,
     DEFAULT_BOI_NAME,
     assistant_name,
     sync_profile_name,
@@ -26,6 +27,20 @@ def test_assistant_name_defaults_and_trims():
     assert assistant_name(object()) == DEFAULT_BOI_NAME
 
 
+def test_assistant_name_reads_the_runtime_override(tmp_path):
+    from bot.db import Database
+
+    db = Database(str(tmp_path / "boi_name.db"))
+    db.init()
+    try:
+        settings = SimpleNamespace(boi_name="Env Boi")
+        assert assistant_name(settings, db) == "Env Boi"
+        db.kv_set(BOI_NAME_KEY, "Runtime Boi")
+        assert assistant_name(settings, db) == "Runtime Boi"
+    finally:
+        db.close()
+
+
 def test_sync_repairs_a_name_that_matches_the_bot_app(tmp_path):
     from bot.db import Database
 
@@ -47,7 +62,7 @@ def test_sync_repairs_a_name_that_matches_the_bot_app(tmp_path):
     client.users_profile_set.assert_awaited_once_with(
         profile={"display_name": "Chicen Nugget Boi", "real_name": "Chicen Nugget Boi"}
     )
-    assert db.kv_get("boi:profile_name") == "Chicen Nugget Boi"
+    assert db.kv_get(BOI_NAME_KEY) == "Chicen Nugget Boi"
 
 
 def test_sync_leaves_a_custom_name_alone():

@@ -58,6 +58,7 @@ from bot.features.dm_chats import (
     cmd_secret,
 )
 from bot.features.compact import cmd_compact
+from bot.features.control import cmd_control
 from bot.features.doctor import cmd_doctor
 from bot.features.feedback import cmd_quality
 from bot.features.games import cmd_game
@@ -92,6 +93,7 @@ SUBCOMMANDS: dict[str, Handler] = {
     "identities": cmd_accounts,
     "whoami": cmd_accounts,
     "boi": cmd_boi,
+    "control": cmd_control,
     "ping": cmd_ping,
     "id": cmd_id,
     "whois": cmd_whois,

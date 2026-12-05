@@ -1,0 +1,91 @@
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from bot.boi_delivery import boi_customization, post_as_boi
+from bot.runtime import runtime
+
+
+def test_customization_only_applies_to_the_bot_app_client():
+    old = (runtime.client, runtime.user_client, runtime.user_id)
+    bot_client = AsyncMock()
+    bot_client.token = "xoxb-test"
+    user_client = AsyncMock()
+    user_client.token = "xoxc-test"
+    runtime.client = bot_client
+    runtime.user_client = user_client
+    runtime.user_id = "U_BOI"
+    try:
+        async def run():
+            with patch(
+                "bot.boi_delivery.user_display",
+                AsyncMock(return_value={"username": "Chicen Nugget Boi", "icon_url": "x"}),
+            ) as display:
+                assert await boi_customization(user_client) == {}
+                display.assert_not_awaited()
+                assert await boi_customization(bot_client) == {
+                    "username": "Chicen Nugget Boi",
+                    "icon_url": "x",
+                }
+                display.assert_awaited_once_with(bot_client, "U_BOI")
+
+        asyncio.run(run())
+    finally:
+        runtime.client, runtime.user_client, runtime.user_id = old
+
+
+def test_post_as_boi_sends_with_custom_name_and_avatar():
+    old = (runtime.client, runtime.user_client, runtime.user_id)
+    bot_client = AsyncMock()
+    bot_client.token = "xoxb-test"
+    bot_client.chat_postMessage = AsyncMock(return_value=SimpleNamespace(data={"ts": "1.1"}))
+    runtime.client = bot_client
+    runtime.user_client = None
+    runtime.user_id = "U_BOI"
+    try:
+        async def run():
+            with patch(
+                "bot.boi_delivery.user_display",
+                AsyncMock(return_value={"username": "Chicen Nugget Boi", "icon_url": "icon"}),
+            ):
+                result = await post_as_boi(
+                    bot_client, "C1", "hello", thread_ts="1.0"
+                )
+            assert result == {"ts": "1.1"}
+            kwargs = bot_client.chat_postMessage.call_args.kwargs
+            assert kwargs["username"] == "Chicen Nugget Boi"
+            assert kwargs["icon_url"] == "icon"
+            assert kwargs["thread_ts"] == "1.0"
+
+        asyncio.run(run())
+    finally:
+        runtime.client, runtime.user_client, runtime.user_id = old
+
+
+def test_post_chunks_uses_boi_name_for_bot_app_replies():
+    from bot.features.agent import _post_chunks
+
+    old = (runtime.client, runtime.user_client, runtime.user_id, runtime.settings)
+    bot_client = AsyncMock()
+    runtime.client = bot_client
+    runtime.user_client = None
+    runtime.user_id = "U_BOI"
+    bot_client.token = "xoxb-test"
+    runtime.settings = SimpleNamespace(chat_chunk_max=1, chat_chunk_delay=0)
+    try:
+        async def run():
+            with patch(
+                "bot.boi_delivery.user_display",
+                AsyncMock(return_value={"username": "Chicen Nugget Boi", "icon_url": "icon"}),
+            ), patch(
+                "bot.features.agent.post",
+                AsyncMock(return_value={"ts": "1.1"}),
+            ) as send:
+                await _post_chunks(bot_client, "C1", "hello there")
+            kwargs = send.call_args.kwargs
+            assert kwargs["username"] == "Chicen Nugget Boi"
+            assert kwargs["icon_url"] == "icon"
+
+        asyncio.run(run())
+    finally:
+        runtime.client, runtime.user_client, runtime.user_id, runtime.settings = old

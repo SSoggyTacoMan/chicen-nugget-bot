@@ -12,6 +12,8 @@ import logging
 import time
 from typing import Any
 
+from bot.runtime import runtime
+
 logger = logging.getLogger(__name__)
 
 MAX_STREAM_CHARS = 12_000
@@ -28,6 +30,10 @@ def stream_enabled(
     thread_ts: str | None,
 ) -> bool:
     if secret is not None or not thread_ts:
+        return False
+    if getattr(runtime, "user_id", ""):
+        # chat.startStream cannot display Boi's name/avatar; use the normal
+        # post path so the visible identity stays consistent.
         return False
     if trigger in {"ambient", "thread_followup"}:
         return False

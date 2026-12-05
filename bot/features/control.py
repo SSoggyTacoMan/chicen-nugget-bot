@@ -1,0 +1,244 @@
+"""Owner-only private control channel with the bot app and Boi.
+
+Slack does not let an app join an arbitrary DM between two users. A private
+channel gives the owner one DM-like room that both the bot app and the Boi user
+account can reach. The bot app answers every message there, and replies are
+delivered under Boi's name.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from typing import Any
+
+from bot.boi_delivery import post_as_boi
+from bot.runtime import runtime
+from bot.slack_api import (
+    all_channels,
+    channel_info,
+    error_code,
+    post_ephemeral,
+)
+from bot.utils.text import escape_mrkdwn, extract_id
+
+logger = logging.getLogger(__name__)
+
+CONTROL_KEY = "config:control_channel_id"
+DEFAULT_NAME = "nugget-control"
+MAX_NAME_ATTEMPTS = 6
+
+
+def control_channel_id(db: Any | None = None, settings: Any | None = None) -> str:
+    """The configured control channel, with the SQLite value taking priority."""
+    db = db if db is not None else runtime.db
+    settings = settings if settings is not None else runtime.settings
+    if db is not None:
+        stored = db.kv_get(CONTROL_KEY)
+        if isinstance(stored, str) and stored.strip():
+            value = stored.strip()
+            if value.lower() in {"off", "none", "0", "false", "no"}:
+                return ""
+            return value
+    value = getattr(settings, "control_channel_id", "")
+    return value.strip() if isinstance(value, str) else ""
+
+
+def is_control_channel(
+    channel: str | None, db: Any | None = None, settings: Any | None = None
+) -> bool:
+    return bool(channel) and channel == control_channel_id(db, settings)
+
+
+def _channel_name(raw: str) -> str:
+    name = re.sub(r"[^a-z0-9_-]+", "-", (raw or "").strip().lower()).strip("-")
+    return (name or DEFAULT_NAME)[:80]
+
+
+async def _resolve_channel(client, raw: str) -> str:
+    channel_id = extract_id(raw, "#")
+    if channel_id:
+        return channel_id
+    wanted = (raw or "").strip().lstrip("#").lower()
+    if not wanted:
+        return ""
+    for channel in await all_channels(client):
+        if str(channel.get("name") or "").lower() == wanted:
+            return str(channel.get("id") or "")
+    return ""
+
+
+async def _create_channel(client, name: str) -> dict[str, Any] | None:
+    for attempt in range(MAX_NAME_ATTEMPTS):
+        candidate = name if attempt == 0 else f"{name}-{attempt + 1}"
+        try:
+            response = await client.conversations_create(
+                name=candidate, is_private=True
+            )
+            channel = response.get("channel") or {}
+            if channel.get("id"):
+                return channel
+        except Exception as exc:  # noqa: BLE001
+            if error_code(exc) != "name_taken":
+                logger.warning("could not create control channel: %s", error_code(exc))
+                return None
+    return None
+
+
+async def _invite(client, channel: str, users: list[str]) -> str:
+    errors: list[str] = []
+    for user in [item for item in users if item]:
+        try:
+            await client.conversations_invite(channel=channel, users=user)
+        except Exception as exc:  # noqa: BLE001
+            code = error_code(exc)
+            if code in {"already_in_channel", "cant_invite_self"}:
+                continue
+            errors.append(code or str(exc)[:120])
+    return "; ".join(errors)
+
+
+async def cmd_control(ack, command, client) -> None:
+    await ack()
+    settings = runtime.settings
+    speaker = command.get("user_id") or ""
+    channel = command.get("channel_id") or ""
+    if speaker != settings.owner_user_id:
+        await post_ephemeral(
+            client, channel, speaker, "only the owner can manage the control channel."
+        )
+        return
+    if runtime.db is None:
+        await post_ephemeral(client, channel, speaker, "database is not available.")
+        return
+
+    text = (command.get("text") or "").strip()
+    action, _, rest = text.partition(" ")
+    action = (action or "status").lower()
+    if action in {"show", "info"}:
+        action = "status"
+
+    if action == "create":
+        existing = control_channel_id()
+        if existing and await channel_info(client, existing):
+            await post_ephemeral(
+                client,
+                channel,
+                speaker,
+                f"the control channel is already <#{existing}>. use `/nugget control off` "
+                "first if you want a new one.",
+            )
+            return
+        created = await _create_channel(client, _channel_name(rest))
+        if not created:
+            await post_ephemeral(
+                client,
+                channel,
+                speaker,
+                "couldn't create the private channel. the app needs `channels:manage` "
+                "and permission to create private channels.",
+            )
+            return
+        channel_id = str(created["id"])
+        users = [settings.owner_user_id, getattr(runtime, "user_id", "")]
+        invite_error = await _invite(client, channel_id, users)
+        runtime.db.kv_set(CONTROL_KEY, channel_id)
+        try:
+            await client.conversations_setTopic(
+                channel=channel_id,
+                topic="private control room for the owner and the nugget bots",
+            )
+        except Exception:  # noqa: BLE001 - the channel still works
+            pass
+        await post_as_boi(
+            client,
+            channel_id,
+            "this is the private control room. talk here like a dm: no mention needed, "
+            "and replies show up as Boi.",
+        )
+        note = (
+            f"created <#{channel_id}>. add anyone else manually if you want them in it."
+            if not invite_error
+            else f"created <#{channel_id}>, but the invite needs a hand: `{invite_error}`."
+        )
+        await post_ephemeral(client, channel, speaker, note)
+        return
+
+    if action == "set":
+        channel_id = await _resolve_channel(client, rest)
+        if not channel_id:
+            await post_ephemeral(
+                client, channel, speaker, "usage: `/nugget control set #channel`."
+            )
+            return
+        info = await channel_info(client, channel_id)
+        if not info:
+            await post_ephemeral(
+                client, channel, speaker, "couldn't read that channel."
+            )
+            return
+        if not info.get("is_private"):
+            await post_ephemeral(
+                client,
+                channel,
+                speaker,
+                "that channel is public. the control channel must be private.",
+            )
+            return
+        if not info.get("is_member"):
+            await post_ephemeral(
+                client,
+                channel,
+                speaker,
+                f"i'm not in <#{channel_id}> yet. invite me first, then set it again.",
+            )
+            return
+        invite_error = await _invite(
+            client, channel_id, [settings.owner_user_id, getattr(runtime, "user_id", "")]
+        )
+        runtime.db.kv_set(CONTROL_KEY, channel_id)
+        note = (
+            f"control channel set to <#{channel_id}>. messages there answer without a "
+            "mention and are delivered as Boi."
+            if not invite_error
+            else f"control channel set to <#{channel_id}>, but the invite needs a hand: "
+            f"`{invite_error}`."
+        )
+        await post_ephemeral(client, channel, speaker, note)
+        return
+
+    if action == "off":
+        runtime.db.kv_set(CONTROL_KEY, "off")
+        await post_ephemeral(
+            client, channel, speaker, "control channel cleared. normal channel rules apply again."
+        )
+        return
+
+    if action != "status":
+        await post_ephemeral(
+            client,
+            channel,
+            speaker,
+            "usage: `/nugget control [create [name]|set #channel|status|off]`.",
+        )
+        return
+
+    existing = control_channel_id()
+    if not existing:
+        await post_ephemeral(
+            client,
+            channel,
+            speaker,
+            "no control channel yet. `/nugget control create` makes a private room with "
+            "you, the bot app and Boi.",
+        )
+        return
+    info = await channel_info(client, existing)
+    name = f"#{info.get('name')}" if info and info.get("name") else existing
+    await post_ephemeral(
+        client,
+        channel,
+        speaker,
+        f"control channel: <#{existing}> ({escape_mrkdwn(name)}). every message there "
+        "answers without a mention, like a dm.",
+    )

@@ -8,6 +8,7 @@ from typing import Any
 
 from bot.ai.limits import user_retry_after
 from bot.ai.turns import run_turn
+from bot.boi_delivery import boi_customization, boi_typing
 from bot.config import dm_ai_allowed
 from bot.features import dm_chats
 from bot.features.bans import is_banned
@@ -99,7 +100,7 @@ async def _run_shortcut(
     progress.start()
     try:
         try:
-            async with runtime.lock(conversation):
+            async with boi_typing(channel, root_ts), runtime.lock(conversation):
                 answer = await run_turn(
                     conversation,
                     runtime.agent.reply(
@@ -144,6 +145,7 @@ async def _run_shortcut(
             limit=2900 if discreet else MAX_SLACK_TEXT,
         )
         sent_ts = None
+        display = await boi_customization(client)
         for index, chunk in enumerate(chunks):
             response = await post(
                 client,
@@ -151,7 +153,17 @@ async def _run_shortcut(
                 chunk,
                 thread_ts=root_ts,
                 notification_text=preview,
+                username=display.get("username"),
+                icon_url=display.get("icon_url"),
             )
+            if response is None and display:
+                response = await post(
+                    client,
+                    channel,
+                    chunk,
+                    thread_ts=root_ts,
+                    notification_text=preview,
+                )
             if sent_ts is None and isinstance(response, dict):
                 sent_ts = response.get("ts")
             if index + 1 < len(chunks) and delay > 0:

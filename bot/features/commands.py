@@ -112,6 +112,7 @@ HELP = """*{bot}: everything lives under `/nugget`*
 • `/nugget help` - this message
 • `/nugget accounts` - explain the bot, Boi, your profile, and Jev
 • `/nugget boi [name <new name>]` - owner: show or rename the Boi Slack account
+• `/nugget control [create|set #channel|status|off]` - owner: private room with the bots
 • `/nugget ping` - check I'm alive
 • `/nugget stop` - cancel the reply I'm working on in this thread
 • `/nugget messages [today|yesterday|YYYY-MM-DD]` - owner: your message count and 14-day average
@@ -265,9 +266,10 @@ async def cmd_accounts(ack, command, client) -> None:
         "  - the public/community face: slash commands, channel mentions, ambient replies, access panels, recaps.",
         "  - Jev decides whether unaddressed channel chatter is worth a reply. Jev is a gate model, not an account.",
         "",
-        f"• *Boi* — {escape_mrkdwn(assistant_name(settings))} (<@{user_id}>) · `[USER]` · model `{assistant_model}`",
+        f"• *Boi* — {escape_mrkdwn(assistant_name(settings, runtime.db))} (<@{user_id}>) · `[USER]` · model `{assistant_model}`",
         "  - your personal DM operator: normal user account, typing indicators, reminders, notes, research, CI, code.",
-        "  - no `APP` badge. Boi DMs and direct mentions do not go through Jev.",
+        "  - Boi's own account has no `APP` badge. normal chat replies are delivered by the bot app under Boi's name, so those keep the app badge.",
+        "  - Boi DMs and direct mentions do not go through Jev.",
         "  - rename it with `/nugget boi name <new name>`; `BOI_NAME` sets the default.",
         "",
         f"• *You* (<@{owner_id}>) — your own Slack profile",
@@ -315,7 +317,8 @@ async def cmd_boi(ack, command, client) -> None:
         )
         return
 
-    desired = assistant_name(settings)
+    desired = assistant_name(settings, runtime.db)
+    default_name = assistant_name(settings)
     if runtime.user_client is None or not runtime.user_id:
         await _say(
             client,
@@ -335,14 +338,14 @@ async def cmd_boi(ack, command, client) -> None:
             f"• slack account: <@{runtime.user_id}> · current name `{escape_mrkdwn(current)}`",
             f"• configured name: `{escape_mrkdwn(desired)}`",
             f"• bot app: `{escape_mrkdwn(settings.bot_name)}` (<@{runtime.bot_user_id or 'unknown'}>)",
-            "• Boi is a normal user account (no `APP` badge). the bot app is the one with the badge.",
+            "• Boi's own account has no `APP` badge; normal chat replies are delivered by the bot app under Boi's name and keep the badge.",
             "• rename: `/nugget boi name <new name>` · reset: `/nugget boi name`",
         ]
         await _say(client, command, "\n".join(lines), ephemeral=True)
         return
 
     new_name = " ".join(rest.split()).strip().strip("\"'")[:80]
-    new_name = new_name or desired
+    new_name = new_name or default_name
     result = await sync_profile_name(
         runtime.user_client,
         runtime.user_id,

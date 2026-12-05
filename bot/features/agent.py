@@ -11,8 +11,10 @@ from typing import Any
 from bot import ambient
 from bot.ai.limits import user_retry_after
 from bot.ai.turns import run_turn
+from bot.boi_delivery import boi_customization, boi_typing
 from bot.config import dm_ai_allowed
 from bot.features import dm_chats, mutes
+from bot.features import control as control_channel
 from bot.features.bans import is_banned
 from bot.features.feedback import record_answer, record_rating, remove_rating
 from bot.features.followup import (
@@ -23,6 +25,7 @@ from bot.features.followup import (
 )
 from bot.features.proactive import is_quiet_now, note_proactive, proactive_available
 from bot.features.progress import ProgressReporter, progress_enabled
+from bot.identity import assistant_name
 from bot.slack_stream import ReplySurface, stream_enabled
 from bot.runtime import runtime
 from bot.slack_api import (
@@ -131,11 +134,28 @@ async def _post_chunks(
         max_fragments=max_fragments,
         limit=limit,
     )
+    display = await boi_customization(client)
     sent: list[str] = []
     for index, chunk in enumerate(chunks):
         response = await post(
-            client, channel, chunk, thread_ts=thread_ts, notification_text=preview
+            client,
+            channel,
+            chunk,
+            thread_ts=thread_ts,
+            notification_text=preview,
+            username=display.get("username"),
+            icon_url=display.get("icon_url"),
         )
+        if response is None and display:
+            # Slack occasionally rejects a customized payload (for example in
+            # an IM). Deliver the answer as the bot app rather than losing it.
+            response = await post(
+                client,
+                channel,
+                chunk,
+                thread_ts=thread_ts,
+                notification_text=preview,
+            )
         ts = response.get("ts") if isinstance(response, dict) else None
         if ts:
             sent.append(str(ts))
@@ -225,8 +245,10 @@ async def on_message(event: dict[str, Any], client) -> None:
         return
 
     channel_type = event.get("channel_type")
-    if channel_type in {"channel", "group"} and mutes.is_muted(
-        runtime.db, event.get("channel"), event.get("thread_ts")
+    if (
+        channel_type in {"channel", "group"}
+        and not control_channel.is_control_channel(event.get("channel"))
+        and mutes.is_muted(runtime.db, event.get("channel"), event.get("thread_ts"))
     ):
         # A real @mention is owned by on_app_mention, which clears the mute and
         # answers. Everything else in a quiet place stays quiet.
@@ -238,6 +260,11 @@ async def on_message(event: dict[str, Any], client) -> None:
         return
     if channel_type == "im":
         await _handle_dm(event, client)
+        return
+    if channel_type in {"channel", "group"} and control_channel.is_control_channel(
+        event.get("channel")
+    ):
+        await _handle_control_message(event, client)
         return
     if channel_type == "mpim":
         await _handle_mpim(event, client)
@@ -266,6 +293,10 @@ async def on_app_mention(event: dict[str, Any], client) -> None:
     if not user_id or user_id == runtime.bot_user_id or (runtime.user_id and user_id == runtime.user_id):
         return
     if is_banned(user_id):
+        return
+    if control_channel.is_control_channel(event.get("channel")):
+        # The control channel is answered by every-message handling, not the
+        # app_mention path, so a single message never gets two replies.
         return
     channel = event.get("channel") or ""
     if await _respect_optout(event, client):
@@ -425,7 +456,7 @@ async def on_reaction_added(event: dict[str, Any], client) -> None:
     progress.start()
     try:
         try:
-            async with runtime.lock(conversation):
+            async with boi_typing(channel, root_ts), runtime.lock(conversation):
                 answer = await run_turn(
                     conversation,
                     runtime.agent.reply(
@@ -529,6 +560,118 @@ async def _reaction_message(
             continue
         return text, message.get("thread_ts") or message.get("ts") or ts
     return "", ts
+
+
+async def _handle_control_message(event: dict[str, Any], client) -> None:
+    """Answer every message in the private control channel like a DM."""
+    settings = runtime.settings
+    user_id = event.get("user")
+    channel = event.get("channel") or ""
+    if not user_id or not channel:
+        return
+    if runtime.db is not None and runtime.db.is_opted_out(user_id):
+        return
+    if not dm_ai_allowed(settings, user_id):
+        logger.info("ignored control channel message from non-admin %s", user_id)
+        return
+    if runtime.agent is None or not settings.ai_enabled:
+        return
+
+    cookie = getattr(settings, "slack_user_cookie", None)
+    images = await fetch_slack_images(
+        event, settings.slack_bot_token, cookie=cookie
+    )
+    voice_transcripts = await transcribe_slack_audio(
+        event, settings.slack_bot_token, settings, cookie=cookie
+    )
+    text = message_text(event).strip()
+    if voice_transcripts:
+        voice_block = "\n".join(voice_transcripts)
+        text = (
+            f"{text}\n\n[Voice message]: {voice_block}".strip()
+            if text
+            else f"[Voice message]: {voice_block}"
+        )
+    if not text and not images:
+        return
+    if not text and images:
+        text = "Describe or look at this image."
+    if asks_for_silence(text) or is_ignored_message(text):
+        await _note_silence(
+            user_id=user_id,
+            text=text,
+            is_dm=True,
+            channel=channel,
+            thread_ts=event.get("thread_ts"),
+            client=client,
+        )
+        return
+    retry = user_retry_after(user_id)
+    if retry:
+        await post(
+            client,
+            channel,
+            f"slow down a lil, try again in {retry}s :3",
+            thread_ts=event.get("thread_ts"),
+        )
+        return
+
+    conversation = f"control:{channel}"
+    thread_ts = event.get("thread_ts")
+    message_ts = event.get("ts")
+    progress = ProgressReporter(
+        client,
+        channel,
+        thread_ts,
+        enabled=progress_enabled(settings, runtime.db, "dm"),
+    )
+    progress.start()
+    turn_meta: dict[str, Any] = {}
+    answer = ""
+    try:
+        try:
+            async with boi_typing(channel, thread_ts), runtime.lock(conversation):
+                answer = await run_turn(
+                    conversation,
+                    runtime.agent.reply(
+                        conversation=conversation,
+                        user_id=user_id,
+                        text=text,
+                        channel_id=channel,
+                        thread_ts=thread_ts,
+                        is_dm=True,
+                        trigger="dm",
+                        images=images,
+                        public_veto=False,
+                        safety_review=False,
+                        client=client,
+                        message_ts=message_ts,
+                        progress=progress,
+                        meta=turn_meta,
+                    ),
+                    user_id=user_id,
+                    channel_id=channel,
+                    thread_ts=thread_ts,
+                )
+        except asyncio.CancelledError:
+            logger.info("control channel turn cancelled in %s", conversation)
+            return
+        except Exception:
+            logger.exception("control channel agent turn failed")
+            answer = "something broke on my side. check my logs?"
+    finally:
+        await progress.finish()
+    if not answer or answer.strip() in {"[NO_REPLY]", "NO_REPLY"}:
+        return
+    sent = await _post_chunks(client, channel, answer, thread_ts=thread_ts)
+    if sent:
+        record_answer(
+            runtime.db,
+            message_ts=sent[0],
+            channel_id=channel,
+            thread_ts=thread_ts,
+            meta=turn_meta,
+        )
 
 
 async def _handle_dm(event: dict[str, Any], client) -> None:
@@ -665,7 +808,9 @@ async def _handle_dm(event: dict[str, Any], client) -> None:
         progress.start()
     try:
         try:
-            async with runtime.lock(conversation):
+            async with boi_typing(
+                event["channel"], reply_thread_ts
+            ), runtime.lock(conversation):
                 try:
                     answer = await run_turn(
                         conversation,
@@ -1028,6 +1173,7 @@ async def _thread_context(
         thread_ts=thread_ts,
         current_ts=current_ts,
         agent_user_id=bot_user_id,
+        agent_name=assistant_name(runtime.settings, runtime.db),
         limit=20,
         keep=8,
         name_of=lambda uid: _user_name(client, uid),
@@ -1044,6 +1190,7 @@ async def _channel_context(
         channel,
         current_ts=current_ts,
         agent_user_id=bot_user_id,
+        agent_name=assistant_name(runtime.settings, runtime.db),
         limit=20,
         keep=6,
         name_of=lambda uid: _user_name(client, uid),
@@ -1264,7 +1411,7 @@ async def _handle_channel(
     posted = False
     try:
         try:
-            async with runtime.lock(conversation):
+            async with boi_typing(channel, reply_thread_ts), runtime.lock(conversation):
                 answer = await run_turn(
                     conversation,
                     runtime.agent.reply(

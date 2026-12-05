@@ -106,7 +106,7 @@ def _connection_lines(db: Any, settings: Any) -> str:
     else:
         mac_state = "not set"
     boi_state = (
-        f"connected as {assistant_name(settings)}"
+        f"connected as {assistant_name(settings, db)}"
         if runtime.user_client is not None
         else "not set"
     )

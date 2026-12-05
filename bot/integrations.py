@@ -296,7 +296,7 @@ def setup_status_text(
         )
 
     boi_state = (
-        f"connected as {assistant_name(settings)}"
+        f"connected as {assistant_name(settings, db)}"
         if assistant_identity
         else "not configured (SLACK_USER_TOKEN in the server env)"
     )
@@ -389,7 +389,7 @@ def prompt_integration_lines(
         f"- Google Workspace (Calendar, Gmail, Drive, Docs, Sheets, Slides, Tasks, Contacts, Search Console, Analytics): {google_state}\n"
         f"- Mac companion link (volume, apps, clipboard, lock/sleep, shell): {mac_state}\n"
         f"- Email (IMAP): {email_state}\n"
-        f"- Boi personal user account ({assistant_name(settings)} / SLACK_USER_TOKEN): "
+        f"- Boi personal user account ({assistant_name(settings, db)} / SLACK_USER_TOKEN): "
         f"{'connected' if assistant_identity else 'not configured (server env only)'}\n"
         f"- Posting in the owner's name: {owner_state}\n"
         f"- models: bot app `{bot_model}`, Boi `{assistant_model}`"

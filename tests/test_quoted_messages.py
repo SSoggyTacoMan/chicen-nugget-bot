@@ -84,6 +84,36 @@ def test_message_text_keeps_own_text_and_quote():
     )
 
 
+def test_conversation_lines_recognizes_a_customized_bot_username():
+    class FakeClient:
+        async def conversations_replies(self, **kwargs):
+            return {
+                "messages": [
+                    {"user": "U_SSOGGY", "ts": "1.1", "text": "what do you think"},
+                    {
+                        "bot_id": "B1",
+                        "username": "Chicen Nugget Boi",
+                        "ts": "1.2",
+                        "text": "the alias is fine",
+                    },
+                    {"user": "U_SSOGGY", "ts": "1.3", "text": "and the other one?"},
+                ]
+            }
+
+    lines, humans, boi_last = asyncio.run(
+        conversation_lines(
+            FakeClient(),
+            "C_HQ",
+            thread_ts="1.1",
+            agent_user_id="U_BOI",
+            agent_name="Chicen Nugget Boi",
+        )
+    )
+    assert humans == 1
+    assert boi_last is False
+    assert "you: the alias is fine" in lines
+
+
 def test_conversation_lines_includes_quoted_text():
     class FakeClient:
         async def conversations_replies(self, **kwargs):

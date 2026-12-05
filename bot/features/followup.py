@@ -55,6 +55,7 @@ async def conversation_lines(
     thread_ts: str | None = None,
     current_ts: str | None = None,
     agent_user_id: str = "",
+    agent_name: str = "",
     limit: int = 20,
     keep: int = 8,
     name_of: NameOf | None = None,
@@ -64,6 +65,8 @@ async def conversation_lines(
     Returns the oldest-to-newest lines, how many humans spoke, and whether the
     calling identity spoke last. `name_of` resolves display names; without it
     people are written as `<@U123>` mentions, which the model reads fine.
+    `agent_name` also recognizes a bot-app message customized to look like Boi,
+    which has a `username` but no Boi user id.
     """
     if not client or not channel:
         return [], 0, False
@@ -99,6 +102,7 @@ async def conversation_lines(
     lines: list[str] = []
     humans: set[str] = set()
     agent_last = False
+    wanted_name = (agent_name or "").strip().casefold()
     for message in ordered:
         if current_ts and message.get("ts") == current_ts:
             continue
@@ -110,7 +114,11 @@ async def conversation_lines(
         if not text:
             continue
         user_id = message.get("user") or ""
-        if user_id and user_id == agent_user_id:
+        username = str(message.get("username") or "").strip().casefold()
+        is_agent = bool(user_id and user_id == agent_user_id) or bool(
+            wanted_name and username == wanted_name
+        )
+        if is_agent:
             lines.append(f"you: {text[:200]}")
         elif user_id and name_of is not None:
             lines.append(f"{await name_of(user_id)}: {text[:200]}")
@@ -118,9 +126,9 @@ async def conversation_lines(
             lines.append(f"<@{user_id}>: {text[:200]}")
         else:
             lines.append(text[:200])
-        if user_id and user_id != agent_user_id:
+        if user_id and not is_agent:
             humans.add(user_id)
-        agent_last = bool(user_id) and user_id == agent_user_id
+        agent_last = is_agent
     return lines[-keep:], len(humans), agent_last
 
 

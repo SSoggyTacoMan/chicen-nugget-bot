@@ -23,9 +23,12 @@ import aiohttp
 from slack_sdk.web.async_client import AsyncWebClient
 
 from bot.ai.limits import user_retry_after
+from bot.boi_delivery import post_as_boi
+from bot.features import control as control_channel
 from bot.features import mutes
 from bot.features.bans import is_banned
 from bot.features.followup import BOI_RE, conversation_lines, looks_like_followup
+from bot.identity import assistant_name
 from bot.runtime import runtime
 from bot.slack_api import fetch_slack_images, message_text, transcribe_slack_audio
 from bot.utils.text import (
@@ -370,6 +373,9 @@ class UserGateway:
 
         channel = event.get("channel") or ""
         text = (event.get("text") or "").strip()
+        if control_channel.is_control_channel(channel):
+            # The bot app owns every message in the private control room.
+            return
         if has_owner_signature(text) and sender_id == runtime.settings.owner_user_id:
             return
         if is_ignored_message(text):
@@ -512,6 +518,7 @@ class UserGateway:
                 thread_ts=thread_ts,
                 current_ts=event.get("ts"),
                 agent_user_id=self.user_id or runtime.user_id or "",
+                agent_name=assistant_name(runtime.settings, runtime.db),
                 limit=20 if thread_ts else 12,
                 keep=4,
             )
@@ -556,18 +563,32 @@ class UserGateway:
                 max_fragments=max_fragments,
             )
             for index, chunk in enumerate(chunks):
-                try:
-                    await self.user_client.chat_postMessage(
-                        channel=channel,
-                        text=chunk,
+                delivered = None
+                if not is_dm:
+                    # Channels and group DMs are delivered by the bot app under
+                    # Boi's name and avatar. The user client is the fallback for
+                    # places the app cannot reach.
+                    delivered = await post_as_boi(
+                        runtime.client,
+                        channel,
+                        chunk,
                         thread_ts=reply_thread_ts,
-                        unfurl_links=False,
-                        unfurl_media=False,
                     )
-                    if index + 1 < len(chunks) and delay > 0:
-                        await asyncio.sleep(delay)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("failed to post user reply to %s: %s", channel, exc)
+                if delivered is None:
+                    try:
+                        delivered = await self.user_client.chat_postMessage(
+                            channel=channel,
+                            text=chunk,
+                            thread_ts=reply_thread_ts,
+                            unfurl_links=False,
+                            unfurl_media=False,
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning(
+                            "failed to post user reply to %s: %s", channel, exc
+                        )
+                if delivered is not None and index + 1 < len(chunks) and delay > 0:
+                    await asyncio.sleep(delay)
         await self._release(channel, msg_ts)
         if followup and thread_ts:
             _last_thread[(channel, thread_ts)] = time.monotonic()
@@ -604,6 +625,7 @@ class UserGateway:
             thread_ts=thread_ts,
             current_ts=ts,
             agent_user_id=self.user_id or runtime.user_id or "",
+            agent_name=assistant_name(runtime.settings, runtime.db),
         )
         named = _looks_named(text)
         if (

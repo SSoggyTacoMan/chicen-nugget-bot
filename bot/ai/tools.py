@@ -7919,7 +7919,7 @@ class Toolbox:
             "git add -A && "
             "git -c core.hooksPath=/dev/null "
             "-c user.email=boi@localhost "
-            f"-c user.name={shlex.quote(assistant_name(ctx.settings))} "
+            f"-c user.name={shlex.quote(assistant_name(ctx.settings, ctx.db))} "
             f"commit --no-verify -m {shlex.quote(message)}",
             timeout=60,
         )

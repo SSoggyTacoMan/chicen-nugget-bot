@@ -1,0 +1,195 @@
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from bot.db import Database
+from bot.features import control
+from bot.runtime import runtime
+
+
+def test_control_channel_id_prefers_db_and_honours_off(tmp_path):
+    db = Database(str(tmp_path / "control.db"))
+    db.init()
+    try:
+        settings = SimpleNamespace(control_channel_id="C_ENV")
+        assert control.control_channel_id(db, settings) == "C_ENV"
+        db.kv_set(control.CONTROL_KEY, "C_DB")
+        assert control.control_channel_id(db, settings) == "C_DB"
+        assert control.is_control_channel("C_DB", db, settings)
+        assert not control.is_control_channel("C_ENV", db, settings)
+        db.kv_set(control.CONTROL_KEY, "off")
+        assert control.control_channel_id(db, settings) == ""
+    finally:
+        db.close()
+
+
+def test_control_create_makes_a_private_room_with_the_owner_and_boi(tmp_path):
+    db = Database(str(tmp_path / "control_create.db"))
+    db.init()
+    client = AsyncMock()
+    client.conversations_create = AsyncMock(
+        return_value={"channel": {"id": "C_CTRL", "name": "nugget-control"}}
+    )
+    old = (runtime.db, runtime.settings, runtime.user_id, runtime.client)
+    runtime.db = db
+    runtime.settings = SimpleNamespace(
+        owner_user_id="U_OWNER",
+        control_channel_id="",
+        boi_name="Chicen Nugget Boi",
+    )
+    runtime.user_id = "U_BOI"
+    runtime.client = client
+    command = {"user_id": "U_OWNER", "channel_id": "D1", "text": "create"}
+    try:
+        with patch("bot.features.control.post_as_boi", AsyncMock()) as welcome, patch(
+            "bot.features.control.post_ephemeral", AsyncMock()
+        ):
+            asyncio.run(control.cmd_control(AsyncMock(), command, client))
+
+        client.conversations_create.assert_awaited_once_with(
+            name="nugget-control", is_private=True
+        )
+        assert client.conversations_invite.await_count == 2
+        assert client.conversations_invite.await_args_list[0].kwargs == {
+            "channel": "C_CTRL",
+            "users": "U_OWNER",
+        }
+        assert client.conversations_invite.await_args_list[1].kwargs == {
+            "channel": "C_CTRL",
+            "users": "U_BOI",
+        }
+        client.conversations_setTopic.assert_awaited_once()
+        welcome.assert_awaited_once()
+        assert db.kv_get(control.CONTROL_KEY) == "C_CTRL"
+    finally:
+        runtime.db, runtime.settings, runtime.user_id, runtime.client = old
+        db.close()
+
+
+def test_control_off_clears_the_env_fallback(tmp_path):
+    db = Database(str(tmp_path / "control_off.db"))
+    db.init()
+    client = AsyncMock()
+    old = (runtime.db, runtime.settings)
+    runtime.db = db
+    runtime.settings = SimpleNamespace(
+        owner_user_id="U_OWNER", control_channel_id="C_ENV", boi_name="Boi"
+    )
+    command = {"user_id": "U_OWNER", "channel_id": "D1", "text": "off"}
+    try:
+        db.kv_set(control.CONTROL_KEY, "C_CTRL")
+        with patch("bot.features.control.post_ephemeral", AsyncMock()):
+            asyncio.run(control.cmd_control(AsyncMock(), command, client))
+        assert control.control_channel_id(db, runtime.settings) == ""
+    finally:
+        runtime.db, runtime.settings = old
+        db.close()
+
+
+def test_control_is_owner_only(tmp_path):
+    db = Database(str(tmp_path / "control_owner.db"))
+    db.init()
+    client = AsyncMock()
+    old = (runtime.db, runtime.settings)
+    runtime.db = db
+    runtime.settings = SimpleNamespace(
+        owner_user_id="U_OWNER", control_channel_id="", boi_name="Boi"
+    )
+    command = {"user_id": "U_GUEST", "channel_id": "D1", "text": "create"}
+    try:
+        with patch("bot.features.control.post_ephemeral", AsyncMock()) as say:
+            asyncio.run(control.cmd_control(AsyncMock(), command, client))
+        assert "only the owner" in say.await_args.args[3]
+        client.conversations_create.assert_not_awaited()
+    finally:
+        runtime.db, runtime.settings = old
+        db.close()
+
+
+def test_on_message_routes_the_control_channel_to_the_control_handler(tmp_path):
+    from bot.features.agent import on_message
+
+    db = Database(str(tmp_path / "control_route.db"))
+    db.init()
+    db.kv_set(control.CONTROL_KEY, "C_CTRL")
+    old = (runtime.db, runtime.settings, runtime.agent, runtime.bot_user_id, runtime.user_id)
+    runtime.db = db
+    runtime.settings = SimpleNamespace(
+        owner_user_id="U_OWNER",
+        control_channel_id="",
+        boi_name="Boi",
+        ai_enabled=True,
+        is_admin=lambda _user: False,
+    )
+    runtime.agent = object()
+    runtime.bot_user_id = "U_BOT"
+    runtime.user_id = "U_BOI"
+    try:
+        with patch(
+            "bot.features.agent._handle_control_message", AsyncMock()
+        ) as handler:
+            asyncio.run(
+                on_message(
+                    {
+                        "channel": "C_CTRL",
+                        "channel_type": "group",
+                        "user": "U_OWNER",
+                        "text": "hello",
+                        "ts": "1.0",
+                    },
+                    AsyncMock(),
+                )
+            )
+        handler.assert_awaited_once()
+    finally:
+        runtime.db, runtime.settings, runtime.agent, runtime.bot_user_id, runtime.user_id = old
+        db.close()
+
+
+def test_control_message_uses_a_dm_like_turn_and_delivers_as_boi(tmp_path):
+    from bot.features.agent import _handle_control_message
+
+    db = Database(str(tmp_path / "control_turn.db"))
+    db.init()
+    client = AsyncMock()
+    agent = AsyncMock()
+    agent.reply = AsyncMock(return_value="control reply")
+    old = (runtime.db, runtime.settings, runtime.agent, runtime.client, runtime.user_id)
+    runtime.db = db
+    runtime.settings = SimpleNamespace(
+        owner_user_id="U_OWNER",
+        ai_enabled=True,
+        ai_allow_admins=False,
+        slack_bot_token="xoxb-test",
+        slack_user_cookie=None,
+    )
+    runtime.agent = agent
+    runtime.client = client
+    runtime.user_id = "U_BOI"
+    event = {
+        "channel": "C_CTRL",
+        "channel_type": "group",
+        "user": "U_OWNER",
+        "text": "hello",
+        "ts": "1.0",
+    }
+    try:
+        with patch("bot.features.agent.fetch_slack_images", AsyncMock(return_value=[])), patch(
+            "bot.features.agent.transcribe_slack_audio", AsyncMock(return_value=[])
+        ), patch(
+            "bot.features.agent._post_chunks", AsyncMock(return_value=["1.1"])
+        ) as send, patch(
+            "bot.features.agent.record_answer"
+        ):
+            asyncio.run(_handle_control_message(event, client))
+
+        kwargs = agent.reply.call_args.kwargs
+        assert kwargs["is_dm"] is True
+        assert kwargs["trigger"] == "dm"
+        assert kwargs["public_veto"] is False
+        assert kwargs["safety_review"] is False
+        send.assert_awaited_once()
+        assert send.await_args.args[1] == "C_CTRL"
+    finally:
+        runtime.db, runtime.settings, runtime.agent, runtime.client, runtime.user_id = old
+        db.close()

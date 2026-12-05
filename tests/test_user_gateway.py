@@ -994,3 +994,81 @@ def test_user_gateway_claim_failure_still_replies():
             runtime.agent, runtime.settings = old_agent, old_settings
 
     asyncio.run(run())
+
+
+def test_user_gateway_channel_reply_is_delivered_as_boi_by_the_app():
+    from types import SimpleNamespace
+
+    async def run():
+        bot_client = AsyncMock()
+        bot_client.token = "xoxb-test"
+        bot_client.chat_postMessage = AsyncMock(
+            return_value=SimpleNamespace(data={"ts": "201.001"})
+        )
+        user_client = AsyncMock()
+        user_client.token = "xoxc-test"
+        gw = UserGateway(
+            token="xoxc-test",
+            cookie="xoxd-test",
+            user_id="U_ALT",
+            user_client=user_client,
+        )
+        mock_agent = AsyncMock()
+        mock_agent.reply = AsyncMock(return_value="channel mention response")
+        old = (
+            runtime.agent,
+            runtime.db,
+            runtime.settings,
+            runtime.client,
+            runtime.user_id,
+            runtime.bot_user_id,
+        )
+        runtime.agent = mock_agent
+        runtime.db = MagicMock()
+        runtime.client = bot_client
+        runtime.user_id = "U_ALT"
+        runtime.bot_user_id = "U_BOT"
+        runtime.settings = MagicMock()
+        runtime.settings.owner_user_id = "U_OWNER"
+        runtime.settings.ai_enabled = True
+        runtime.settings.ai_allowed.return_value = True
+        event = {
+            "type": "message",
+            "channel": "C_TEST",
+            "user": "U_OWNER",
+            "text": "<@U_ALT> what do you think",
+            "ts": "201.002",
+            "thread_ts": "201.000",
+        }
+        try:
+            with patch(
+                "bot.boi_delivery.user_display",
+                AsyncMock(
+                    return_value={
+                        "username": "Chicen Nugget Boi",
+                        "icon_url": "https://example.com/boi.png",
+                    }
+                ),
+            ), patch("bot.user_gateway.fetch_slack_images", AsyncMock(return_value=[])), patch(
+                "bot.user_gateway.transcribe_slack_audio", AsyncMock(return_value=[])
+            ):
+                await gw._handle_event(event)
+
+            bot_client.chat_postMessage.assert_awaited_once()
+            kwargs = bot_client.chat_postMessage.call_args.kwargs
+            assert kwargs["text"] == "channel mention response"
+            assert kwargs["username"] == "Chicen Nugget Boi"
+            assert kwargs["icon_url"] == "https://example.com/boi.png"
+            assert kwargs["thread_ts"] == "201.000"
+            user_client.chat_postMessage.assert_not_awaited()
+        finally:
+            (
+                runtime.agent,
+                runtime.db,
+                runtime.settings,
+                runtime.client,
+                runtime.user_id,
+                runtime.bot_user_id,
+            ) = old
+
+    asyncio.run(run())

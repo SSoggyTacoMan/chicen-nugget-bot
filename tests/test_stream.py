@@ -94,3 +94,18 @@ def test_disabled_stream_never_touches_slack():
         client.chat_stopStream.assert_not_awaited()
 
     asyncio.run(main())
+
+
+def test_stream_is_off_when_boi_is_configured():
+    from bot.runtime import runtime
+
+    old = runtime.user_id
+    runtime.user_id = "U_BOI"
+    try:
+        db = MagicMock()
+        db.kv_get.return_value = "true"
+        assert stream_enabled(
+            db, _settings(), user_id="U_OWNER", trigger="dm", secret=None, thread_ts="1.1"
+        ) is False
+    finally:
+        runtime.user_id = old

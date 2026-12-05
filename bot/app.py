@@ -152,7 +152,7 @@ async def run() -> None:
             name_result = await sync_profile_name(
                 user_client,
                 runtime.user_id,
-                desired=assistant_name(settings),
+                desired=assistant_name(settings, db),
                 bot_name=settings.bot_name,
                 db=db,
             )

@@ -40,6 +40,8 @@ if something feels off, `/nugget doctor` is the first stop. it checks scopes, to
 - MCP servers: the owner can connect HTTPS MCP endpoints, cache their tool list, and let the model call read-only tools directly while mutating tools go through the approval card
 - opt-in native streaming: owner/admin threads can stream tool progress and the final answer into Slack, with a normal-post fallback if the stream expires
 - posting in the owner's name, either as a customized bot message or from their real account
+- one visible chat identity: replies in channels, group DMs and the bot app's DMs are delivered by the bot app under Boi's name and avatar, while Boi still provides typing and the 1:1 user DM
+- an owner-only private control channel with both bots, answered like a DM (`/nugget control create`)
 - jev, a small classifier that decides whether an unaddressed message deserves a reply
 - images, charts, powerpoint decks, recaps and polls
 - custom workspace and standard emoji export: `/nugget emoji export :peak:` or `:bald_man:` sends a downloadable png, privately in channels and as a normal file in DMs
@@ -66,9 +68,15 @@ the accounts are separate tokens, but they share the same code, database and too
 
 boi connects to `wss://wss-primary.slack.com` with a browser session token (`xoxc-...`) and matching cookie (`xoxd-...`). that's not an app token and there's no oauth install.
 
-keep the two identities visually distinct. the bot app shows Slack's `APP` badge and is named `Chicen Nugget Bot`; boi is a normal user account with no badge, and its display name defaults to `Chicen Nugget Boi`. set `BOI_NAME` to change that default, or run `/nugget boi name <name>` to rename the live account. `/nugget boi` shows both identities and their ids. on startup the bot repairs an account that still carries the bot app's exact name; a custom name you picked is left alone.
+keep the two identities visually distinct. the bot app shows Slack's `APP` badge and is named `Chicen Nugget Bot`; boi's own user account has no badge, and its display name defaults to `Chicen Nugget Boi`. set `BOI_NAME` to change that default, or run `/nugget boi name <name>` to rename the live account. the chat rename is stored in SQLite, so the prompt and `/nugget accounts` follow it. `/nugget boi` shows both identities and their ids. on startup the bot repairs an account that still carries the bot app's name; a custom name you picked is left alone.
 
 the `Sent by` line under an owner-name post is a disclosure, not a second bot: it names the identity that actually composed the message. the app credits itself, boi credits itself. it never means both accounts sent it.
+
+chat replies use one visible identity. in channels, group DMs, the bot app's own DMs and the private control channel, the **bot app sends the final message under Boi's name and avatar** (`chat:write.customize`). that keeps the app's feature set and badge but reads as Boi. the Boi user account still sends typing indicators and carries the user session for search, presence and a 1:1 DM with Boi. that 1:1 DM is the exception: only the Boi account can post there. native streaming is off while Boi is configured because Slack's stream API cannot carry the custom name.
+
+### control channel
+
+`/nugget control create` makes a private channel with you, the bot app and Boi, and remembers it. every message there is answered like a DM, with no mention needed. use `/nugget control set #channel` for an existing private channel, `/nugget control status` to see it, and `/nugget control off` to stop treating it specially. `CONTROL_CHANNEL_ID` is the env fallback for a fresh host.
 
 you can split the credentials: `SLACK_USER_TOKEN` (ideally `xoxp`) handles api calls and search, while `SLACK_WEB_TOKEN` + `SLACK_WEB_COOKIE` handle presence and typing. if the web pair is empty, boi falls back to the user token and cookie.
 
@@ -568,7 +576,7 @@ the gated set is GitHub writes, non-GET/HEAD/OPTIONS `api_request`, `forget`, sa
 
 ## native streaming
 
-off by default. `/nugget config stream_replies on` lets owner/admin turns in an existing thread use Slack's `chat.startStream`/`chat.appendStream`/`chat.stopStream`: tool steps appear as italic progress lines, and the final answer is delivered by `stopStream`. Secrets chats never stream, and ambient/follow-up turns stay quiet.
+off by default. `/nugget config stream_replies on` lets owner/admin turns in an existing thread use Slack's `chat.startStream`/`chat.appendStream`/`chat.stopStream`: tool steps appear as italic progress lines, and the final answer is delivered by `stopStream`. Secrets chats never stream, and ambient/follow-up turns stay quiet. streaming turns off while Boi is configured, because Slack's stream API cannot show Boi's custom name/avatar.
 
 streaming uses `chat:write`; the start/stop calls pass the workspace and user ids, which Slack needs for stream ownership. the fallback is the important part. if `startStream` fails, the turn uses the normal progress message and posts normally. if `stopStream` fails after the stream started, the placeholder is deleted and the caller posts the answer with `chat.postMessage`, once. gorkie's own TODO documents Slack expiring long streams; this wrapper treats streaming as presentation, not delivery.
 
