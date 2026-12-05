@@ -96,7 +96,13 @@ def test_missing_scopes_names_the_unticked_permissions():
         "https://www.googleapis.com/auth/calendar "
         "https://www.googleapis.com/auth/gmail.modify"
     )
-    assert google_oauth.missing_scopes(granted) == ["Drive", "Tasks"]
+    assert google_oauth.missing_scopes(granted) == [
+        "Drive",
+        "Tasks",
+        "Contacts",
+        "Search Console",
+        "Analytics",
+    ]
     assert google_oauth.missing_scopes("") == []
     assert google_oauth.missing_scopes(" ".join(google_oauth.SCOPES)) == []
 
@@ -136,6 +142,10 @@ def test_fetch_identity_reports_email_and_calendar(monkeypatch):
         "docs": True,
         "sheets": True,
         "tasks": True,
+        "slides": True,
+        "contacts": True,
+        "searchconsole": True,
+        "analytics": True,
     }
 
 

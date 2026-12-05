@@ -1,5 +1,8 @@
 import asyncio
+import base64
+import email
 import json
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -9,6 +12,7 @@ from bot.ai.tools import (
     ToolContext,
     Toolbox,
     _docs_text,
+    _free_slots,
     _google_api_error,
     _task_due,
 )
@@ -32,6 +36,7 @@ def _context(*, is_owner=True, is_admin=True, approval_token=""):
         google_client_id=None,
         google_client_secret=None,
         google_redirect_uri="http://localhost:9876/oauth2callback",
+        google_api_key="test-google-key",
         admin_private_access=False,
     )
     return ToolContext(
@@ -304,7 +309,431 @@ def test_new_google_tools_require_approval_for_writes():
 
     assert approvals.approval_reason("google_docs", {"action": "read"}) is None
     assert approvals.approval_reason("google_docs", {"action": "create"}) == "create a Google Doc"
+    assert approvals.approval_reason("google_calendar", {"action": "rsvp"}) == "rsvp a calendar event"
+    assert (
+        approvals.approval_reason("google_slides", {"action": "create"})
+        == "create a Google Slides deck"
+    )
+    assert approvals.approval_reason("google_slides", {"action": "read"}) is None
     assert approvals.approval_reason("google_sheets", {"action": "update"}) == "update a Google Sheet"
     assert approvals.approval_reason("google_tasks", {"action": "add"}) == "add a Google Task"
     assert approvals.approval_reason("google_drive", {"action": "upload"}) == "upload a Drive file"
     assert approvals.approval_reason("google_drive", {"action": "search"}) is None
+
+
+def test_free_slots_skips_weekends_and_busy_blocks():
+    tz = timezone.utc
+    now = datetime(2026, 12, 7, 9, 0, tzinfo=tz)  # Monday
+    busy = [
+        (
+            datetime(2026, 12, 7, 10, 0, tzinfo=tz),
+            datetime(2026, 12, 7, 11, 0, tzinfo=tz),
+        )
+    ]
+    slots = _free_slots(
+        now,
+        days=2,
+        duration=30,
+        start_hour=9,
+        end_hour=18,
+        blocks=busy,
+        tz=tz,
+    )
+    assert "2026-12-07T09:00+00:00" in slots
+    assert all(slot.startswith("2026-12-07") for slot in slots)
+    assert not any(slot.startswith("2026-12-07T10:") for slot in slots)
+    saturday = datetime(2026, 12, 5, 9, 0, tzinfo=tz)
+    assert (
+        _free_slots(
+            saturday,
+            days=1,
+            duration=30,
+            start_hour=9,
+            end_hour=18,
+            blocks=[],
+            tz=tz,
+        )
+        == []
+    )
+
+
+def test_google_calendar_rsvp_updates_self_response():
+    ctx = _context(approval_token="approved")
+    box = _box(ctx)
+    patches = []
+
+    async def fake_get(self, url, *args, **kwargs):
+        return FakeResponse(
+            200,
+            {
+                "summary": "Standup",
+                "attendees": [
+                    {"email": "me@example.com", "self": True, "responseStatus": "needsAction"},
+                    {"email": "you@example.com"},
+                ],
+            },
+        )
+
+    async def fake_patch(self, url, *args, **kwargs):
+        patches.append(kwargs.get("json"))
+        return FakeResponse(200, {})
+
+    with patch.object(httpx.AsyncClient, "get", new=fake_get), patch.object(
+        httpx.AsyncClient, "patch", new=fake_patch
+    ):
+        result = asyncio.run(
+            box.execute(
+                "google_calendar",
+                {"action": "rsvp", "event_id": "e1", "response": "accepted"},
+                ctx,
+            )
+        )
+
+    assert "rsvp'd accepted to 'Standup'" in result
+    assert patches[0]["attendees"][0]["responseStatus"] == "accepted"
+
+
+def test_gmail_reply_threads_and_sets_headers():
+    ctx = _context(approval_token="approved")
+    box = _box(ctx)
+    sent = {}
+
+    async def fake_get(self, url, *args, **kwargs):
+        return FakeResponse(
+            200,
+            {
+                "threadId": "th1",
+                "payload": {
+                    "headers": [
+                        {"name": "Subject", "value": "Hi"},
+                        {"name": "From", "value": "Alice <alice@example.com>"},
+                        {"name": "Message-ID", "value": "<m1@example.com>"},
+                        {"name": "References", "value": "<m0@example.com>"},
+                    ]
+                },
+            },
+        )
+
+    async def fake_post(self, url, *args, **kwargs):
+        sent["url"] = url
+        sent["json"] = kwargs.get("json")
+        return FakeResponse(200, {"id": "m2"})
+
+    with patch.object(httpx.AsyncClient, "get", new=fake_get), patch.object(
+        httpx.AsyncClient, "post", new=fake_post
+    ):
+        result = asyncio.run(
+            box.execute(
+                "gmail",
+                {"action": "reply", "message_id": "m1", "body": "hello"},
+                ctx,
+            )
+        )
+
+    assert "replied to 'Re: Hi'" in result
+    assert sent["json"]["threadId"] == "th1"
+    parsed = email.message_from_bytes(base64.urlsafe_b64decode(sent["json"]["raw"]))
+    assert parsed["To"] == "alice@example.com"
+    assert parsed["Subject"] == "Re: Hi"
+    assert parsed["In-Reply-To"] == "<m1@example.com>"
+    assert "<m0@example.com> <m1@example.com>" == parsed["References"]
+
+
+def test_gmail_attachment_writes_into_sandbox():
+    ctx = _context(approval_token="approved")
+    box = _box(ctx)
+
+    async def fake_get(self, url, *args, **kwargs):
+        if "/attachments/" in url:
+            return FakeResponse(
+                200, {"data": base64.urlsafe_b64encode(b"hello").decode("ascii")}
+            )
+        return FakeResponse(
+            200,
+            {
+                "payload": {
+                    "parts": [
+                        {
+                            "filename": "a.txt",
+                            "mimeType": "text/plain",
+                            "body": {"attachmentId": "att1", "size": 5},
+                        }
+                    ]
+                }
+            },
+        )
+
+    sandbox = MagicMock()
+    sandbox.write_bytes.return_value = "wrote 5 bytes to a.txt"
+    with patch.object(httpx.AsyncClient, "get", new=fake_get), patch.object(
+        Toolbox, "_sandbox", return_value=sandbox
+    ):
+        result = asyncio.run(
+            box.execute(
+                "gmail",
+                {"action": "attachment", "message_id": "m1", "workspace": "work"},
+                ctx,
+            )
+        )
+
+    assert "saved 'a.txt'" in result
+    args = sandbox.write_bytes.call_args.args
+    assert args[0] == "work"
+    assert args[2] == b"hello"
+
+
+def test_google_contacts_search_returns_names_and_emails():
+    ctx = _context()
+    box = _box(ctx)
+
+    async def fake_get(self, url, *args, **kwargs):
+        if kwargs.get("params", {}).get("query") == "mom":
+            return FakeResponse(
+                200,
+                {
+                    "results": [
+                        {
+                            "person": {
+                                "names": [{"displayName": "Mom"}],
+                                "emailAddresses": [{"value": "mom@example.com"}],
+                            }
+                        }
+                    ]
+                },
+            )
+        return FakeResponse(200, {})
+
+    with patch.object(httpx.AsyncClient, "get", new=fake_get):
+        result = asyncio.run(
+            box.execute("google_contacts", {"query": "mom"}, ctx)
+        )
+
+    assert "Mom" in result
+    assert "mom@example.com" in result
+
+
+def test_google_slides_create_adds_titled_slides():
+    ctx = _context(approval_token="approved")
+    box = _box(ctx)
+    updates = []
+
+    async def fake_post(self, url, *args, **kwargs):
+        if url.endswith("/presentations"):
+            return FakeResponse(
+                200, {"presentationId": "p1", "slides": [{"objectId": "s0"}]}
+            )
+        updates.append(kwargs.get("json"))
+        return FakeResponse(200, {})
+
+    async def fake_get(self, url, *args, **kwargs):
+        return FakeResponse(
+            200,
+            {
+                "slides": [
+                    {
+                        "objectId": "s0",
+                        "pageElements": [
+                            {"objectId": "t0", "placeholder": {"type": "TITLE"}},
+                            {"objectId": "sub0", "placeholder": {"type": "SUBTITLE"}},
+                        ],
+                    },
+                    {
+                        "objectId": "s1",
+                        "pageElements": [
+                            {"objectId": "t1", "placeholder": {"type": "TITLE"}},
+                            {"objectId": "b1", "placeholder": {"type": "BODY"}},
+                        ],
+                    },
+                    {
+                        "objectId": "s2",
+                        "pageElements": [
+                            {"objectId": "t2", "placeholder": {"type": "TITLE"}},
+                            {"objectId": "b2", "placeholder": {"type": "BODY"}},
+                        ],
+                    },
+                ]
+            },
+        )
+
+    with patch.object(httpx.AsyncClient, "post", new=fake_post), patch.object(
+        httpx.AsyncClient, "get", new=fake_get
+    ):
+        result = asyncio.run(
+            box.execute(
+                "google_slides",
+                {
+                    "action": "create",
+                    "title": "Deck",
+                    "slides": [
+                        {"title": "One", "body": "Body"},
+                        {"title": "Two", "body": "More"},
+                    ],
+                },
+                ctx,
+            )
+        )
+
+    assert "created Google Slides deck 'Deck'" in result
+    assert len(updates[0]["requests"]) == 2
+    assert updates[0]["requests"][0]["createSlide"]["slideLayoutReference"][
+        "predefinedLayout"
+    ] == "TITLE_AND_BODY"
+    inserts = {
+        request["insertText"]["objectId"]: request["insertText"]["text"]
+        for request in updates[1]["requests"]
+    }
+    assert inserts == {
+        "t1": "One",
+        "b1": "Body",
+        "t2": "Two",
+        "b2": "More",
+    }
+
+
+def test_google_api_translate_and_travel_time():
+    ctx = _context()
+    box = _box(ctx)
+
+    async def fake_post(self, url, *args, **kwargs):
+        return FakeResponse(
+            200,
+            {
+                "data": {
+                    "translations": [
+                        {"translatedText": "hola", "detectedSourceLanguage": "en"}
+                    ]
+                }
+            },
+        )
+
+    async def fake_get(self, url, *args, **kwargs):
+        if "directions" in url:
+            return FakeResponse(
+                200,
+                {
+                    "status": "OK",
+                    "routes": [
+                        {
+                            "summary": "I-95",
+                            "legs": [
+                                {
+                                    "duration": {"text": "20 mins"},
+                                    "distance": {"text": "10 km"},
+                                }
+                            ],
+                        }
+                    ],
+                },
+            )
+        return FakeResponse(200, {})
+
+    with patch.object(httpx.AsyncClient, "post", new=fake_post), patch.object(
+        httpx.AsyncClient, "get", new=fake_get
+    ):
+        translated = asyncio.run(
+            box.execute(
+                "google_api",
+                {"action": "translate", "text": "hello", "to": "es"},
+                ctx,
+            )
+        )
+        travel = asyncio.run(
+            box.execute(
+                "google_api",
+                {
+                    "action": "travel_time",
+                    "origin": "A",
+                    "destination": "B",
+                },
+                ctx,
+            )
+        )
+
+    assert "hola" in translated
+    assert "20 mins" in travel
+    assert "I-95" in travel
+
+
+def test_google_search_console_queries():
+    ctx = _context()
+    box = _box(ctx)
+    posted = {}
+
+    async def fake_get(self, url, *args, **kwargs):
+        return FakeResponse(
+            200,
+            {"siteEntry": [{"siteUrl": "https://example.com/", "permissionLevel": "owner"}]},
+        )
+
+    async def fake_post(self, url, *args, **kwargs):
+        posted["url"] = url
+        posted["json"] = kwargs.get("json")
+        return FakeResponse(
+            200,
+            {
+                "rows": [
+                    {
+                        "keys": ["chicen nugget"],
+                        "clicks": 12,
+                        "impressions": 300,
+                        "ctr": 0.04,
+                        "position": 3.2,
+                    }
+                ]
+            },
+        )
+
+    with patch.object(httpx.AsyncClient, "get", new=fake_get), patch.object(
+        httpx.AsyncClient, "post", new=fake_post
+    ):
+        result = asyncio.run(
+            box.execute(
+                "google_search_console",
+                {"action": "queries", "days": 7},
+                ctx,
+            )
+        )
+
+    assert "chicen nugget" in result
+    assert "4.0" in result
+    assert posted["json"]["dimensions"] == ["query"]
+    assert posted["json"]["startDate"] == "7daysAgo"
+
+
+def test_google_analytics_traffic():
+    ctx = _context()
+    box = _box(ctx)
+    posted = {}
+
+    async def fake_post(self, url, *args, **kwargs):
+        posted["url"] = url
+        posted["json"] = kwargs.get("json")
+        return FakeResponse(
+            200,
+            {
+                "rows": [
+                    {
+                        "dimensionValues": [{"value": "/"}],
+                        "metricValues": [
+                            {"value": "40"},
+                            {"value": "22"},
+                            {"value": "55"},
+                        ],
+                    }
+                ]
+            },
+        )
+
+    with patch.object(httpx.AsyncClient, "post", new=fake_post):
+        result = asyncio.run(
+            box.execute(
+                "google_analytics",
+                {"action": "traffic", "property_id": "properties/123", "days": 7},
+                ctx,
+            )
+        )
+
+    assert "/" in result
+    assert "40" in result
+    assert posted["url"].endswith("/properties/123:runReport")
+    assert posted["json"]["dateRanges"][0]["startDate"] == "7daysAgo"

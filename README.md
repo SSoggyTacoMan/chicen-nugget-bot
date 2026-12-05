@@ -282,14 +282,16 @@ google uses a desktop oauth client so it works on a headless vps:
 1. open the [google auth platform](https://console.cloud.google.com/auth/overview). if your console offers **personal mode** ([onboarding page](https://console.cloud.google.com/auth/overview/personal)), use it: it creates the project and oauth client in one step and skips verification, the unverified-app screen and the 7-day refresh-token expiry.
 2. otherwise finish the app setup with audience **external**, then add your gmail address under [audience → test users](https://console.cloud.google.com/auth/audience). testing works but google expires test-user grants after 7 days, so you will reconnect weekly with `/nugget setup google link`.
 3. create an oauth client of type **desktop app** and copy the client id and secret (google shows the secret once).
-4. in that project, enable the [calendar](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com), [gmail](https://console.cloud.google.com/apis/library/gmail.googleapis.com), [drive](https://console.cloud.google.com/apis/library/drive.googleapis.com), [docs](https://console.cloud.google.com/apis/library/docs.googleapis.com), [sheets](https://console.cloud.google.com/apis/library/sheets.googleapis.com) and [tasks](https://console.cloud.google.com/apis/library/tasks.googleapis.com) apis.
+4. in that project, enable the [calendar](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com), [gmail](https://console.cloud.google.com/apis/library/gmail.googleapis.com), [drive](https://console.cloud.google.com/apis/library/drive.googleapis.com), [docs](https://console.cloud.google.com/apis/library/docs.googleapis.com), [sheets](https://console.cloud.google.com/apis/library/sheets.googleapis.com), [tasks](https://console.cloud.google.com/apis/library/tasks.googleapis.com), [slides](https://console.cloud.google.com/apis/library/slides.googleapis.com), [people](https://console.cloud.google.com/apis/library/people.googleapis.com), [search console](https://console.cloud.google.com/apis/library/searchconsole.googleapis.com) and [analytics](https://console.cloud.google.com/apis/library/analyticsdata.googleapis.com) apis.
 5. run `/nugget setup google`, paste the client id and secret, then open the auth link on your own machine. desktop clients need no redirect uri entry; `http://localhost:9876/oauth2callback` works automatically.
 6. leave every scope checkbox ticked, then approve. google redirects to localhost and shows an error page; copy the full url from the address bar and paste it into the modal.
 7. the bot exchanges the code server-side and stores a refresh token. it checks each API immediately and names whichever one failed. `/nugget setup google test` re-runs those checks later.
 
-the tools cover calendar, gmail, drive, docs, sheets and tasks: `google_calendar`, `gmail`, `google_drive` (search, read, upload from a URL or text, share a link), `google_docs` (create, append, read), `google_sheets` (read a range, append rows, update cells, create) and `google_tasks` (list, add, complete, delete).
+the tools cover calendar, gmail, drive, docs, sheets, slides, tasks and contacts: `google_calendar` (agenda, calendars, create/update/delete, recurrence, reminders, Meet links, RSVP, free/busy, free-slot search), `gmail` (search, read, send, reply in-thread, drafts, labels, stars, archive, attachments into a sandbox), `google_drive` (search, read, upload from a URL/text, share), `google_docs` (create, append, read), `google_sheets` (read, append, update, create), `google_slides` (read, create with title/body slides), `google_tasks` (list, add, complete, delete), `google_contacts` (search a contact for an email), `google_search_console` (sites, top queries/pages) and `google_analytics` (GA4 top pages or realtime users; needs a property id).
 
-scopes: `calendar`, `gmail.modify`, `drive`, `tasks` (Docs and Sheets are reached through the Drive scope; the account address comes from the gmail profile). to revoke, remove the app from your google account and run `/nugget setup disconnect google`.
+scopes: `calendar`, `gmail.modify`, `drive`, `tasks`, `contacts.readonly`, `webmasters.readonly`, `analytics.readonly` (Docs, Sheets and Slides are reached through the Drive scope; the account address comes from the gmail profile). to revoke, remove the app from your google account and run `/nugget setup disconnect google`.
+
+a separate **Google API key** (`GOOGLE_API_KEY`, or the field under `/nugget setup apis`) enables `google_api`: YouTube channel stats and latest video, Maps travel time and place search, Translate, and Books. enable YouTube Data API v3, Directions API, Places API, Cloud Translation API and Books API in the same cloud project, then create the key under Credentials.
 
 ### mac
 
@@ -339,7 +341,7 @@ imap works with gmail and fastmail app passwords. use an app password, not your 
 
 ### api keys
 
-`/nugget setup apis` stores optional tokens for vercel, cloudflare, notion, linear, sentry, resend, openai and anthropic. boi can call them with `api_request`, using the service's real docs for path and body. tokens live in sqlite and are never echoed back.
+`/nugget setup apis` stores optional tokens for vercel, cloudflare, notion, linear, sentry, resend, openai and anthropic. boi can call them with `api_request`, using the service's real docs for path and body. tokens live in sqlite and are never echoed back. the same modal also takes a **Google API key** for `google_api` (YouTube, Maps, Translate, Books).
 
 env fallbacks: `VERCEL_TOKEN`, `CLOUDFLARE_API_TOKEN`, `NOTION_TOKEN`, `LINEAR_API_KEY`, `SENTRY_AUTH_TOKEN`, `RESEND_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`.
 

@@ -114,11 +114,20 @@ def approval_reason(
             return "change the Mac volume"
         return None
     if name == "gmail":
-        if action in {"send", "archive", "mark_read", "mark_unread"}:
+        if action in {
+            "send",
+            "reply",
+            "archive",
+            "mark_read",
+            "mark_unread",
+            "label",
+            "star",
+            "unstar",
+        }:
             return f"{action or 'change'} email"
         return None
     if name == "google_calendar":
-        if action in {"create", "update", "delete"}:
+        if action in {"create", "update", "delete", "rsvp"}:
             return f"{action} a calendar event"
         return None
     if name == "google_drive":
@@ -128,6 +137,10 @@ def approval_reason(
     if name == "google_docs":
         if action in {"create", "append"}:
             return f"{action} a Google Doc"
+        return None
+    if name == "google_slides":
+        if action == "create":
+            return "create a Google Slides deck"
         return None
     if name == "google_sheets":
         if action in {"create", "append", "update"}:

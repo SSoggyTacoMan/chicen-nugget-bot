@@ -22,6 +22,7 @@ from bot.api_keys import API_SERVICES, api_token, save_api_token
 from bot.google_oauth import (
     API_ENABLE_URLS,
     API_LABELS,
+    API_SHORT_LABELS,
     GoogleOAuthError,
     build_auth_url,
     check_apis,
@@ -896,10 +897,11 @@ def _google_usage() -> str:
         "• `/nugget setup google link` - resend the authorization link\n"
         "• `/nugget setup google code` - paste the redirected URL or code\n"
         "• `/nugget setup google test` - check the connected Google APIs\n\n"
-        "scopes: Calendar, Gmail, Drive, Tasks. Docs and Sheets ride on the Drive "
-        "scope, so you get all of them with one checkbox. use an *External* app in "
-        "*Testing* with your Gmail added as a test user, or *Personal* mode if your "
-        "console offers it; enable each API in the same project."
+        "scopes: Calendar, Gmail, Drive, Tasks, Contacts, Search Console, Analytics. "
+        "Docs, Sheets and Slides ride on the Drive scope, so you get them with one "
+        "checkbox. use an *External* app in *Testing* with your Gmail added as a test "
+        "user, or *Personal* mode if your console offers it; enable each API in the "
+        "same project."
     )
 
 
@@ -1012,8 +1014,12 @@ def _google_credentials_modal() -> dict[str, Any]:
             f"<{API_ENABLE_URLS['gmail']}|Gmail>, "
             f"<{API_ENABLE_URLS['drive']}|Drive>, "
             f"<{API_ENABLE_URLS['docs']}|Docs>, "
-            f"<{API_ENABLE_URLS['sheets']}|Sheets> and "
-            f"<{API_ENABLE_URLS['tasks']}|Tasks>.\n"
+            f"<{API_ENABLE_URLS['sheets']}|Sheets>, "
+            f"<{API_ENABLE_URLS['tasks']}|Tasks>, "
+            f"<{API_ENABLE_URLS['slides']}|Slides>, "
+            f"<{API_ENABLE_URLS['contacts']}|People>, "
+            f"<{API_ENABLE_URLS['searchconsole']}|Search Console> and "
+            f"<{API_ENABLE_URLS['analytics']}|Analytics>.\n"
             "5. paste both values below\n\n"
             "*Desktop app* clients need no redirect URI: "
             f"`{redirect}` works as-is, and Google shows no field for it.\n"
@@ -1118,7 +1124,7 @@ async def _send_google_link(client, user_id: str) -> tuple[bool, str]:
             "elements": [
                 {
                     "type": "mrkdwn",
-                    "text": f"redirect URI: `{redirect}` · scopes: calendar, gmail, drive, tasks",
+                    "text": f"redirect URI: `{redirect}` · scopes: calendar, gmail, drive, tasks, contacts, search console, analytics",
                 }
             ],
         },
@@ -1234,7 +1240,7 @@ async def _complete_google_code(client, user_id: str, raw: str) -> str:
     who = f" as {email}" if email else ""
     lines = [f"google workspace connected{who}."]
     summary = " · ".join(
-        f"{name} {'works' if check.get('ok') else 'failed'}"
+        f"{API_SHORT_LABELS.get(name, name)} {'works' if check.get('ok') else 'failed'}"
         for name, check in checks.items()
     )
     if summary:
@@ -1248,7 +1254,7 @@ async def _complete_google_code(client, user_id: str, raw: str) -> str:
     missing = [
         label
         for label in missing_scopes(tokens.get("scope", ""))
-        if label.lower() not in {name for name, _ in broken}
+        if label.lower().replace(" ", "") not in {name for name, _ in broken}
     ]
     if missing:
         lines.append(
@@ -1818,7 +1824,16 @@ def _integration_modal(integration: str) -> dict[str, Any] | None:
                 _note(
                     "optional tokens for the generic `api_request` tool. leave a field "
                     "blank to keep it, or enter `-` to clear it. tokens are stored in "
-                    "SQLite and never echoed back."
+                    "SQLite and never echoed back.\n"
+                    "the Google API key enables YouTube channel stats, Maps travel time "
+                    "and places, Translate, and Books. enable those APIs in the same "
+                    "Google Cloud project, then create an API key under Credentials."
+                ),
+                _input(
+                    "google_api_key",
+                    "Google API key (YouTube, Maps, Translate, Books)",
+                    placeholder="AIza...",
+                    max_length=500,
                 ),
                 _input("vercel", "Vercel token", placeholder="vercel_...", max_length=500),
                 _input("cloudflare", "Cloudflare API token", placeholder="cloudflare token", max_length=500),
@@ -1969,6 +1984,17 @@ async def on_apis_submit(ack, body, view, client) -> None:
             saved.append(str(preset["label"]))
         else:
             cleared.append(str(preset["label"]))
+    raw_google = values.get("google_api_key", "")
+    if raw_google and runtime.db:
+        merged_google = _merge(
+            raw_google, integrations.google_api_key(runtime.db, runtime.settings)
+        )
+        if merged_google:
+            runtime.db.kv_set("config:google_api_key", merged_google)
+            saved.append("Google API key")
+        else:
+            runtime.db.kv_del("config:google_api_key")
+            cleared.append("Google API key")
     if cleared:
         await _dm(client, user_id or "", f"cleared API keys: {', '.join(cleared)}.")
     elif saved:

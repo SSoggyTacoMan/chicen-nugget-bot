@@ -24,9 +24,11 @@ import shutil
 import sys
 import tempfile
 import time
+import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, time as dt_time, timedelta
 from email.message import EmailMessage
+from email.utils import parseaddr
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Iterable
@@ -633,6 +635,37 @@ def _task_due(raw: str) -> str:
     return text
 
 
+def _free_slots(
+    now: datetime,
+    *,
+    days: int,
+    duration: int,
+    start_hour: int,
+    end_hour: int,
+    blocks: list[tuple[datetime, datetime]],
+    tz: Any,
+) -> list[str]:
+    """Scan weekday working hours for gaps that fit ``duration`` minutes."""
+    slots: list[str] = []
+    for offset in range(days):
+        day = now.date() + timedelta(days=offset)
+        if day.weekday() >= 5:
+            continue
+        cursor = datetime.combine(day, dt_time(start_hour), tzinfo=tz)
+        day_end = datetime.combine(day, dt_time(end_hour), tzinfo=tz)
+        while cursor + timedelta(minutes=duration) <= day_end:
+            candidate_end = cursor + timedelta(minutes=duration)
+            if cursor < now:
+                cursor += timedelta(minutes=15)
+                continue
+            if not any(start < candidate_end and cursor < end for start, end in blocks):
+                slots.append(cursor.isoformat(timespec="minutes"))
+                if len(slots) >= 5:
+                    return slots
+            cursor += timedelta(minutes=30)
+    return slots
+
+
 # Common ways people describe a capability, mapped to the tools that provide it.
 # The alias table is only a ranking hint; the tool's own name and description
 # still contribute.
@@ -644,14 +677,21 @@ _TOOL_ALIASES: dict[str, tuple[str, ...]] = {
     "graph": ("make_chart",),
     "plot": ("make_chart",),
     "deck": ("make_deck",),
-    "slides": ("make_deck",),
-    "presentation": ("make_deck",),
+    "slides": ("make_deck", "google_slides"),
+    "presentation": ("make_deck", "google_slides"),
     "calendar": ("google_calendar",),
     "meeting": ("google_calendar",),
+    "rsvp": ("google_calendar",),
+    "free slot": ("google_calendar",),
+    "availability": ("google_calendar",),
+    "meet link": ("google_calendar",),
     "schedule": ("google_calendar", "remind", "schedule_task"),
     "email": ("gmail", "check_emails"),
     "mail": ("gmail", "check_emails"),
     "inbox": ("gmail", "check_emails"),
+    "reply": ("gmail",),
+    "draft": ("gmail",),
+    "attachment": ("gmail", "google_drive", "ocr_document"),
     "drive": ("google_drive",),
     "upload": ("google_drive",),
     "share": ("google_drive",),
@@ -663,6 +703,23 @@ _TOOL_ALIASES: dict[str, tuple[str, ...]] = {
     "spreadsheet": ("google_sheets",),
     "task": ("manage_tasks", "google_tasks", "schedule_task"),
     "todo": ("manage_tasks", "google_tasks"),
+    "contact": ("google_contacts",),
+    "person": ("google_contacts",),
+    "youtube": ("google_api",),
+    "maps": ("google_api",),
+    "directions": ("google_api",),
+    "travel": ("google_api",),
+    "route": ("google_api",),
+    "places": ("google_api",),
+    "nearby": ("google_api",),
+    "translate": ("google_api",),
+    "translation": ("google_api",),
+    "books": ("google_api",),
+    "search console": ("google_search_console",),
+    "seo": ("google_search_console",),
+    "analytics": ("google_analytics",),
+    "traffic": ("google_analytics",),
+    "visitors": ("google_analytics",),
     "canvas": ("canvas_read", "canvas_create", "canvas_edit", "canvas_sections", "canvas_list"),
     "pdf": ("ocr_document",),
     "ocr": ("ocr_document",),
@@ -1002,6 +1059,11 @@ class Toolbox:
             "google_docs",
             "google_sheets",
             "google_tasks",
+            "google_contacts",
+            "google_slides",
+            "google_api",
+            "google_search_console",
+            "google_analytics",
             "mac_control",
             "pending_access_requests",
             "get_stats",
@@ -1804,31 +1866,45 @@ class Toolbox:
             ),
             tool(
                 "google_calendar",
-                "Check upcoming schedule, search, create, update or delete events, or check free/busy times in Google Calendar. Owner/admin only.",
+                "Google Calendar: list or search events, list calendars, create/update/delete events (with recurrence, reminders, attendees and Google Meet), RSVP, check free/busy, or find a free slot. Owner/admin only.",
                 {
-                    "action": {"type": "string", "enum": ["list", "search", "create", "update", "delete", "freebusy"], "description": "Action: 'list' (agenda), 'search', 'create', 'update', 'delete', or 'freebusy'."},
+                    "action": {"type": "string", "enum": ["list", "search", "create", "update", "delete", "freebusy", "find_slot", "calendars", "rsvp"], "description": "Action: 'list' (agenda), 'search', 'create', 'update', 'delete', 'freebusy', 'find_slot', 'calendars', or 'rsvp'."},
                     "query": {"type": "string", "description": "Search term for events."},
-                    "days": {"type": "integer", "description": "Number of days ahead to list or check free/busy (default 7)."},
+                    "days": {"type": "integer", "description": "Days ahead to list, check free/busy, or search for a slot (default 7)."},
                     "summary": {"type": "string", "description": "Title/summary for a new or updated event."},
                     "start_time": {"type": "string", "description": "Start time in ISO format or relative (e.g. '2026-11-12T14:00:00' or 'tomorrow 3pm')."},
                     "end_time": {"type": "string", "description": "End time in ISO format or relative (e.g. '2026-11-12T15:00:00' or '1 hour')."},
                     "description": {"type": "string", "description": "Optional event description."},
                     "location": {"type": "string", "description": "Optional event location."},
-                    "event_id": {"type": "string", "description": "Event id for action='update' or 'delete'."},
+                    "event_id": {"type": "string", "description": "Event id for update, delete, or rsvp."},
                     "attendees": {"type": "array", "items": {"type": "string"}, "description": "Optional email addresses to invite."},
+                    "calendar_id": {"type": "string", "description": "Calendar id from action='calendars' (default primary)."},
+                    "recurrence": {"type": "array", "items": {"type": "string"}, "description": "RRULE strings for a recurring event, e.g. ['RRULE:FREQ=WEEKLY;COUNT=10']."},
+                    "reminders": {"type": "array", "items": {"type": "integer"}, "description": "Popup reminder offsets in minutes before the event, e.g. [10, 60]."},
+                    "meet": {"type": "boolean", "description": "Create a Google Meet link for action='create'."},
+                    "response": {"type": "string", "enum": ["accepted", "declined", "tentative"], "description": "RSVP answer for action='rsvp'."},
+                    "duration": {"type": "integer", "description": "Slot length in minutes for action='find_slot' (default 30)."},
+                    "start_hour": {"type": "integer", "description": "Earliest hour for find_slot (default 9)."},
+                    "end_hour": {"type": "integer", "description": "Latest hour for find_slot (default 18)."},
                 },
                 ["action"],
             ),
             tool(
                 "gmail",
-                "Search, read, send, archive, or mark emails read/unread through Gmail. Owner/admin only.",
+                "Gmail: search or read mail, send or reply, save drafts, list/add/remove labels, star, archive, mark read, or save an attachment into a sandbox workspace. Owner/admin only.",
                 {
-                    "action": {"type": "string", "enum": ["list", "read", "search", "send", "archive", "mark_read", "mark_unread"], "description": "Action: 'list' (recent/unread), 'search', 'read', 'send', 'archive', 'mark_read', or 'mark_unread'."},
+                    "action": {"type": "string", "enum": ["list", "read", "search", "send", "reply", "draft", "labels", "label", "star", "unstar", "archive", "mark_read", "mark_unread", "attachment"], "description": "Action: 'list', 'search', 'read', 'send', 'reply', 'draft', 'labels' (list all), 'label' (add/remove one), 'star', 'unstar', 'archive', 'mark_read', 'mark_unread', or 'attachment'."},
                     "query": {"type": "string", "description": "Search query (e.g. 'is:unread', 'from:alice', or keywords)."},
-                    "message_id": {"type": "string", "description": "Message ID for read/archive/mark actions."},
-                    "to": {"type": "string", "description": "Recipient email address for action='send'."},
-                    "subject": {"type": "string", "description": "Email subject for action='send'."},
-                    "body": {"type": "string", "description": "Email body text for action='send'."},
+                    "message_id": {"type": "string", "description": "Message ID for read/reply/draft/label/star/archive/attachment."},
+                    "to": {"type": "string", "description": "Recipient email address for send/draft."},
+                    "subject": {"type": "string", "description": "Email subject for send/draft."},
+                    "body": {"type": "string", "description": "Email body for send/reply/draft."},
+                    "label": {"type": "string", "description": "Label name or id for action='label' (e.g. 'important', 'work')."},
+                    "apply": {"type": "string", "enum": ["add", "remove"], "description": "Whether action='label' adds or removes the label (default add)."},
+                    "attachment_id": {"type": "string", "description": "Attachment id from read, for action='attachment'."},
+                    "filename": {"type": "string", "description": "Filename (or part of it) for action='attachment'."},
+                    "workspace": {"type": "string", "description": "Sandbox workspace name for action='attachment'."},
+                    "path": {"type": "string", "description": "Optional sandbox path for the saved attachment (defaults to its filename)."},
                     "limit": {"type": "integer", "description": "Max messages to list (default 5)."},
                 },
                 ["action"],
@@ -1888,6 +1964,74 @@ class Toolbox:
                     "show_completed": {"type": "boolean", "description": "Include completed tasks in action='list'. Default false."},
                 },
                 ["action"],
+            ),
+            tool(
+                "google_contacts",
+                "Search your Google contacts for a name or email address. Owner/admin only.",
+                {
+                    "query": {"type": "string", "description": "Name, nickname, or email to search for."},
+                    "limit": {"type": "integer", "description": "Max contacts to return (default 10)."},
+                },
+                ["query"],
+            ),
+            tool(
+                "google_slides",
+                "Read a Google Slides deck's text, or create a deck with title/body slides. Owner/admin only.",
+                {
+                    "action": {"type": "string", "enum": ["read", "create"], "description": "Action: 'read' or 'create'."},
+                    "presentation_id": {"type": "string", "description": "Presentation ID or URL for action='read'."},
+                    "title": {"type": "string", "description": "Deck title for action='create'."},
+                    "slides": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "title": {"type": "string", "description": "Slide title."},
+                                "body": {"type": "string", "description": "Slide body text."},
+                            },
+                            "required": ["title"],
+                        },
+                        "description": "Slides to add for action='create', in order.",
+                    },
+                },
+                ["action"],
+            ),
+            tool(
+                "google_api",
+                "Google API-key extras: YouTube channel stats and latest video, Maps travel time or place search, Translate, and Books. Needs a Google API key from `/nugget setup apis`. Owner/admin only.",
+                {
+                    "action": {"type": "string", "enum": ["youtube_channel", "travel_time", "places", "translate", "books"], "description": "Action: 'youtube_channel', 'travel_time', 'places', 'translate', or 'books'."},
+                    "query": {"type": "string", "description": "Channel name, place, or book search; text for translate."},
+                    "text": {"type": "string", "description": "Text to translate for action='translate'."},
+                    "origin": {"type": "string", "description": "Starting address/place for action='travel_time'."},
+                    "destination": {"type": "string", "description": "Destination address/place for action='travel_time'."},
+                    "mode": {"type": "string", "enum": ["driving", "walking", "bicycling", "transit"], "description": "Travel mode for action='travel_time' (default driving)."},
+                    "to": {"type": "string", "description": "Target language code for action='translate' (e.g. 'es')."},
+                    "from": {"type": "string", "description": "Optional source language code for action='translate'."},
+                },
+                ["action"],
+            ),
+            tool(
+                "google_search_console",
+                "Google Search Console: list verified sites, or show top search queries or pages with clicks, impressions, CTR and position. Owner/admin only.",
+                {
+                    "action": {"type": "string", "enum": ["sites", "queries", "pages"], "description": "Action: 'sites', 'queries' (search terms), or 'pages'."},
+                    "site": {"type": "string", "description": "Site URL or sc-domain property; optional when only one site is verified."},
+                    "days": {"type": "integer", "description": "Lookback window in days (default 28)."},
+                    "limit": {"type": "integer", "description": "Max rows to return (default 20)."},
+                },
+                ["action"],
+            ),
+            tool(
+                "google_analytics",
+                "Google Analytics 4: top pages with sessions/users/views, or realtime active users. Needs the GA4 property id. Owner/admin only.",
+                {
+                    "action": {"type": "string", "enum": ["traffic", "realtime"], "description": "Action: 'traffic' (top pages) or 'realtime' (active users now)."},
+                    "property_id": {"type": "string", "description": "GA4 property id, e.g. 123456789."},
+                    "days": {"type": "integer", "description": "Lookback window in days for traffic (default 7)."},
+                    "limit": {"type": "integer", "description": "Max rows to return (default 10)."},
+                },
+                ["action", "property_id"],
             ),
             tool(
                 "mac_control",
@@ -2703,6 +2847,10 @@ class Toolbox:
                     "google_docs",
                     "google_sheets",
                     "google_tasks",
+                    "google_contacts",
+                    "google_slides",
+                    "google_search_console",
+                    "google_analytics",
                 }
             )
         imap = integrations.imap_config(self.db, settings)
@@ -2713,6 +2861,8 @@ class Toolbox:
             hidden.add("mac_control")
         if not any(api_key_status(self.db, settings).values()):
             hidden.add("api_request")
+        if not integrations.google_api_key(self.db, settings):
+            hidden.add("google_api")
         return [
             tool
             for tool in tools
@@ -4721,6 +4871,54 @@ class Toolbox:
         headers = {"Authorization": f"Bearer {token}"}
         tz = tzinfo()
         now = datetime.now(tz)
+        calendar = str(args.get("calendar_id") or "primary").strip() or "primary"
+        cal = quote(calendar, safe="@")
+        events_url = f"https://www.googleapis.com/calendar/v3/calendars/{cal}/events"
+
+        def event_summary(ev: dict[str, Any]) -> dict[str, Any]:
+            attendees = [
+                {
+                    "email": a.get("email"),
+                    "name": a.get("displayName"),
+                    "response": a.get("responseStatus"),
+                    "self": bool(a.get("self")),
+                }
+                for a in ev.get("attendees") or []
+            ]
+            start = ev.get("start") or {}
+            end = ev.get("end") or {}
+            return {
+                "id": ev.get("id"),
+                "summary": ev.get("summary") or "(no title)",
+                "start": start.get("dateTime") or start.get("date"),
+                "end": end.get("dateTime") or end.get("date"),
+                "location": ev.get("location"),
+                "link": ev.get("htmlLink"),
+                "meet": ev.get("hangoutLink"),
+                "recurrence": ev.get("recurrence"),
+                "attendees": attendees,
+            }
+
+        if action == "calendars":
+            async with httpx.AsyncClient(timeout=15, headers=headers) as http:
+                resp = await http.get(
+                    "https://www.googleapis.com/calendar/v3/users/me/calendarList",
+                    params={"maxResults": 100},
+                )
+            if resp.status_code != 200:
+                return _google_api_error("Google Calendar", resp)
+            items = (resp.json() or {}).get("items") or []
+            return _json(
+                [
+                    {
+                        "id": item.get("id"),
+                        "summary": item.get("summary"),
+                        "primary": bool(item.get("primary")),
+                        "access": item.get("accessRole"),
+                    }
+                    for item in items
+                ]
+            )
 
         if action in {"list", "search"}:
             try:
@@ -4739,28 +4937,13 @@ class Toolbox:
             if query:
                 params["q"] = query
             async with httpx.AsyncClient(timeout=15, headers=headers) as http:
-                resp = await http.get(
-                    "https://www.googleapis.com/calendar/v3/calendars/primary/events",
-                    params=params,
-                )
+                resp = await http.get(events_url, params=params)
             if resp.status_code != 200:
-                return _error(f"calendar API error ({resp.status_code}): {resp.text[:300]}")
-            items = resp.json().get("items") or []
+                return _google_api_error("Google Calendar", resp)
+            items = (resp.json() or {}).get("items") or []
             if not items:
                 return "no upcoming calendar events found."
-            return _json(
-                [
-                    {
-                        "id": ev.get("id"),
-                        "summary": ev.get("summary") or "(no title)",
-                        "start": (ev.get("start") or {}).get("dateTime") or (ev.get("start") or {}).get("date"),
-                        "end": (ev.get("end") or {}).get("dateTime") or (ev.get("end") or {}).get("date"),
-                        "location": ev.get("location"),
-                        "link": ev.get("htmlLink"),
-                    }
-                    for ev in items
-                ]
-            )
+            return _json([event_summary(ev) for ev in items])
 
         if action in {"create", "update"}:
             event_id = str(args.get("event_id") or "").strip()
@@ -4799,56 +4982,122 @@ class Toolbox:
 
             attendees = args.get("attendees")
             if isinstance(attendees, list) and attendees:
-                body["attendees"] = [{"email": str(a).strip()} for a in attendees if str(a).strip()]
+                body["attendees"] = [
+                    {"email": str(a).strip()} for a in attendees if str(a).strip()
+                ]
+
+            recurrence = args.get("recurrence")
+            if isinstance(recurrence, list) and recurrence:
+                rules = [str(rule).strip() for rule in recurrence if str(rule).strip()]
+                if rules:
+                    body["recurrence"] = rules[:10]
+
+            reminders = args.get("reminders")
+            if isinstance(reminders, list) and reminders:
+                minutes = []
+                for value in reminders[:5]:
+                    try:
+                        minutes.append(max(0, min(40320, int(value))))
+                    except (TypeError, ValueError):
+                        continue
+                if minutes:
+                    body["reminders"] = {
+                        "useDefault": False,
+                        "overrides": [
+                            {"method": "popup", "minutes": minute}
+                            for minute in minutes
+                        ],
+                    }
+
+            params: dict[str, Any] = {}
+            wants_meet = action == "create" and bool(args.get("meet"))
+            if wants_meet:
+                body["conferenceData"] = {
+                    "createRequest": {
+                        "requestId": uuid.uuid4().hex,
+                        "conferenceSolutionKey": {"type": "hangoutsMeet"},
+                    }
+                }
+                params["conferenceDataVersion"] = "1"
+
             if action == "update" and not body:
-                return _error("nothing to update; pass a summary, time, description, location, or attendees")
+                return _error(
+                    "nothing to update; pass a summary, time, description, location, "
+                    "attendees, recurrence, or reminders"
+                )
 
             async with httpx.AsyncClient(timeout=15, headers=headers) as http:
                 if action == "create":
-                    resp = await http.post(
-                        "https://www.googleapis.com/calendar/v3/calendars/primary/events",
-                        json=body,
-                    )
+                    resp = await http.post(events_url, params=params or None, json=body)
                 else:
                     resp = await http.patch(
-                        "https://www.googleapis.com/calendar/v3/calendars/primary/events/"
-                        f"{quote(event_id, safe='')}",
+                        f"{events_url}/{quote(event_id, safe='')}",
+                        params=params or None,
                         json=body,
                     )
             if resp.status_code not in {200, 201}:
-                return _error(f"calendar {action} error ({resp.status_code}): {resp.text[:300]}")
-            ev = resp.json()
+                return _google_api_error("Google Calendar", resp)
+            ev = resp.json() or {}
             when = ""
             ev_start = (ev.get("start") or {}).get("dateTime")
             if ev_start:
                 when = f" at {ev_start}"
+            meet = str(ev.get("hangoutLink") or "")
+            meet_note = f" meet: {meet}" if meet else ""
             return (
                 f"{'created' if action == 'create' else 'updated'} event "
-                f"'{ev.get('summary') or summary}'{when} ({ev.get('htmlLink')})."
+                f"'{ev.get('summary') or summary}'{when} ({ev.get('htmlLink')}).{meet_note}"
             )
+
+        if action == "rsvp":
+            event_id = str(args.get("event_id") or "").strip()
+            response = str(args.get("response") or "").lower().strip()
+            if not event_id:
+                return _error("event_id is required to rsvp")
+            if response not in {"accepted", "declined", "tentative"}:
+                return _error("response must be accepted, declined, or tentative")
+            async with httpx.AsyncClient(timeout=15, headers=headers) as http:
+                current = await http.get(f"{events_url}/{quote(event_id, safe='')}")
+                if current.status_code != 200:
+                    return _google_api_error("Google Calendar", current)
+                event = current.json() or {}
+                attendees = event.get("attendees") or []
+                mine = next((a for a in attendees if a.get("self")), None)
+                if mine is None:
+                    return _error(
+                        "you're the organizer of that event, so there's nothing to rsvp to"
+                    )
+                mine["responseStatus"] = response
+                updated = await http.patch(
+                    f"{events_url}/{quote(event_id, safe='')}",
+                    params={"sendUpdates": "all"},
+                    json={"attendees": attendees},
+                )
+            if updated.status_code != 200:
+                return _google_api_error("Google Calendar", updated)
+            title = event.get("summary") or "(no title)"
+            return f"rsvp'd {response} to '{title}'."
 
         if action == "delete":
             event_id = str(args.get("event_id") or "").strip()
             if not event_id:
                 return _error("event_id is required to delete an event")
             async with httpx.AsyncClient(timeout=15, headers=headers) as http:
-                resp = await http.delete(
-                    "https://www.googleapis.com/calendar/v3/calendars/primary/events/"
-                    f"{quote(event_id, safe='')}"
-                )
+                resp = await http.delete(f"{events_url}/{quote(event_id, safe='')}")
             if resp.status_code not in {200, 204}:
-                return _error(f"calendar delete error ({resp.status_code}): {resp.text[:300]}")
+                return _google_api_error("Google Calendar", resp)
             return f"deleted calendar event `{event_id}`."
 
-        if action == "freebusy":
+        if action in {"freebusy", "find_slot"}:
             try:
                 days = max(1, min(90, int(args.get("days") or 1)))
             except (TypeError, ValueError):
                 days = 1
+            window_end = now + timedelta(days=days)
             body = {
                 "timeMin": now.isoformat(),
-                "timeMax": (now + timedelta(days=days)).isoformat(),
-                "items": [{"id": "primary"}],
+                "timeMax": window_end.isoformat(),
+                "items": [{"id": calendar}],
             }
             async with httpx.AsyncClient(timeout=15, headers=headers) as http:
                 resp = await http.post(
@@ -4856,13 +5105,57 @@ class Toolbox:
                     json=body,
                 )
             if resp.status_code != 200:
-                return _error(f"calendar freebusy error ({resp.status_code}): {resp.text[:300]}")
+                return _google_api_error("Google Calendar", resp)
             busy = (
-                ((resp.json() or {}).get("calendars") or {}).get("primary") or {}
+                ((resp.json() or {}).get("calendars") or {}).get(calendar) or {}
             ).get("busy") or []
-            if not busy:
-                return f"no busy blocks in the next {days} day(s)."
-            return _json({"window_days": days, "busy": busy})
+            if action == "freebusy":
+                if not busy:
+                    return f"no busy blocks in the next {days} day(s)."
+                return _json({"window_days": days, "busy": busy})
+
+            try:
+                duration = max(15, min(240, int(args.get("duration") or 30)))
+            except (TypeError, ValueError):
+                duration = 30
+            try:
+                start_hour = max(0, min(23, int(args.get("start_hour") or 9)))
+                end_hour = max(start_hour + 1, min(24, int(args.get("end_hour") or 18)))
+            except (TypeError, ValueError):
+                start_hour, end_hour = 9, 18
+
+            blocks: list[tuple[datetime, datetime]] = []
+            for block in busy:
+                try:
+                    block_start = datetime.fromisoformat(
+                        str(block.get("start") or "").replace("Z", "+00:00")
+                    )
+                    block_end = datetime.fromisoformat(
+                        str(block.get("end") or "").replace("Z", "+00:00")
+                    )
+                except ValueError:
+                    continue
+                if block_start.tzinfo is None:
+                    block_start = block_start.replace(tzinfo=tz)
+                if block_end.tzinfo is None:
+                    block_end = block_end.replace(tzinfo=tz)
+                blocks.append((block_start, block_end))
+
+            slots = _free_slots(
+                now,
+                days=days,
+                duration=duration,
+                start_hour=start_hour,
+                end_hour=end_hour,
+                blocks=blocks,
+                tz=tz,
+            )
+            if not slots:
+                return (
+                    f"no free {duration}-minute slots between {start_hour}:00 and "
+                    f"{end_hour}:00 in the next {days} day(s)."
+                )
+            return _json({"duration_minutes": duration, "slots": slots})
 
         return _error(f"unknown google_calendar action: {action}")
 
@@ -4874,6 +5167,53 @@ class Toolbox:
             return _error("Google credentials not configured (use `/nugget setup google`)")
         action = str(args.get("action") or "list").lower().strip()
         headers = {"Authorization": f"Bearer {token}"}
+        base = "https://gmail.googleapis.com/gmail/v1/users/me"
+
+        def header_map(data: dict[str, Any]) -> dict[str, str]:
+            payload = data.get("payload") or {}
+            return {
+                str(h.get("name") or "").lower(): str(h.get("value") or "")
+                for h in payload.get("headers") or []
+                if isinstance(h, dict)
+            }
+
+        def attachments_of(payload: dict[str, Any]) -> list[dict[str, Any]]:
+            found: list[dict[str, Any]] = []
+
+            def walk(part: dict[str, Any]) -> None:
+                body = part.get("body") or {}
+                if body.get("attachmentId"):
+                    found.append(
+                        {
+                            "filename": part.get("filename") or "(unnamed)",
+                            "mime_type": part.get("mimeType") or "",
+                            "size": body.get("size") or 0,
+                            "attachment_id": body.get("attachmentId"),
+                        }
+                    )
+                for sub in part.get("parts") or []:
+                    if isinstance(sub, dict):
+                        walk(sub)
+
+            walk(payload)
+            return found
+
+        def build_message(
+            *, to: str, subject: str, body: str, headers_in: dict[str, str]
+        ) -> EmailMessage:
+            msg = EmailMessage()
+            if to:
+                msg["To"] = to
+            msg["Subject"] = subject
+            message_id = headers_in.get("message-id", "").strip()
+            references = headers_in.get("references", "").strip()
+            if message_id:
+                msg["In-Reply-To"] = message_id
+                references = f"{references} {message_id}".strip()
+            if references:
+                msg["References"] = references
+            msg.set_content(body)
+            return msg
 
         if action in {"list", "search"}:
             query = str(args.get("query") or ("is:unread" if action == "list" else "")).strip()
@@ -4885,25 +5225,29 @@ class Toolbox:
             if query:
                 params["q"] = query
             async with httpx.AsyncClient(timeout=15, headers=headers) as http:
-                resp = await http.get("https://gmail.googleapis.com/gmail/v1/users/me/messages", params=params)
+                resp = await http.get(f"{base}/messages", params=params)
                 if resp.status_code != 200:
-                    return _error(f"gmail API error ({resp.status_code}): {resp.text[:300]}")
+                    return _google_api_error("Gmail", resp)
                 msgs = resp.json().get("messages") or []
                 if not msgs:
                     return "no matching Gmail messages found."
                 results = []
                 for m in msgs[:limit]:
                     detail = await http.get(
-                        f"https://gmail.googleapis.com/gmail/v1/users/me/messages/{m['id']}",
-                        params={"format": "metadata", "metadataHeaders": ["Subject", "From", "Date"]},
+                        f"{base}/messages/{m['id']}",
+                        params={
+                            "format": "metadata",
+                            "metadataHeaders": ["Subject", "From", "Date"],
+                        },
                     )
                     if detail.status_code != 200:
                         continue
                     data = detail.json()
-                    hdrs = {h["name"].lower(): h["value"] for h in ((data.get("payload") or {}).get("headers") or [])}
+                    hdrs = header_map(data)
                     results.append(
                         {
                             "id": m["id"],
+                            "thread_id": data.get("threadId"),
                             "from": hdrs.get("from", ""),
                             "subject": hdrs.get("subject", "(no subject)"),
                             "date": hdrs.get("date", ""),
@@ -4918,14 +5262,14 @@ class Toolbox:
                 return _error("message_id is required")
             async with httpx.AsyncClient(timeout=15, headers=headers) as http:
                 resp = await http.get(
-                    f"https://gmail.googleapis.com/gmail/v1/users/me/messages/{quote(msg_id)}",
+                    f"{base}/messages/{quote(msg_id)}",
                     params={"format": "full"},
                 )
             if resp.status_code != 200:
-                return _error(f"gmail read error ({resp.status_code}): {resp.text[:300]}")
+                return _google_api_error("Gmail", resp)
             data = resp.json()
             payload = data.get("payload") or {}
-            hdrs = {h["name"].lower(): h["value"] for h in (payload.get("headers") or [])}
+            hdrs = header_map(data)
 
             def _extract_body(part: dict[str, Any]) -> str:
                 if part.get("mimeType") == "text/plain" and (part.get("body") or {}).get("data"):
@@ -4949,33 +5293,177 @@ class Toolbox:
             return _json(
                 {
                     "id": msg_id,
+                    "thread_id": data.get("threadId"),
                     "from": hdrs.get("from", ""),
                     "to": hdrs.get("to", ""),
                     "subject": hdrs.get("subject", ""),
                     "date": hdrs.get("date", ""),
                     "body": body_text[:4000],
+                    "attachments": attachments_of(payload),
                 }
             )
 
-        if action == "send":
-            to = str(args.get("to") or "").strip()
-            subject = str(args.get("subject") or "").strip()
+        if action in {"send", "reply"}:
             body = str(args.get("body") or "").strip()
-            if not to or not subject or not body:
-                return _error("to, subject, and body are required to send email")
-            msg = EmailMessage()
-            msg["To"] = to
-            msg["Subject"] = subject
-            msg.set_content(body)
+            if not body:
+                return _error("body is required")
+            msg_id = str(args.get("message_id") or "").strip()
+            thread_id = ""
+            headers_in: dict[str, str] = {}
+            if action == "reply":
+                if not msg_id:
+                    return _error("message_id is required to reply")
+                async with httpx.AsyncClient(timeout=15, headers=headers) as http:
+                    original = await http.get(
+                        f"{base}/messages/{quote(msg_id)}",
+                        params={
+                            "format": "metadata",
+                            "metadataHeaders": [
+                                "Subject",
+                                "From",
+                                "Message-ID",
+                                "References",
+                            ],
+                        },
+                    )
+                if original.status_code != 200:
+                    return _google_api_error("Gmail", original)
+                data = original.json() or {}
+                headers_in = header_map(data)
+                thread_id = str(data.get("threadId") or "")
+                to = parseaddr(headers_in.get("from", ""))[1]
+                if not to:
+                    return _error("could not read the sender of that message")
+                subject = headers_in.get("subject", "")
+                if not subject.lower().startswith("re:"):
+                    subject = f"Re: {subject}"
+            else:
+                to = str(args.get("to") or "").strip()
+                subject = str(args.get("subject") or "").strip()
+                if not to or not subject:
+                    return _error("to, subject, and body are required to send email")
+            msg = build_message(
+                to=to, subject=subject, body=body, headers_in=headers_in
+            )
             raw = base64.urlsafe_b64encode(msg.as_bytes()).decode("ascii")
+            payload: dict[str, Any] = {"raw": raw}
+            if thread_id:
+                payload["threadId"] = thread_id
             async with httpx.AsyncClient(timeout=15, headers=headers) as http:
-                resp = await http.post(
-                    "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
-                    json={"raw": raw},
-                )
+                resp = await http.post(f"{base}/messages/send", json=payload)
             if resp.status_code not in {200, 201}:
-                return _error(f"gmail send error ({resp.status_code}): {resp.text[:300]}")
+                return _google_api_error("Gmail", resp)
+            if action == "reply":
+                return (
+                    f"replied to '{subject}' (id {resp.json().get('id')}, "
+                    f"thread {thread_id or 'new'})."
+                )
             return f"sent email to {to} with subject '{subject}' (id {resp.json().get('id')})."
+
+        if action == "draft":
+            body = str(args.get("body") or "").strip()
+            if not body:
+                return _error("body is required")
+            msg_id = str(args.get("message_id") or "").strip()
+            headers_in: dict[str, str] = {}
+            thread_id = ""
+            if msg_id:
+                async with httpx.AsyncClient(timeout=15, headers=headers) as http:
+                    original = await http.get(
+                        f"{base}/messages/{quote(msg_id)}",
+                        params={
+                            "format": "metadata",
+                            "metadataHeaders": [
+                                "Subject",
+                                "From",
+                                "Message-ID",
+                                "References",
+                            ],
+                        },
+                    )
+                if original.status_code != 200:
+                    return _google_api_error("Gmail", original)
+                data = original.json() or {}
+                headers_in = header_map(data)
+                thread_id = str(data.get("threadId") or "")
+                to = parseaddr(headers_in.get("from", ""))[1]
+                if not to:
+                    return _error("could not read the sender of that message")
+                subject = headers_in.get("subject", "")
+                if not subject.lower().startswith("re:"):
+                    subject = f"Re: {subject}"
+            else:
+                to = str(args.get("to") or "").strip()
+                subject = str(args.get("subject") or "").strip()
+                if not to or not subject:
+                    return _error("to, subject, and body are required to draft")
+            msg = build_message(
+                to=to, subject=subject, body=body, headers_in=headers_in
+            )
+            raw = base64.urlsafe_b64encode(msg.as_bytes()).decode("ascii")
+            message: dict[str, Any] = {"raw": raw}
+            if thread_id:
+                message["threadId"] = thread_id
+            async with httpx.AsyncClient(timeout=15, headers=headers) as http:
+                resp = await http.post(f"{base}/drafts", json={"message": message})
+            if resp.status_code not in {200, 201}:
+                return _google_api_error("Gmail", resp)
+            draft = resp.json() or {}
+            return (
+                f"saved a draft to {to} with subject '{subject}' "
+                f"(draft {draft.get('id')}). open Gmail to review and send it."
+            )
+
+        if action == "labels":
+            async with httpx.AsyncClient(timeout=15, headers=headers) as http:
+                resp = await http.get(f"{base}/labels")
+            if resp.status_code != 200:
+                return _google_api_error("Gmail", resp)
+            labels = (resp.json() or {}).get("labels") or []
+            return _json(
+                [
+                    {
+                        "id": label.get("id"),
+                        "name": label.get("name"),
+                        "type": label.get("type"),
+                    }
+                    for label in labels
+                ]
+            )
+
+        if action in {"label", "star", "unstar"}:
+            msg_id = str(args.get("message_id") or "").strip()
+            if not msg_id:
+                return _error("message_id is required")
+            wanted = "STARRED" if action in {"star", "unstar"} else str(args.get("label") or "").strip()
+            if not wanted:
+                return _error("label is required")
+            adding = action != "unstar" and str(args.get("apply") or "add").lower() != "remove"
+            async with httpx.AsyncClient(timeout=15, headers=headers) as http:
+                labels_resp = await http.get(f"{base}/labels")
+                if labels_resp.status_code != 200:
+                    return _google_api_error("Gmail", labels_resp)
+                labels = (labels_resp.json() or {}).get("labels") or []
+                label_id = ""
+                for label in labels:
+                    if wanted.lower() in {
+                        str(label.get("id") or "").lower(),
+                        str(label.get("name") or "").lower(),
+                    }:
+                        label_id = str(label.get("id") or "")
+                        break
+                if not label_id:
+                    return _error(f"no Gmail label named {wanted!r}")
+                body: dict[str, Any] = {}
+                (body["addLabelIds" if adding else "removeLabelIds"]) = [label_id]
+                resp = await http.post(
+                    f"{base}/messages/{quote(msg_id)}/modify",
+                    json=body,
+                )
+            if resp.status_code != 200:
+                return _google_api_error("Gmail", resp)
+            verb = "added" if adding else "removed"
+            return f"{verb} label '{wanted}' on Gmail message `{msg_id}`."
 
         if action in {"archive", "mark_read", "mark_unread"}:
             msg_id = str(args.get("message_id") or "").strip()
@@ -4990,18 +5478,80 @@ class Toolbox:
                 body["addLabelIds"] = ["UNREAD"]
             async with httpx.AsyncClient(timeout=15, headers=headers) as http:
                 resp = await http.post(
-                    "https://gmail.googleapis.com/gmail/v1/users/me/messages/"
-                    f"{quote(msg_id)}/modify",
+                    f"{base}/messages/{quote(msg_id)}/modify",
                     json=body,
                 )
             if resp.status_code != 200:
-                return _error(f"gmail {action} error ({resp.status_code}): {resp.text[:300]}")
+                return _google_api_error("Gmail", resp)
             words = {
                 "archive": "archived",
                 "mark_read": "marked read",
                 "mark_unread": "marked unread",
             }
             return f"{words[action]} Gmail message `{msg_id}`."
+
+        if action == "attachment":
+            if not ctx.is_dm:
+                return _error("attachments can only be saved in a direct message")
+            msg_id = str(args.get("message_id") or "").strip()
+            if not msg_id:
+                return _error("message_id is required")
+            workspace = str(args.get("workspace") or "").strip()
+            if not workspace:
+                return _error(
+                    "workspace is required; create one first with `sandbox` action='create'"
+                )
+            wanted_id = str(args.get("attachment_id") or "").strip()
+            wanted_name = str(args.get("filename") or "").strip().lower()
+            async with httpx.AsyncClient(timeout=20, headers=headers) as http:
+                resp = await http.get(
+                    f"{base}/messages/{quote(msg_id)}",
+                    params={"format": "full"},
+                )
+                if resp.status_code != 200:
+                    return _google_api_error("Gmail", resp)
+                attachments = attachments_of((resp.json() or {}).get("payload") or {})
+                if not attachments:
+                    return "that message has no attachments."
+                chosen = None
+                for attachment in attachments:
+                    if wanted_id and attachment["attachment_id"] == wanted_id:
+                        chosen = attachment
+                        break
+                    if wanted_name and wanted_name in attachment["filename"].lower():
+                        chosen = attachment
+                        break
+                if chosen is None and not wanted_id and not wanted_name and len(attachments) == 1:
+                    chosen = attachments[0]
+                if chosen is None:
+                    return _json(
+                        {
+                            "attachments": attachments,
+                            "hint": "pass attachment_id or filename to save one",
+                        }
+                    )
+                raw_resp = await http.get(
+                    f"{base}/messages/{quote(msg_id)}/attachments/"
+                    f"{quote(str(chosen['attachment_id']))}"
+                )
+            if raw_resp.status_code != 200:
+                return _google_api_error("Gmail", raw_resp)
+            encoded = str((raw_resp.json() or {}).get("data") or "")
+            try:
+                blob = base64.urlsafe_b64decode(encoded + "===")
+            except Exception:  # noqa: BLE001
+                return _error("Gmail returned an unreadable attachment")
+            path = str(args.get("path") or chosen["filename"] or "attachment").lstrip("/")
+            try:
+                saved = self._sandbox(ctx).write_bytes(
+                    workspace, path, blob, max_bytes=10_000_000
+                )
+            except SandboxError as exc:
+                return _error(str(exc))
+            return (
+                f"saved '{chosen['filename']}' from Gmail into sandbox workspace "
+                f"'{workspace}': {saved}."
+            )
 
         return _error(f"unknown gmail action: {action}")
 
@@ -5519,6 +6069,555 @@ class Toolbox:
             return f"deleted Google Task `{task_id}`."
 
         return _error(f"unknown google_tasks action: {action}")
+
+    async def _tool_google_contacts(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_private(ctx):
+            return _private_denied("access Google Contacts")
+        token = await self._get_google_token(ctx)
+        if not token:
+            return _error("Google credentials not configured (use `/nugget setup google`)")
+        query = str(args.get("query") or "").strip()
+        if not query:
+            return _error("query is required")
+        try:
+            limit = max(1, min(30, int(args.get("limit") or 10)))
+        except (TypeError, ValueError):
+            limit = 10
+        headers = {"Authorization": f"Bearer {token}"}
+        url = "https://people.googleapis.com/v1/people:searchContacts"
+        async with httpx.AsyncClient(timeout=15, headers=headers) as http:
+            # Google asks for a warmup query before searching its contacts cache.
+            await http.get(
+                url, params={"query": "", "readMask": "names", "pageSize": "1"}
+            )
+            resp = await http.get(
+                url,
+                params={
+                    "query": query,
+                    "readMask": "names,emailAddresses",
+                    "pageSize": str(limit),
+                },
+            )
+        if resp.status_code != 200:
+            return _google_api_error("Google Contacts", resp)
+        results = (resp.json() or {}).get("results") or []
+        contacts = []
+        for result in results:
+            person = (result or {}).get("person") or {}
+            names = person.get("names") or []
+            name = str((names[0] if names else {}).get("displayName") or "")
+            emails = [
+                str(item.get("value") or "")
+                for item in person.get("emailAddresses") or []
+                if item.get("value")
+            ]
+            if name or emails:
+                contacts.append({"name": name, "emails": emails})
+        if not contacts:
+            return f"no Google contacts matched {query!r}."
+        return _json(contacts)
+
+    async def _tool_google_slides(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_private(ctx):
+            return _private_denied("access Google Slides")
+        token = await self._get_google_token(ctx)
+        if not token:
+            return _error("Google credentials not configured (use `/nugget setup google`)")
+        action = str(args.get("action") or "read").lower().strip()
+        headers = {"Authorization": f"Bearer {token}"}
+        base = "https://slides.googleapis.com/v1/presentations"
+
+        def slide_text(slide: dict[str, Any]) -> str:
+            parts: list[str] = []
+            for element in slide.get("pageElements") or []:
+                shape = element.get("shape") or {}
+                for text_element in (shape.get("text") or {}).get("textElements") or []:
+                    run = text_element.get("textRun") or {}
+                    content = run.get("content")
+                    if isinstance(content, str):
+                        parts.append(content)
+            return "".join(parts).strip()
+
+        if action == "read":
+            presentation_id = self._google_file_id(
+                str(args.get("presentation_id") or args.get("file_id") or "")
+            )
+            if not presentation_id:
+                return _error("presentation_id is required")
+            async with httpx.AsyncClient(timeout=20, headers=headers) as http:
+                resp = await http.get(f"{base}/{quote(presentation_id)}")
+            if resp.status_code != 200:
+                return _google_api_error("Google Slides", resp)
+            data = resp.json() or {}
+            slides = data.get("slides") or []
+            return _json(
+                {
+                    "presentation_id": presentation_id,
+                    "title": data.get("title") or "",
+                    "slides": [
+                        {"index": index + 1, "text": slide_text(slide)}
+                        for index, slide in enumerate(slides)
+                    ],
+                }
+            )
+
+        if action == "create":
+            title = str(args.get("title") or "").strip() or "untitled deck"
+            raw_slides = args.get("slides")
+            wanted = raw_slides if isinstance(raw_slides, list) else []
+            wanted = [
+                {
+                    "title": str(item.get("title") or "").strip(),
+                    "body": str(item.get("body") or "").strip(),
+                }
+                for item in wanted[:30]
+                if isinstance(item, dict)
+            ]
+            async with httpx.AsyncClient(timeout=20, headers=headers) as http:
+                created = await http.post(base, json={"title": title})
+                if created.status_code != 200:
+                    return _google_api_error("Google Slides", created)
+                data = created.json() or {}
+                presentation_id = str(data.get("presentationId") or "")
+                # The default title slide is the deck cover; the requested slides
+                # are added after it.
+                extra = wanted
+                if extra:
+                    requests = [
+                        {
+                            "createSlide": {
+                                "slideLayoutReference": {
+                                    "predefinedLayout": "TITLE_AND_BODY"
+                                }
+                            }
+                        }
+                        for _ in extra
+                    ]
+                    updated = await http.post(
+                        f"{base}/{quote(presentation_id)}:batchUpdate",
+                        json={"requests": requests},
+                    )
+                    if updated.status_code != 200:
+                        return _error(
+                            "presentation created but adding slides failed "
+                            f"({updated.status_code}): {updated.text[:300]}"
+                        )
+                if wanted:
+                    detail = await http.get(f"{base}/{quote(presentation_id)}")
+                    if detail.status_code == 200:
+                        slides = (detail.json() or {}).get("slides") or []
+                        inserts: list[dict[str, Any]] = []
+                        for index, spec in enumerate(wanted):
+                            slide_index = index + 1
+                            if slide_index >= len(slides):
+                                break
+                            for element in slides[slide_index].get("pageElements") or []:
+                                placeholder = element.get("placeholder") or {}
+                                kind = str(placeholder.get("type") or "")
+                                object_id = element.get("objectId")
+                                if not object_id:
+                                    continue
+                                title_slot = kind == "TITLE"
+                                body_slot = kind == "BODY"
+                                if title_slot and spec["title"]:
+                                    inserts.append(
+                                        {
+                                            "insertText": {
+                                                "objectId": object_id,
+                                                "text": spec["title"],
+                                            }
+                                        }
+                                    )
+                                elif body_slot and spec["body"]:
+                                    inserts.append(
+                                        {
+                                            "insertText": {
+                                                "objectId": object_id,
+                                                "text": spec["body"],
+                                            }
+                                        }
+                                    )
+                        if inserts:
+                            filled = await http.post(
+                                f"{base}/{quote(presentation_id)}:batchUpdate",
+                                json={"requests": inserts},
+                            )
+                            if filled.status_code != 200:
+                                return _error(
+                                    "presentation created but writing slide text failed "
+                                    f"({filled.status_code}): {filled.text[:300]}"
+                                )
+            link = f"https://docs.google.com/presentation/d/{presentation_id}/edit"
+            return (
+                f"created Google Slides deck '{title}' with {max(1, len(wanted))} "
+                f"slide(s) ({link})."
+            )
+
+        return _error(f"unknown google_slides action: {action}")
+
+    async def _tool_google_api(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_private(ctx):
+            return _private_denied("use Google APIs")
+        key = integrations.google_api_key(ctx.db, ctx.settings)
+        if not key:
+            return _error(
+                "no Google API key configured. add one under `/nugget setup apis`."
+            )
+        action = str(args.get("action") or "").lower().strip()
+        query = str(args.get("query") or "").strip()
+
+        if action == "youtube_channel":
+            if not query:
+                return _error("query is required")
+            async with httpx.AsyncClient(timeout=15) as http:
+                search = await http.get(
+                    "https://www.googleapis.com/youtube/v3/search",
+                    params={
+                        "part": "snippet",
+                        "type": "channel",
+                        "q": query,
+                        "maxResults": "1",
+                        "key": key,
+                    },
+                )
+                if search.status_code != 200:
+                    return _google_api_error("YouTube", search)
+                items = (search.json() or {}).get("items") or []
+                if not items:
+                    return f"no YouTube channel matched {query!r}."
+                first = items[0] or {}
+                channel_id = str(
+                    (first.get("id") or {}).get("channelId")
+                    or (first.get("snippet") or {}).get("channelId")
+                    or ""
+                )
+                if not channel_id:
+                    return "YouTube returned no channel id."
+                stats = await http.get(
+                    "https://www.googleapis.com/youtube/v3/channels",
+                    params={
+                        "part": "snippet,statistics",
+                        "id": channel_id,
+                        "key": key,
+                    },
+                )
+                latest = await http.get(
+                    "https://www.googleapis.com/youtube/v3/search",
+                    params={
+                        "part": "snippet",
+                        "channelId": channel_id,
+                        "order": "date",
+                        "type": "video",
+                        "maxResults": "1",
+                        "key": key,
+                    },
+                )
+            if stats.status_code != 200:
+                return _google_api_error("YouTube", stats)
+            channel = ((stats.json() or {}).get("items") or [{}])[0] or {}
+            snippet = channel.get("snippet") or {}
+            statistics = channel.get("statistics") or {}
+            payload: dict[str, Any] = {
+                "channel_id": channel_id,
+                "title": snippet.get("title"),
+                "url": f"https://www.youtube.com/channel/{channel_id}",
+                "subscribers": statistics.get("subscriberCount"),
+                "views": statistics.get("viewCount"),
+                "videos": statistics.get("videoCount"),
+            }
+            if latest.status_code == 200:
+                videos = (latest.json() or {}).get("items") or []
+                if videos:
+                    video = videos[0] or {}
+                    video_snippet = video.get("snippet") or {}
+                    video_id = str((video.get("id") or {}).get("videoId") or "")
+                    payload["latest_video"] = {
+                        "title": video_snippet.get("title"),
+                        "published": video_snippet.get("publishedAt"),
+                        "url": f"https://youtu.be/{video_id}" if video_id else "",
+                    }
+            return _json(payload)
+
+        if action == "travel_time":
+            origin = str(args.get("origin") or "").strip()
+            destination = str(args.get("destination") or "").strip()
+            if not origin or not destination:
+                return _error("origin and destination are required")
+            mode = str(args.get("mode") or "driving").lower().strip()
+            if mode not in {"driving", "walking", "bicycling", "transit"}:
+                mode = "driving"
+            async with httpx.AsyncClient(timeout=20) as http:
+                resp = await http.get(
+                    "https://maps.googleapis.com/maps/api/directions/json",
+                    params={
+                        "origin": origin,
+                        "destination": destination,
+                        "mode": mode,
+                        "units": "metric",
+                        "key": key,
+                    },
+                )
+            try:
+                data = resp.json() or {}
+            except Exception:  # noqa: BLE001
+                data = {}
+            status = str(data.get("status") or "")
+            if resp.status_code != 200 or status != "OK":
+                detail = data.get("error_message") or resp.text[:200]
+                return _error(f"maps directions error ({status or resp.status_code}): {detail}")
+            routes = data.get("routes") or []
+            if not routes:
+                return f"no route from {origin} to {destination} found."
+            route = routes[0] or {}
+            leg = ((route.get("legs") or [{}])[0]) or {}
+            duration = (leg.get("duration") or {}).get("text") or "?"
+            distance = (leg.get("distance") or {}).get("text") or "?"
+            via = route.get("summary") or ""
+            return (
+                f"{origin} → {destination} by {mode}: {duration} ({distance})"
+                + (f" via {via}" if via else "")
+                + "."
+            )
+
+        if action == "places":
+            if not query:
+                return _error("query is required")
+            async with httpx.AsyncClient(timeout=20) as http:
+                resp = await http.get(
+                    "https://maps.googleapis.com/maps/api/place/textsearch/json",
+                    params={"query": query, "key": key},
+                )
+            try:
+                data = resp.json() or {}
+            except Exception:  # noqa: BLE001
+                data = {}
+            status = str(data.get("status") or "")
+            if resp.status_code != 200 or status not in {"OK", "ZERO_RESULTS"}:
+                detail = data.get("error_message") or resp.text[:200]
+                return _error(f"places error ({status or resp.status_code}): {detail}")
+            results = data.get("results") or []
+            if not results:
+                return f"no places matched {query!r}."
+            return _json(
+                [
+                    {
+                        "name": place.get("name"),
+                        "address": place.get("formatted_address"),
+                        "rating": place.get("rating"),
+                        "ratings": place.get("user_ratings_total"),
+                        "place_id": place.get("place_id"),
+                    }
+                    for place in results[:5]
+                ]
+            )
+
+        if action == "translate":
+            text = str(args.get("text") or query).strip()
+            if not text:
+                return _error("text is required")
+            target = str(args.get("to") or "en").strip() or "en"
+            source = str(args.get("from") or "").strip()
+            payload: dict[str, Any] = {
+                "q": [text],
+                "target": target,
+                "format": "text",
+            }
+            if source:
+                payload["source"] = source
+            async with httpx.AsyncClient(timeout=20) as http:
+                resp = await http.post(
+                    "https://translation.googleapis.com/language/translate/v2",
+                    params={"key": key},
+                    json=payload,
+                )
+            if resp.status_code != 200:
+                return _google_api_error("Google Translate", resp)
+            translations = ((resp.json() or {}).get("data") or {}).get("translations") or []
+            if not translations:
+                return "google translate returned nothing."
+            translated = html.unescape(str(translations[0].get("translatedText") or ""))
+            return _json(
+                {
+                    "translated": translated,
+                    "from": translations[0].get("detectedSourceLanguage") or source or "auto",
+                    "to": target,
+                }
+            )
+
+        if action == "books":
+            if not query:
+                return _error("query is required")
+            async with httpx.AsyncClient(timeout=20) as http:
+                resp = await http.get(
+                    "https://www.googleapis.com/books/v1/volumes",
+                    params={"q": query, "maxResults": "5", "key": key},
+                )
+            if resp.status_code != 200:
+                return _google_api_error("Google Books", resp)
+            items = (resp.json() or {}).get("items") or []
+            if not items:
+                return f"no books matched {query!r}."
+            return _json(
+                [
+                    {
+                        "title": (item.get("volumeInfo") or {}).get("title"),
+                        "authors": (item.get("volumeInfo") or {}).get("authors"),
+                        "published": (item.get("volumeInfo") or {}).get("publishedDate"),
+                        "link": (item.get("volumeInfo") or {}).get("infoLink"),
+                    }
+                    for item in items[:5]
+                ]
+            )
+
+        return _error(
+            "unknown google_api action: use youtube_channel, travel_time, places, "
+            "translate, or books"
+        )
+
+    async def _tool_google_search_console(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> str:
+        if not _need_private(ctx):
+            return _private_denied("access Google Search Console")
+        token = await self._get_google_token(ctx)
+        if not token:
+            return _error("Google credentials not configured (use `/nugget setup google`)")
+        action = str(args.get("action") or "queries").lower().strip()
+        headers = {"Authorization": f"Bearer {token}"}
+        sites_url = "https://www.googleapis.com/webmasters/v3/sites"
+        async with httpx.AsyncClient(timeout=20, headers=headers) as http:
+            sites_resp = await http.get(sites_url)
+        if sites_resp.status_code != 200:
+            return _google_api_error("Google Search Console", sites_resp)
+        sites = (sites_resp.json() or {}).get("siteEntry") or []
+        if action == "sites":
+            return _json(
+                [
+                    {
+                        "site": entry.get("siteUrl"),
+                        "permission": entry.get("permissionLevel"),
+                    }
+                    for entry in sites
+                ]
+            )
+        site = str(args.get("site") or "").strip()
+        if not site:
+            if len(sites) == 1:
+                site = str(sites[0].get("siteUrl") or "")
+            elif sites:
+                names = ", ".join(str(item.get("siteUrl")) for item in sites[:10])
+                return _error(f"pick a site with the site argument: {names}")
+            else:
+                return _error(
+                    "no Search Console sites are verified for this account. add one at "
+                    "search.google.com/search-console first"
+                )
+        try:
+            days = max(1, min(180, int(args.get("days") or 28)))
+        except (TypeError, ValueError):
+            days = 28
+        try:
+            limit = max(1, min(50, int(args.get("limit") or 20)))
+        except (TypeError, ValueError):
+            limit = 20
+        dimension = "query" if action == "queries" else "page"
+        payload = {
+            "startDate": f"{days}daysAgo",
+            "endDate": "today",
+            "dimensions": [dimension],
+            "rowLimit": limit,
+        }
+        async with httpx.AsyncClient(timeout=25, headers=headers) as http:
+            resp = await http.post(
+                f"{sites_url}/{quote(site, safe='')}/searchAnalytics/query",
+                json=payload,
+            )
+        if resp.status_code != 200:
+            return _google_api_error("Google Search Console", resp)
+        rows = (resp.json() or {}).get("rows") or []
+        if not rows:
+            return f"no Search Console {dimension} data for {site} in the last {days} days."
+        return _json(
+            {
+                "site": site,
+                "days": days,
+                "rows": [
+                    {
+                        dimension: (row.get("keys") or [""])[0],
+                        "clicks": row.get("clicks"),
+                        "impressions": row.get("impressions"),
+                        "ctr_percent": round(float(row.get("ctr") or 0) * 100, 1),
+                        "position": round(float(row.get("position") or 0), 1),
+                    }
+                    for row in rows
+                ],
+            }
+        )
+
+    async def _tool_google_analytics(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_private(ctx):
+            return _private_denied("access Google Analytics")
+        token = await self._get_google_token(ctx)
+        if not token:
+            return _error("Google credentials not configured (use `/nugget setup google`)")
+        property_id = (
+            str(args.get("property_id") or "").strip().removeprefix("properties/")
+        )
+        if not property_id:
+            return _error(
+                "property_id is required: the GA4 property id, e.g. 123456789 "
+                "(Admin → Property settings)"
+            )
+        action = str(args.get("action") or "traffic").lower().strip()
+        try:
+            days = max(1, min(90, int(args.get("days") or 7)))
+        except (TypeError, ValueError):
+            days = 7
+        try:
+            limit = max(1, min(50, int(args.get("limit") or 10)))
+        except (TypeError, ValueError):
+            limit = 10
+        headers = {"Authorization": f"Bearer {token}"}
+        base = f"https://analyticsdata.googleapis.com/v1beta/properties/{quote(property_id)}"
+        if action == "realtime":
+            endpoint = f"{base}:runRealtimeReport"
+            payload = {
+                "metrics": [{"name": "activeUsers"}],
+                "dimensions": [{"name": "unifiedScreenName"}],
+                "limit": limit,
+            }
+        else:
+            endpoint = f"{base}:runReport"
+            payload = {
+                "dateRanges": [{"startDate": f"{days}daysAgo", "endDate": "today"}],
+                "dimensions": [{"name": "pagePath"}],
+                "metrics": [
+                    {"name": "sessions"},
+                    {"name": "totalUsers"},
+                    {"name": "screenPageViews"},
+                ],
+                "limit": limit,
+            }
+        async with httpx.AsyncClient(timeout=25, headers=headers) as http:
+            resp = await http.post(endpoint, json=payload)
+        if resp.status_code != 200:
+            return _google_api_error("Google Analytics", resp)
+        data = resp.json() or {}
+        rows = []
+        for row in data.get("rows") or []:
+            dimension = ((row.get("dimensionValues") or [{}])[0] or {}).get("value")
+            metrics = [
+                (value or {}).get("value")
+                for value in row.get("metricValues") or []
+            ]
+            rows.append({"dimension": dimension, "metrics": metrics})
+        return _json(
+            {
+                "property_id": property_id,
+                "window_days": days if action != "realtime" else 0,
+                "rows": rows,
+            }
+        )
 
     async def _tool_mac_control(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_private(ctx):

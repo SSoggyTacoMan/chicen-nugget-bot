@@ -48,6 +48,7 @@ SECRET_CONFIG_KEYS: frozenset[str] = frozenset(
         "google_access_token",
         "google_refresh_token",
         "google_client_secret",
+        "google_api_key",
         "mac_bridge_token",
         "github_token",
         "imap_password",
@@ -62,6 +63,7 @@ SECRET_SETUP_TARGET: dict[str, str] = {
     "google_access_token": "google",
     "google_refresh_token": "google",
     "google_client_secret": "google",
+    "google_api_key": "apis",
     "mac_bridge_token": "mac",
     "github_token": "github",
     "imap_password": "email",
@@ -97,6 +99,7 @@ DISCONNECT_KEYS: dict[str, tuple[str, ...]] = {
         "google_redirect_uri",
         "google_oauth_state",
         "google_email",
+        "google_api_key",
     ),
     "mac": ("mac_bridge_url", "mac_bridge_token"),
     "github": ("github_username", "github_token", "repo_url"),
@@ -171,6 +174,10 @@ def google_redirect_uri(db: Database | None, settings: Settings) -> str:
 
 def google_email(db: Database | None) -> str:
     return _get(db, "google_email")
+
+
+def google_api_key(db: Database | None, settings: Settings) -> str:
+    return _get(db, "google_api_key") or _setting(settings, "google_api_key")
 
 
 def mac_config(db: Database | None, settings: Settings) -> dict[str, str]:
@@ -380,7 +387,7 @@ def prompt_integration_lines(
         f"- GitHub & Hackatime: {gh_state}\n"
         f"- Extra APIs (generic api_request): {api_state}\n"
         f"- Watchers: {watcher_state}\n"
-        f"- Google Workspace (Calendar, Gmail, Drive): {google_state}\n"
+        f"- Google Workspace (Calendar, Gmail, Drive, Docs, Sheets, Slides, Tasks, Contacts, Search Console, Analytics): {google_state}\n"
         f"- Mac companion link (volume, apps, clipboard, lock/sleep, shell): {mac_state}\n"
         f"- Email (IMAP): {email_state}\n"
         f"- Boi personal user account ({assistant_name(settings)} / SLACK_USER_TOKEN): "
@@ -393,7 +400,7 @@ def prompt_integration_lines(
 def setup_panel_blocks(requested: str | None = None) -> list[dict[str, Any]]:
     """A DM panel of setup buttons. Secrets are collected in modals, not chat."""
     labels = {
-        "google": ("Google", "Calendar, Gmail, Drive, Docs, Sheets, Tasks"),
+        "google": ("Google", "Calendar, Gmail, Drive, Docs, Sheets, Slides, Tasks, Contacts, SEO"),
         "mac": ("Mac", "Companion bridge or local macOS"),
         "github": ("GitHub", "Username, token and default repo"),
         "email": ("Email", "IMAP inbox and app password"),

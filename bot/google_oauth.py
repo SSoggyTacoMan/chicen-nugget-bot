@@ -29,6 +29,9 @@ SCOPES: tuple[str, ...] = (
     "https://www.googleapis.com/auth/gmail.modify",
     "https://www.googleapis.com/auth/drive",
     "https://www.googleapis.com/auth/tasks",
+    "https://www.googleapis.com/auth/contacts.readonly",
+    "https://www.googleapis.com/auth/webmasters.readonly",
+    "https://www.googleapis.com/auth/analytics.readonly",
 )
 
 # Friendly names for the scopes the consent screen asks about. Google lets the
@@ -39,6 +42,22 @@ SCOPE_LABELS: dict[str, str] = {
     "https://www.googleapis.com/auth/gmail.modify": "Gmail",
     "https://www.googleapis.com/auth/drive": "Drive",
     "https://www.googleapis.com/auth/tasks": "Tasks",
+    "https://www.googleapis.com/auth/contacts.readonly": "Contacts",
+    "https://www.googleapis.com/auth/webmasters.readonly": "Search Console",
+    "https://www.googleapis.com/auth/analytics.readonly": "Analytics",
+}
+
+API_SHORT_LABELS: dict[str, str] = {
+    "calendar": "calendar",
+    "gmail": "gmail",
+    "drive": "drive",
+    "docs": "docs",
+    "sheets": "sheets",
+    "tasks": "tasks",
+    "slides": "slides",
+    "contacts": "contacts",
+    "searchconsole": "search console",
+    "analytics": "analytics",
 }
 
 API_LABELS: dict[str, str] = {
@@ -48,6 +67,10 @@ API_LABELS: dict[str, str] = {
     "docs": "Google Docs API",
     "sheets": "Google Sheets API",
     "tasks": "Google Tasks API",
+    "slides": "Google Slides API",
+    "contacts": "Google People API",
+    "searchconsole": "Google Search Console API",
+    "analytics": "Google Analytics Data API",
 }
 
 API_ENABLE_URLS: dict[str, str] = {
@@ -57,6 +80,10 @@ API_ENABLE_URLS: dict[str, str] = {
     "docs": "https://console.cloud.google.com/apis/library/docs.googleapis.com",
     "sheets": "https://console.cloud.google.com/apis/library/sheets.googleapis.com",
     "tasks": "https://console.cloud.google.com/apis/library/tasks.googleapis.com",
+    "slides": "https://console.cloud.google.com/apis/library/slides.googleapis.com",
+    "contacts": "https://console.cloud.google.com/apis/library/people.googleapis.com",
+    "searchconsole": "https://console.cloud.google.com/apis/library/searchconsole.googleapis.com",
+    "analytics": "https://console.cloud.google.com/apis/library/analyticsdata.googleapis.com",
 }
 
 # One cheap call per API. A 403 here is usually a disabled API in the Cloud
@@ -100,6 +127,30 @@ _API_CHECKS: tuple[tuple[str, str, dict[str, str], frozenset[int]], ...] = (
         "https://tasks.googleapis.com/tasks/v1/users/@me/lists",
         {"maxResults": "1"},
         frozenset({200}),
+    ),
+    (
+        "slides",
+        f"https://slides.googleapis.com/v1/presentations/{_PROBE_ID}",
+        {},
+        frozenset({200, 400, 404}),
+    ),
+    (
+        "contacts",
+        "https://people.googleapis.com/v1/people:searchContacts",
+        {"query": "a", "readMask": "names", "pageSize": "1"},
+        frozenset({200}),
+    ),
+    (
+        "searchconsole",
+        "https://www.googleapis.com/webmasters/v3/sites",
+        {},
+        frozenset({200}),
+    ),
+    (
+        "analytics",
+        "https://analyticsdata.googleapis.com/v1beta/properties/0/metadata",
+        {},
+        frozenset({200, 400, 404}),
     ),
 )
 

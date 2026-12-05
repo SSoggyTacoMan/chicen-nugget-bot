@@ -714,6 +714,26 @@ class SandboxManager:
         action = "appended" if append else "wrote"
         return f"{action} {size} bytes to {target.relative_to(info.path)}"
 
+    def write_bytes(
+        self,
+        name: str,
+        path: str,
+        data: bytes,
+        *,
+        max_bytes: int = MAX_WRITE_BYTES,
+    ) -> str:
+        """Write raw bytes (an email attachment, a downloaded file) into a workspace."""
+        info = self.get(name)
+        target = self._resolve_in(info.path, path)
+        if target == info.path or target.is_dir():
+            raise SandboxError("path must point at a file")
+        if len(data) > max_bytes:
+            raise SandboxError(f"file is too large (max {max_bytes} bytes)")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        self._touch(name)
+        return f"wrote {len(data)} bytes to {target.relative_to(info.path)}"
+
     def edit(
         self,
         name: str,

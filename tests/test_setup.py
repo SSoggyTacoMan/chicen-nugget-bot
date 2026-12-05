@@ -992,3 +992,27 @@ def test_setup_panel_values_survive_unique_action_ids():
     }
     assert ("setup_open_ai", "ai") in pairs
     assert ("setup_open_google", "google") in pairs
+
+
+def test_api_keys_modal_and_submit_store_a_google_api_key(tmp_path, monkeypatch):
+    from bot.features import setup
+    from bot.runtime import runtime
+
+    db = Database(tmp_path / "api-keys.db")
+    db.init()
+    settings = MagicMock()
+    settings.is_admin.return_value = True
+    monkeypatch.setattr(runtime, "db", db)
+    monkeypatch.setattr(runtime, "settings", settings)
+
+    modal = setup._integration_modal("apis")
+    assert modal is not None
+    assert "google_api_key" in json.dumps(modal)
+
+    view = {"state": {"values": {"google_api_key": {"value": {"value": "AIza-test"}}}}}
+    asyncio.run(
+        setup.on_apis_submit(
+            AsyncMock(), {"user": {"id": "U_OWNER"}}, view, AsyncMock()
+        )
+    )
+    assert db.kv_get("config:google_api_key") == "AIza-test"

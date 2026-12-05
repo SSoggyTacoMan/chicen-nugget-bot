@@ -257,6 +257,7 @@ class Settings:
     google_client_id: str | None = None
     google_client_secret: str | None = None
     google_redirect_uri: str = "http://localhost:9876/oauth2callback"
+    google_api_key: str | None = None
 
     # github API (optional token raises the rate limit and enables notifications)
     github_token: str | None = None
@@ -624,6 +625,7 @@ def load_settings() -> Settings:
             "GOOGLE_REDIRECT_URI", "http://localhost:9876/oauth2callback"
         )
         or "http://localhost:9876/oauth2callback",
+        google_api_key=_str("GOOGLE_API_KEY") or None,
         github_token=_str("GITHUB_TOKEN") or None,
         lastfm_api_key=_str("LASTFM_API_KEY") or None,
         lastfm_user=_str("LASTFM_USER") or None,
