@@ -82,6 +82,14 @@ def test_format_mrkdwn():
     assert "```\ndef test(**kwargs):" in res
 
 
+def test_format_mrkdwn_unwraps_emoji_only_inline_code():
+    assert format_mrkdwn("blamed for it `:sk:`") == "blamed for it :sk:"
+    assert format_mrkdwn("the answer is `:yay:`") == "the answer is :yay:"
+    # Real inline code and fenced blocks stay untouched.
+    assert format_mrkdwn("use `reqwest`") == "use `reqwest`"
+    assert format_mrkdwn("```\n:sk:\n```") == "```\n:sk:\n```"
+
+
 def test_format_mrkdwn_closes_dangling_fences():
     truncated = "```toml\n[package]\nname = \"spotifast\""
     res = format_mrkdwn(truncated)

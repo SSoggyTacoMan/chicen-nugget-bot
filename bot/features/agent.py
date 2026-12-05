@@ -932,10 +932,12 @@ async def _handle_thread_continuation(event: dict[str, Any], client) -> None:
         # boi spoke last in a thread both identities joined, so the follow-up
         # belongs to it instead of doubling up.
         return
-    followup_to_bot = is_direct_followup(text=text, bot_last=bot_last)
     human_users = {
         r.get("user_id") for r in rows if r.get("role") == "user" and r.get("user_id")
     }
+    followup_to_bot = is_direct_followup(
+        text=text, bot_last=bot_last, humans=len(human_users)
+    )
     # A statement is not an invitation. "i have 61 hours and can't do shit"
     # should not turn into an unprompted coaching question.
     if not looks_like_followup(

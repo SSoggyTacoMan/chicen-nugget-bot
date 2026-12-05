@@ -59,6 +59,10 @@ MAX_TOOL_ROUNDS = 6
 MAX_IDENTICAL_TOOL_CALLS = 2
 MAX_TOOL_RESULT = 7000
 
+# Used when an answer for a public channel contains internals the model should
+# not post. Dropping it outright made the bot look like it crashed mid-turn.
+PUBLIC_VETO_REPLY = "not in a public channel. dm me and i'll explain."
+
 # Appended when a turn runs out of tool rounds (or repeats itself). Without it
 # the model used to send "i got stuck in a tool loop" to the user instead of
 # answering from the tool results it already had.
@@ -871,7 +875,11 @@ class Agent:
                 return ""
         if public_veto and answer and PRIVATE_DETAIL_RE.search(answer):
             logger.info("public veto: suppressed answer with internal details")
-            return ""
+            # Going silent after a real question looks like a crash. Unprompted
+            # turns still stay quiet, but an asked-for reply gets a safe line.
+            if trigger in {"ambient", "thread_followup"}:
+                return ""
+            return PUBLIC_VETO_REPLY
         if used_fallback and answer.strip() not in {"", "[NO_REPLY]", "NO_REPLY"}:
             answer = f"{answer}\n\n{self._fallback_footer(fallback_kind)}"
 

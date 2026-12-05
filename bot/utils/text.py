@@ -6,6 +6,8 @@ MAX_SLACK_TEXT = 3900
 # A short reply should arrive as one message even when it has paragraphs.
 # Long replies can still be split, but not into a wall of consecutive posts.
 SOFT_SPLIT_CHARS = 700
+# A single custom/standard emoji shortcode, e.g. :sk: or :partyparrot:.
+_EMOJI_CODE_RE = re.compile(r"^:[a-zA-Z0-9_+\-']+:$")
 
 
 def chunk_text(text: str, limit: int = MAX_SLACK_TEXT) -> list[str]:
@@ -270,6 +272,10 @@ def format_mrkdwn(text: str) -> str:
         if i % 2 == 1:
             if token.startswith("```"):
                 token = re.sub(r"^```[a-zA-Z0-9_\-\+\.]*[ \t]*\n", "```\n", token)
+            elif _EMOJI_CODE_RE.match(token[1:-1]):
+                # Slack renders a shortcode inside inline code as literal text,
+                # so an emoji-only span is almost always a mistake.
+                token = token[1:-1]
             out.append(token)
             continue
         t = token

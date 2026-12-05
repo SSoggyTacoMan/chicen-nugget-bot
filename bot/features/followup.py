@@ -41,6 +41,9 @@ _SKIP_SUBTYPES = {
 
 # "boi" is the user account identity; nobody means the bot app when they say it.
 BOI_RE = re.compile(r"\bboi\b", re.IGNORECASE)
+# A leftover user mention means the message is aimed at someone else. Callers
+# filter out mentions of their own identity before asking us.
+OTHER_MENTION_RE = re.compile(r"<@[A-Z0-9]+(?:\|[^>]*)?>", re.IGNORECASE)
 
 NameOf = Callable[[str], Awaitable[str]]
 
@@ -121,9 +124,21 @@ async def conversation_lines(
     return lines[-keep:], len(humans), agent_last
 
 
-def is_direct_followup(*, text: str, bot_last: bool) -> bool:
+def is_direct_followup(*, text: str, bot_last: bool, humans: int = 0) -> bool:
     """True when this reads as an answer to something we just said."""
-    return bool(bot_last and ("?" in text or REQUEST_RE.search(text) or FOLLOWUP_RE.search(text)))
+    if not bot_last:
+        return False
+    if "?" in text or REQUEST_RE.search(text) or FOLLOWUP_RE.search(text):
+        return True
+    # People answer and correct us without a question mark ("it was 1400, not
+    # 2800"), especially right after we asked them to clarify. In a thread with
+    # one human the next message is almost always for us; with more people in
+    # it, wait for a real ask instead of jumping into their conversation.
+    return (
+        humans <= 1
+        and len(text.split()) >= 3
+        and OTHER_MENTION_RE.search(text) is None
+    )
 
 
 def looks_like_followup(
@@ -143,7 +158,7 @@ def looks_like_followup(
     if named:
         return True
     question = "?" in text
-    if is_direct_followup(text=text, bot_last=bot_last):
+    if is_direct_followup(text=text, bot_last=bot_last, humans=humans):
         return True
     if humans >= 2 and not question and not has_images:
         return False

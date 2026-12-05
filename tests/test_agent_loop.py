@@ -3,7 +3,12 @@ from __future__ import annotations
 import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
-from bot.ai.agent import Agent, looks_like_pseudo_tool_call, tool_call_signature
+from bot.ai.agent import (
+    PUBLIC_VETO_REPLY,
+    Agent,
+    looks_like_pseudo_tool_call,
+    tool_call_signature,
+)
 from bot.db import Database
 
 
@@ -231,6 +236,61 @@ def test_dm_never_stays_silent_when_the_model_blanks(tmp_path):
     )
     assert answer
     assert answer not in {"[NO_REPLY]", "NO_REPLY"}
+
+
+def test_public_veto_explains_instead_of_going_silent(tmp_path, monkeypatch):
+    agent = _agent(tmp_path)
+    monkeypatch.setattr(
+        "bot.ai.agent.channel_info",
+        AsyncMock(return_value={"is_private": False, "name": "general"}),
+    )
+
+    async def fake_chat(messages, *args, **kwargs):
+        return (
+            _response("we share one sqlite db and two tokens."),
+            "primary",
+        )
+
+    agent._chat = fake_chat
+    answer = asyncio.run(
+        agent.reply(
+            conversation="ch:C1:1.0",
+            user_id="U1",
+            text="chicen explain ur self pls",
+            channel_id="C1",
+            thread_ts=None,
+            is_dm=False,
+            trigger="mention",
+            public_veto=True,
+        )
+    )
+    assert answer == PUBLIC_VETO_REPLY
+
+
+def test_public_veto_still_stays_quiet_for_unprompted_turns(tmp_path, monkeypatch):
+    agent = _agent(tmp_path)
+    monkeypatch.setattr(
+        "bot.ai.agent.channel_info",
+        AsyncMock(return_value={"is_private": False, "name": "general"}),
+    )
+
+    async def fake_chat(messages, *args, **kwargs):
+        return (_response("we share one sqlite db and two tokens."), "primary")
+
+    agent._chat = fake_chat
+    answer = asyncio.run(
+        agent.reply(
+            conversation="ch:C1:1.0",
+            user_id="U1",
+            text="i lowk accidentally split the bots somehow",
+            channel_id="C1",
+            thread_ts="1.0",
+            is_dm=False,
+            trigger="thread_followup",
+            public_veto=True,
+        )
+    )
+    assert answer == ""
 
 
 def test_system_prompt_is_identical_between_turns(tmp_path, monkeypatch):
