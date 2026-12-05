@@ -8,6 +8,7 @@ delivered under Boi's name.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from typing import Any
@@ -66,6 +67,36 @@ def control_channel_name(db: Any | None = None, settings: Any | None = None) -> 
     return DEFAULT_ADOPT_NAME
 
 
+async def _private_channels(client) -> list[dict[str, Any]]:
+    """Private channels the bot can see, retrying Slack's list rate limit."""
+    channels: list[dict[str, Any]] = []
+    cursor = None
+    for attempt in range(4):
+        try:
+            while True:
+                response = await client.conversations_list(
+                    types="private_channel",
+                    exclude_archived=True,
+                    limit=200,
+                    cursor=cursor,
+                )
+                channels.extend(response.get("channels") or [])
+                cursor = (response.get("response_metadata") or {}).get("next_cursor")
+                if not cursor:
+                    return channels
+        except Exception as exc:  # noqa: BLE001
+            if error_code(exc) == "ratelimited" and attempt < 3:
+                await asyncio.sleep(2 * (attempt + 1))
+                channels = []
+                cursor = None
+                continue
+            logger.warning(
+                "could not list private channels: %s", error_code(exc) or exc
+            )
+            return channels
+    return channels
+
+
 async def adopt_existing_control_channel(client, db, settings) -> str:
     """Adopt a private channel that already has the owner and both accounts."""
     if client is None or db is None:
@@ -91,7 +122,7 @@ async def adopt_existing_control_channel(client, db, settings) -> str:
     if not owner or not bot:
         return ""
     required = {owner, bot} | ({boi} if boi else set())
-    for channel in await all_channels(client):
+    for channel in await _private_channels(client):
         if str(channel.get("name") or "").lower() != wanted:
             continue
         if not channel.get("is_private") or not channel.get("is_member"):
