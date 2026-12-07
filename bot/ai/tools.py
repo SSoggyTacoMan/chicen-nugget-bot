@@ -98,6 +98,55 @@ from bot.utils.tz import tzinfo
 logger = logging.getLogger(__name__)
 
 MAX_TOOL_RESULT = 7000
+
+
+FETCH_WINDOW = 6000
+FETCH_FULL_CAP = 400_000
+
+
+def window_page_text(full: str, offset: int = 0, find: str = "") -> str:
+    """One readable slice of a long page, with a footer saying what is left.
+
+    Tool results are clipped to ``MAX_TOOL_RESULT``, so a long page used to
+    stop mid-document with no hint that more existed. The model now sees the
+    total length and can page with ``offset`` or jump with ``find``.
+    """
+    total = len(full)
+    find = (find or "").strip()
+    if find:
+        low = full.lower()
+        needle = find.lower()
+        spans: list[tuple[int, int]] = []
+        pos = low.find(needle)
+        while pos != -1 and len(spans) < 12:
+            start = max(0, pos - 500)
+            end = min(total, pos + len(needle) + 1100)
+            if spans and start <= spans[-1][1]:
+                spans[-1] = (spans[-1][0], end)
+            else:
+                spans.append((start, end))
+            pos = low.find(needle, pos + len(needle))
+        if not spans:
+            return f"no match for {find!r} in this page ({total} chars). try another phrase or read it with offset."
+        parts: list[str] = []
+        used = 0
+        for start, end in spans:
+            chunk = full[start:end]
+            if used + len(chunk) > FETCH_WINDOW - 200:
+                chunk = chunk[: max(0, FETCH_WINDOW - 200 - used)]
+            if not chunk:
+                break
+            parts.append(f"[chars {start}-{start + len(chunk)}]\n{chunk}")
+            used += len(chunk)
+        return "\n\n...\n\n".join(parts) + f"\n\n[matches for {find!r}; page is {total} chars]"
+    offset = max(0, min(int(offset or 0), total))
+    end = min(total, offset + FETCH_WINDOW)
+    body = full[offset:end]
+    if offset == 0 and end >= total:
+        return body
+    footer = f"\n\n[chars {offset}-{end} of {total}"
+    footer += f"; call fetch_url again with offset={end} for more]" if end < total else "; end of page]"
+    return body + footer
 MAX_API_BODY_BYTES = 1_000_000
 MAX_API_RESPONSE_BYTES = 5_000_000
 MAX_PUSH_FILES = 100
@@ -2077,8 +2126,17 @@ class Toolbox:
             ),
             tool(
                 "fetch_url",
-                "Read a public web page or API as plain text or JSON. Blocks private addresses. Owner/admin only.",
-                {"url": {"type": "string", "description": "Public http(s) URL."}},
+                "Read a public web page or API as plain text or JSON. Blocks private addresses. Owner/admin only. "
+                "Long pages come back in ~6000-char windows with a footer giving the total; pass `offset` to read "
+                "the next window, or `find` to jump straight to a phrase (the clause you need is often past the first window).",
+                {
+                    "url": {"type": "string", "description": "Public http(s) URL."},
+                    "offset": {"type": "integer", "description": "Character offset to start reading from (default 0)."},
+                    "find": {
+                        "type": "string",
+                        "description": "Case-insensitive phrase. Returns the passages around each match instead of the page start.",
+                    },
+                },
                 ["url"],
             ),
             tool(
@@ -6922,6 +6980,12 @@ class Toolbox:
         if await self._is_private_host(parsed.hostname):
             return _error("that host resolves to a private address")
 
+        try:
+            offset = int(args.get("offset") or 0)
+        except (TypeError, ValueError):
+            offset = 0
+        find = str(args.get("find") or "").strip()
+
         text_result = None
         try:
             async with httpx.AsyncClient(
@@ -6940,19 +7004,19 @@ class Toolbox:
                 content_type = headers.get("content-type", "")
                 decoded = body.decode("utf-8", errors="replace")
                 if "json" in content_type:
-                    text_result = decoded[:MAX_TOOL_RESULT]
+                    text_result = decoded[:FETCH_FULL_CAP]
                 elif "html" in content_type or "text" in content_type:
                     parser = _TextExtractor()
                     parser.feed(decoded[:500_000])
                     extracted = html.unescape("".join(parser.parts))
                     cleaned = "\n".join(line.strip() for line in extracted.splitlines() if line.strip())
                     if len(cleaned) > 100:
-                        text_result = cleaned[:MAX_TOOL_RESULT]
+                        text_result = cleaned[:FETCH_FULL_CAP]
         except Exception:
             logger.debug("direct fetch failed for %s, trying exa contents", url)
 
         if text_result:
-            return text_result
+            return window_page_text(text_result, offset, find)
 
         # Fallback to Hack Club AI Exa contents for JS-rendered or bot-blocked pages
         try:
@@ -6960,7 +7024,7 @@ class Toolbox:
                 response = await http.post(
                     f"{self.settings.ai_base_url}/exa/contents",
                     headers={"Authorization": f"Bearer {self.settings.ai_api_key}"},
-                    json={"urls": [url], "text": {"maxCharacters": MAX_TOOL_RESULT}},
+                    json={"urls": [url], "text": {"maxCharacters": 60_000}},
                 )
                 if response.status_code == 200:
                     data = response.json()
@@ -6969,7 +7033,7 @@ class Toolbox:
                         if text:
                             title = (r.get("title") or "").strip()
                             prefix = f"# {title}\n\n" if title else ""
-                            return f"{prefix}{text}"[:MAX_TOOL_RESULT]
+                            return window_page_text(f"{prefix}{text}", offset, find)
         except Exception as exc:
             logger.debug("exa contents failed for %s: %s", url, exc)
 
