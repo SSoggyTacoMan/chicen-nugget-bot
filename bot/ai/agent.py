@@ -214,17 +214,27 @@ def is_quota_error(exc: Exception) -> bool:
 # .env, token...) are normal coding-help vocabulary and only count when the bot
 # says they're its own; matching them bare vetoed every "how do i get claude in
 # opencode" answer.
+#
+# The bot is open source, so which model it runs and how it is wired (tools,
+# sandbox, prompt, providers) may be said in public. What stays out is the
+# owner's private side: secrets, where it is hosted, its data and logs, and
+# the owner's linked accounts.
 _SELF = r"(?:my|our|the bot'?s|nugget'?s|the owner'?s)"
 _INTERNAL_THING = (
-    r"(?:own\s+)?(?:sandbox|shell|host|server|vps|box|tokens?|api\s+keys?|keys?|"
-    r"credentials?|database|db|sqlite|\.env|env\s+file|config|setup|logs?|"
-    r"system\s+prompt|prompt|github\s+token|bot\s+token|user\s+token|scopes?)"
+    r"(?:own\s+)?(?:host|server|vps|box|tokens?|api\s+keys?|keys?|"
+    r"credentials?|database|db|sqlite|\.env|env\s+file|logs?|"
+    r"github\s+token|bot\s+token|user\s+token)"
+)
+_OWNER_DATA = (
+    r"(?:calendar|inbox|e?mails?|gmail|dms?|notes|tasks|drive|"
+    r"private\s+channels?|accounts?)"
 )
 PRIVATE_DETAIL_RE = re.compile(
     r"(?:/|\b)nugget\s+setup\b"
-    r"|\b(?:repo_url|run_code|github_write|api_request|shell\s+sandbox)\b"
+    r"|\brepo_url\b"
     rf"|\b{_SELF}\s+{_INTERNAL_THING}(?![\w])"
-    r"|\bi(?:'m|\s+am)\s+(?:running|hosted|powered|built|deployed)\s+(?:on|by|with)\b"
+    rf"|\bthe\s+owner'?s\s+{_OWNER_DATA}(?![\w])"
+    r"|\bi(?:'m|\s+am)\s+(?:hosted|deployed)\s+(?:on|at|in)\b"
     r"|\b(?:the\s+)?(?:host|server|vps|box)\s+i\s+run\s+on\b",
     re.IGNORECASE,
 )

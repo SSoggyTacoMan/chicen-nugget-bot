@@ -3458,14 +3458,15 @@ def test_public_veto_regex_catches_internal_details():
     from bot.ai.agent import PRIVATE_DETAIL_RE
 
     leaks = [
-        "tools on the host: a shell sandbox, git, and the github token",
         "my vps runs sqlite and keeps keys in my .env",
         "run /nugget setup github to add the token",
         "that needs my github token, which isn't set",
-        "i'm running on deepseek through a gateway",
         "the box i run on is an oracle arm vm",
-        "i can use run_code for that",
+        "i'm hosted on an oracle arm vm",
         "the owner's api key is out of credit",
+        "the owner's calendar says he's busy friday",
+        "found it in the owner's inbox",
+        "my logs show who asked",
     ]
     for text in leaks:
         assert PRIVATE_DETAIL_RE.search(text), text
@@ -3486,6 +3487,23 @@ def test_public_veto_regex_allows_general_tech_help():
         "that slack error is missing scope: add chat:write to the bot token",
         "put the instructions in the system prompt, not the user message",
         "use sqlite for that, store credentials in an env file",
+    ]
+    for text in fine:
+        assert not PRIVATE_DETAIL_RE.search(text), text
+
+
+def test_public_veto_regex_allows_talk_about_models_and_wiring():
+    """The bot is open source: its model and architecture are not secrets."""
+    from bot.ai.agent import PRIVATE_DETAIL_RE
+
+    fine = [
+        "i'm running on deepseek through a gateway",
+        "i'm powered by deepseek v4.1 flash, haiku is the fallback",
+        "i can use run_code for that",
+        "tools on the host: a shell sandbox, git, and the github token",
+        "my system prompt is in prompts/system.md, the repo is public",
+        "i've got my own sandbox, a browser and github tools",
+        "my setup is slack bolt in socket mode with one sqlite file",
     ]
     for text in fine:
         assert not PRIVATE_DETAIL_RE.search(text), text
