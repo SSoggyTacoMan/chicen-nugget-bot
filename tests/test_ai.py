@@ -3464,7 +3464,8 @@ def test_public_veto_regex_catches_internal_details():
         "the box i run on is an oracle arm vm",
         "i'm hosted on an oracle arm vm",
         "the owner's api key is out of credit",
-        "the owner's calendar says he's busy friday",
+        "the owner's calendar says they're busy friday",
+        "from the owner's dms: they said no",
         "found it in the owner's inbox",
         "my logs show who asked",
     ]
@@ -3504,6 +3505,8 @@ def test_public_veto_regex_allows_talk_about_models_and_wiring():
         "my system prompt is in prompts/system.md, the repo is public",
         "i've got my own sandbox, a browser and github tools",
         "my setup is slack bolt in socket mode with one sqlite file",
+        "i handle the owner's calendar, email and github",
+        "i can read and send the owner's mail and manage the owner's tasks",
     ]
     for text in fine:
         assert not PRIVATE_DETAIL_RE.search(text), text

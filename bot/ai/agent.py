@@ -233,7 +233,12 @@ PRIVATE_DETAIL_RE = re.compile(
     r"(?:/|\b)nugget\s+setup\b"
     r"|\brepo_url\b"
     rf"|\b{_SELF}\s+{_INTERNAL_THING}(?![\w])"
-    rf"|\bthe\s+owner'?s\s+{_OWNER_DATA}(?![\w])"
+    # Saying the bot handles the owner's calendar is fine; quoting from it is
+    # not. Only a lookup phrasing ("in the owner's inbox", "the owner's
+    # calendar says") counts.
+    rf"|\b(?:in|from|on)\s+the\s+owner'?s\s+{_OWNER_DATA}(?![\w])"
+    rf"|\bthe\s+owner'?s\s+{_OWNER_DATA}\s+"
+    r"(?:says|said|shows|showed|has|had|lists|listed|mentions|mentioned)\b"
     r"|\bi(?:'m|\s+am)\s+(?:hosted|deployed)\s+(?:on|at|in)\b"
     r"|\b(?:the\s+)?(?:host|server|vps|box)\s+i\s+run\s+on\b",
     re.IGNORECASE,
