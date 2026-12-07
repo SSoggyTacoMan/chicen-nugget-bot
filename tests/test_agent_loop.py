@@ -4,6 +4,7 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 from bot.ai.agent import (
+    PUBLIC_VETO_DM_REPLY,
     PUBLIC_VETO_REPLY,
     Agent,
     looks_like_pseudo_tool_call,
@@ -301,6 +302,83 @@ def test_public_veto_still_stays_quiet_for_unprompted_turns(tmp_path, monkeypatc
         )
     )
     assert answer == ""
+
+
+def _public_turn(agent, user_id="U1"):
+    return asyncio.run(
+        agent.reply(
+            conversation="ch:C1:1.0",
+            user_id=user_id,
+            text="how do i get claude code on my nokia",
+            channel_id="C1",
+            thread_ts=None,
+            is_dm=False,
+            trigger="mention",
+            public_veto=True,
+        )
+    )
+
+
+def test_public_veto_rewrites_before_giving_up(tmp_path, monkeypatch):
+    agent = _agent(tmp_path)
+    monkeypatch.setattr(
+        "bot.ai.agent.channel_info",
+        AsyncMock(return_value={"is_private": False, "name": "general"}),
+    )
+    replies = iter(
+        [
+            "you'd do it like i do: my .env holds the anthropic key",
+            "run claude code on a real box and ssh in from the phone",
+        ]
+    )
+    seen = []
+
+    async def fake_chat(messages, *args, **kwargs):
+        seen.append(messages)
+        return _response(next(replies)), "primary"
+
+    agent._chat = fake_chat
+    answer = _public_turn(agent)
+    assert answer == "run claude code on a real box and ssh in from the phone"
+    # The retry saw the rejected answer and was told what tripped it.
+    assert "my .env" in seen[-1][-1]["content"]
+    agent.client.chat_postMessage.assert_not_called()
+
+
+def test_public_veto_dms_the_owner_the_full_answer(tmp_path, monkeypatch):
+    agent = _agent(tmp_path)
+    monkeypatch.setattr(
+        "bot.ai.agent.channel_info",
+        AsyncMock(return_value={"is_private": False, "name": "general"}),
+    )
+    agent.client.conversations_open.return_value = {"channel": {"id": "D_OWNER"}}
+    replies = iter(["my vps keeps the token in my .env", "[NO_REPLY]"])
+
+    async def fake_chat(messages, *args, **kwargs):
+        return _response(next(replies)), "primary"
+
+    agent._chat = fake_chat
+    answer = _public_turn(agent, user_id="U_OWNER")
+    assert answer == PUBLIC_VETO_DM_REPLY
+    sent = agent.client.chat_postMessage.await_args.kwargs
+    assert sent["channel"] == "D_OWNER"
+    assert "my vps keeps the token" in sent["text"]
+    assert "<#C1>" in sent["text"]
+
+
+def test_public_veto_never_dms_a_guest(tmp_path, monkeypatch):
+    agent = _agent(tmp_path)
+    monkeypatch.setattr(
+        "bot.ai.agent.channel_info",
+        AsyncMock(return_value={"is_private": False, "name": "general"}),
+    )
+
+    async def fake_chat(messages, *args, **kwargs):
+        return _response("my vps keeps the token in my .env"), "primary"
+
+    agent._chat = fake_chat
+    assert _public_turn(agent) == PUBLIC_VETO_REPLY
+    agent.client.chat_postMessage.assert_not_called()
 
 
 def test_system_prompt_is_identical_between_turns(tmp_path, monkeypatch):

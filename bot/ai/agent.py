@@ -90,7 +90,19 @@ MAX_TOOL_RESULT = 7000
 
 # Used when an answer for a public channel contains internals the model should
 # not post. Dropping it outright made the bot look like it crashed mid-turn.
-PUBLIC_VETO_REPLY = "not in a public channel. dm me and i'll explain."
+PUBLIC_VETO_REPLY = "that one's about my own setup, so not in a public channel."
+# Said in the channel after the full answer went to the owner/admin's DM.
+PUBLIC_VETO_DM_REPLY = "that's about my own setup, so i sent it to your dms."
+
+# Second chance for an answer the public backstop caught. {matched} is the
+# phrase that tripped it.
+PUBLIC_REWRITE_NUDGE = (
+    "that reply can't be posted: this is a public channel and it describes your "
+    "own setup (it said {matched!r}). answer the same question again without "
+    "anything about your own hosting, tools, keys, config, prompt or models. "
+    "general advice about other software is fine. if the question is only about "
+    "your own setup, reply exactly [NO_REPLY]."
+)
 
 # Appended when a turn runs out of tool rounds (or repeats itself). Without it
 # the model used to send "i got stuck in a tool loop" to the user instead of
@@ -888,6 +900,23 @@ class Agent:
                 # but only in a DM: provider errors can name internal endpoints.
                 answer += f"\nfallback said: `{redact_error(fallback_detail)}`"
 
+        # Public backstop, first pass: an answer that describes the bot's own
+        # setup gets one rewrite without it, so the question still gets answered
+        # here instead of a bare "dm me".
+        vetoed_original = ""
+        first_hit = PRIVATE_DETAIL_RE.search(answer) if public_veto and answer else None
+        if first_hit:
+            vetoed_original = answer
+            logger.info("public veto: rewriting answer (matched %r)", first_hit.group(0))
+            answer = await self._public_rewrite(
+                messages,
+                answer,
+                first_hit.group(0),
+                user_id=user_id,
+                is_user_identity=is_user_identity,
+                is_owner=ctx.is_owner or ctx.is_admin,
+            )
+
         if meta is not None:
             spent_after = (
                 self.db.ai_spend(utc_day(), user_id) if self.db is not None else 0.0
@@ -922,15 +951,24 @@ class Agent:
                 logger.info("conduct veto: suppressed an unsafe public reply")
                 return ""
         veto_hit = PRIVATE_DETAIL_RE.search(answer) if public_veto and answer else None
-        if veto_hit:
+        rewrite_failed = bool(vetoed_original) and (
+            not answer.strip() or answer.strip() in {"[NO_REPLY]", "NO_REPLY"}
+        )
+        if veto_hit or rewrite_failed:
             logger.info(
                 "public veto: suppressed answer with internal details (matched %r)",
-                veto_hit.group(0),
+                veto_hit.group(0) if veto_hit else "rewrite came back empty",
             )
             # Going silent after a real question looks like a crash. Unprompted
             # turns still stay quiet, but an asked-for reply gets a safe line.
             if trigger in {"ambient", "thread_followup"}:
                 return ""
+            # The owner and admins may see the bot's setup, so hand them the
+            # full answer in a DM instead of telling them to go ask there.
+            if (ctx.is_owner or ctx.is_admin) and await self._dm_vetoed_answer(
+                user_id, channel_id, format_mrkdwn(vetoed_original or answer)
+            ):
+                return PUBLIC_VETO_DM_REPLY
             return PUBLIC_VETO_REPLY
         if used_fallback and answer.strip() not in {"", "[NO_REPLY]", "NO_REPLY"}:
             answer = f"{answer}\n\n{self._fallback_footer(fallback_kind)}"
@@ -1028,6 +1066,60 @@ class Agent:
             logger.warning("forced final answer failed", exc_info=True)
             return ""
         return (response.choices[0].message.content or "").strip()
+
+    async def _public_rewrite(
+        self,
+        messages: list[dict[str, Any]],
+        answer: str,
+        matched: str,
+        *,
+        user_id: str,
+        is_user_identity: bool,
+        is_owner: bool,
+    ) -> str:
+        """One tools-off retry of a public answer that described the bot's setup.
+
+        Returns "" when the retry fails; the caller then falls back to the veto.
+        """
+        retry = list(messages)
+        retry.append({"role": "assistant", "content": answer})
+        retry.append(
+            {"role": "user", "content": PUBLIC_REWRITE_NUDGE.format(matched=matched)}
+        )
+        try:
+            response, _ = await self._chat(
+                retry,
+                tools=False,
+                user_id=user_id,
+                is_user_identity=is_user_identity,
+                is_owner=is_owner,
+            )
+        except (BudgetExceeded, QuotaExhausted):
+            return ""
+        except Exception:  # noqa: BLE001 - the veto line is the fallback
+            logger.warning("public rewrite failed", exc_info=True)
+            return ""
+        return (response.choices[0].message.content or "").strip()
+
+    async def _dm_vetoed_answer(
+        self, user_id: str, channel_id: str | None, answer: str
+    ) -> bool:
+        """DM the owner/admin an answer that was kept out of a public channel."""
+        client = self.client
+        if client is None or not user_id:
+            return False
+        where = f"<#{channel_id}>" if channel_id else "a public channel"
+        text = f"from {where}, kept out of there since it's about my setup:\n\n{answer}"
+        try:
+            opened = await client.conversations_open(users=user_id)
+            channel = (opened.get("channel") or {}).get("id") or user_id
+            await client.chat_postMessage(
+                channel=channel, text=text, unfurl_links=False, unfurl_media=False
+            )
+        except Exception as exc:  # noqa: BLE001 - fall back to the plain veto line
+            logger.warning("public veto: dm to %s failed: %s", user_id, exc)
+            return False
+        return True
 
     async def complete(
         self,
