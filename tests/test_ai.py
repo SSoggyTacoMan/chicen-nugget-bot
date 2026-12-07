@@ -3457,15 +3457,38 @@ def test_thread_followup_skips_boi_when_it_spoke_last(tmp_path):
 def test_public_veto_regex_catches_internal_details():
     from bot.ai.agent import PRIVATE_DETAIL_RE
 
-    assert PRIVATE_DETAIL_RE.search(
-        "tools on the host: a shell sandbox, git, and the github token"
-    )
-    assert PRIVATE_DETAIL_RE.search("the vps runs sqlite and a .env file")
-    assert PRIVATE_DETAIL_RE.search("run /nugget setup github to add the token")
-    assert PRIVATE_DETAIL_RE.search("that needs credentials in the oauth flow")
-    assert not PRIVATE_DETAIL_RE.search(
-        "run the tests before merging and check the diff"
-    )
+    leaks = [
+        "tools on the host: a shell sandbox, git, and the github token",
+        "my vps runs sqlite and keeps keys in my .env",
+        "run /nugget setup github to add the token",
+        "that needs my github token, which isn't set",
+        "i'm running on deepseek through a gateway",
+        "the box i run on is an oracle arm vm",
+        "i can use run_code for that",
+        "the owner's api key is out of credit",
+    ]
+    for text in leaks:
+        assert PRIVATE_DETAIL_RE.search(text), text
+
+
+def test_public_veto_regex_allows_general_tech_help():
+    from bot.ai.agent import PRIVATE_DETAIL_RE
+
+    # Real answers that the old keyword list vetoed in a public channel.
+    fine = [
+        "run the tests before merging and check the diff",
+        "claude code logs in with anthropic oauth, so you'd need a shell on a "
+        "real box and ssh into it from the phone",
+        "opencode takes an anthropic api key or a claude pro login; put the key "
+        "in your .env and set the provider to anthropic",
+        "on s60 you'd point it at a host that terminates tls and forwards to "
+        "openai or deepseek with your token",
+        "that slack error is missing scope: add chat:write to the bot token",
+        "put the instructions in the system prompt, not the user message",
+        "use sqlite for that, store credentials in an env file",
+    ]
+    for text in fine:
+        assert not PRIVATE_DETAIL_RE.search(text), text
 
 
 def _friendliness_agent():

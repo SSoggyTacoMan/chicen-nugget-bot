@@ -177,12 +177,23 @@ def is_quota_error(exc: Exception) -> bool:
     return bool(classify_quota_error(exc))
 
 
+# Backstop for the prompt's own self-veto: catches the bot describing *its own*
+# setup in a public channel. General tech words (anthropic, oauth, ssh, api key,
+# .env, token...) are normal coding-help vocabulary and only count when the bot
+# says they're its own; matching them bare vetoed every "how do i get claude in
+# opencode" answer.
+_SELF = r"(?:my|our|the bot'?s|nugget'?s|the owner'?s)"
+_INTERNAL_THING = (
+    r"(?:own\s+)?(?:sandbox|shell|host|server|vps|box|tokens?|api\s+keys?|keys?|"
+    r"credentials?|database|db|sqlite|\.env|env\s+file|config|setup|logs?|"
+    r"system\s+prompt|prompt|github\s+token|bot\s+token|user\s+token|scopes?)"
+)
 PRIVATE_DETAIL_RE = re.compile(
-    r"\b(?:sandbox|shell|tokens?|host|vps|\.env|sqlite|system prompt|"
-    r"api key|openai|anthropic|deepseek|qwen|ssh|repo_url|github token|"
-    r"credentials?|oauth|missing scope|bot token|user token|env file)\b"
-    r"|/nugget setup\b"
-    r"|\bsetup\s+(?:github|email|slack|google|apis|welcome|fallback|voice|images)\b",
+    r"(?:/|\b)nugget\s+setup\b"
+    r"|\b(?:repo_url|run_code|github_write|api_request|shell\s+sandbox)\b"
+    rf"|\b{_SELF}\s+{_INTERNAL_THING}(?![\w])"
+    r"|\bi(?:'m|\s+am)\s+(?:running|hosted|powered|built|deployed)\s+(?:on|by|with)\b"
+    r"|\b(?:the\s+)?(?:host|server|vps|box)\s+i\s+run\s+on\b",
     re.IGNORECASE,
 )
 
@@ -910,8 +921,12 @@ class Agent:
                     return SAFETY_CHECK_DOWN
                 logger.info("conduct veto: suppressed an unsafe public reply")
                 return ""
-        if public_veto and answer and PRIVATE_DETAIL_RE.search(answer):
-            logger.info("public veto: suppressed answer with internal details")
+        veto_hit = PRIVATE_DETAIL_RE.search(answer) if public_veto and answer else None
+        if veto_hit:
+            logger.info(
+                "public veto: suppressed answer with internal details (matched %r)",
+                veto_hit.group(0),
+            )
             # Going silent after a real question looks like a crash. Unprompted
             # turns still stay quiet, but an asked-for reply gets a safe line.
             if trigger in {"ambient", "thread_followup"}:

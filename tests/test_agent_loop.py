@@ -257,7 +257,7 @@ def test_public_veto_explains_instead_of_going_silent(tmp_path, monkeypatch):
 
     async def fake_chat(messages, *args, **kwargs):
         return (
-            _response("we share one sqlite db and two tokens."),
+            _response("boi and i share my sqlite db and two tokens."),
             "primary",
         )
 
@@ -285,7 +285,7 @@ def test_public_veto_still_stays_quiet_for_unprompted_turns(tmp_path, monkeypatc
     )
 
     async def fake_chat(messages, *args, **kwargs):
-        return (_response("we share one sqlite db and two tokens."), "primary")
+        return (_response("boi and i share my sqlite db and two tokens."), "primary")
 
     agent._chat = fake_chat
     answer = asyncio.run(
