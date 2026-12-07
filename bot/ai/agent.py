@@ -85,7 +85,13 @@ def workspace_emoji_palette(team_id: str = "") -> str:
     return text or GENERIC_WORKSPACE_EMOJI
 PROMPT_DIGEST_KEY = "persona_digest"
 MAX_TOOL_ROUNDS = 6
+# Owner/admin turns chain research and an action ("find X, then post it"). Six
+# rounds ran out before the post, so the forced answer said nothing was sent.
+MAX_OWNER_TOOL_ROUNDS = 14
 MAX_IDENTICAL_TOOL_CALLS = 2
+# Reasoning models spend a small max_tokens entirely on thinking and return no
+# text (finish_reason "length"). One retry with this much headroom fixes it.
+REASONING_RETRY_TOKENS = 4096
 MAX_TOOL_RESULT = 7000
 
 # Used when an answer for a public channel contains internals the model should
@@ -181,6 +187,20 @@ def tool_call_signature(name: str, arguments: str | None) -> str:
     except (TypeError, ValueError):
         args = (arguments or "").strip()
     return f"{name}:{args}"
+
+
+def _empty_from_length(response: Any) -> bool:
+    """True when the token cap cut the reply off before any text or tool call."""
+    try:
+        choice = response.choices[0]
+    except (AttributeError, IndexError, TypeError):
+        return False
+    message = getattr(choice, "message", None)
+    if (getattr(message, "content", None) or "").strip():
+        return False
+    if getattr(message, "tool_calls", None):
+        return False
+    return str(getattr(choice, "finish_reason", "") or "") == "length"
 
 
 def is_quota_error(exc: Exception) -> bool:
@@ -773,8 +793,11 @@ class Agent:
         rounds = 0
         stalled = False
         nudged = False
+        max_rounds = (
+            MAX_OWNER_TOOL_ROUNDS if (ctx.is_owner or ctx.is_admin) else MAX_TOOL_ROUNDS
+        )
         try:
-            while rounds < MAX_TOOL_ROUNDS:
+            while rounds < max_rounds:
                 rounds += 1
                 response, provider = await self._chat(
                     messages,
@@ -852,7 +875,19 @@ class Agent:
                         args = json.loads(call.function.arguments or "{}")
                     except json.JSONDecodeError:
                         args = {}
+                    started = time.monotonic()
                     result = await self.toolbox.execute(call.function.name, args, ctx)
+                    # One line per call so a slow or wrong turn can be traced
+                    # from the log; argument values stay out (they can be private).
+                    failed = result.lstrip().startswith('{"error"')
+                    logger.info(
+                        "tool %s round=%d %.1fs %d chars%s",
+                        call.function.name,
+                        rounds,
+                        time.monotonic() - started,
+                        len(result),
+                        f" error={result[:160]!r}" if failed else "",
+                    )
                     messages.append(
                         {
                             "role": "tool",
@@ -1129,8 +1164,15 @@ class Agent:
         max_tokens: int | None = None,
         temperature: float = 0.5,
         user_id: str | None = None,
+        strict: bool = False,
     ) -> str:
-        """One-shot completion with no tools or persisted history."""
+        """One-shot completion with no tools or persisted history.
+
+        By default a failure comes back as a friendly sentence, which is right
+        for text a person reads. ``strict=True`` raises instead, for helpers
+        whose output feeds another model: an error sentence there reads as a
+        real summary and turns into a confident wrong answer.
+        """
         if not self.settings.ai_enabled:
             return "my ai brain isn't configured yet."
         messages = [
@@ -1148,11 +1190,19 @@ class Agent:
             raw = (response.choices[0].message.content or "").strip()
             if provider == "fallback" and raw:
                 raw = f"{raw}\n\n{self._fallback_footer(self._current_fallback_kind())}"
-            return format_mrkdwn(raw) or "i blanked. try again?"
+            formatted = format_mrkdwn(raw)
+            if strict and not formatted:
+                raise RuntimeError("empty response")
+            return formatted or "i blanked. try again?"
         except BudgetExceeded as exc:
             logger.warning("ai budget exhausted: %s", exc)
+            if strict:
+                raise
             return _budget_text(exc)
         except Exception as exc:
+            if strict:
+                logger.warning("one-shot completion failed: %s", redact_error(str(exc), 160))
+                raise
             logger.exception("one-shot completion failed")
             return self._friendly_error(exc)
 
@@ -1462,6 +1512,28 @@ class Agent:
                         model=model, **provider_kwargs
                     )
                     message = response.choices[0].message
+                    budget = int(provider_kwargs.get("max_tokens") or 0)
+                    if (
+                        _empty_from_length(response)
+                        and 0 < budget < REASONING_RETRY_TOKENS
+                    ):
+                        # The same model with room to think beats a fallback
+                        # that has the same habit (seen with flash + haiku).
+                        self._record_usage(
+                            model, provider_messages, message, response, user_id=user_id
+                        )
+                        logger.info(
+                            "model %s used all %d tokens without text; retrying with %d",
+                            model,
+                            budget,
+                            REASONING_RETRY_TOKENS,
+                        )
+                        retry_kwargs = dict(provider_kwargs)
+                        retry_kwargs["max_tokens"] = REASONING_RETRY_TOKENS
+                        response = await client.chat.completions.create(
+                            model=model, **retry_kwargs
+                        )
+                        message = response.choices[0].message
                     if index:
                         logger.info("ai answered with fallback model %s", model)
                     if provider_name == "fallback":

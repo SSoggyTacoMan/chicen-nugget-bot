@@ -633,3 +633,37 @@ def test_empty_handed_miss_is_plain_language():
     assert digest.deep is True
     assert digest.summary.startswith("i couldn't find")
     assert "NO_ANSWER_FOUND" not in format_digest(digest)
+
+
+def test_failed_reduce_falls_back_to_slice_notes():
+    """A model failure must not turn into an error sentence posing as a summary."""
+    old_agent, old_settings = runtime.agent, runtime.settings
+    agent = MagicMock()
+
+    async def complete(**kwargs):
+        assert kwargs.get("strict") is True
+        if "scanning one slice" in kwargs["system"] or "slice" in kwargs["text"][:80]:
+            return "slice note: the launch moved to friday"
+        raise RuntimeError("empty response")
+
+    agent.complete = AsyncMock(side_effect=complete)
+    memory = MagicMock()
+    memory.enabled = False
+    agent.memory = memory
+    runtime.agent = agent
+    runtime.settings = MagicMock()
+    runtime.settings.ai_enabled = True
+    runtime.settings.thread_summary_chunk_chars = 2000
+    client = FakeSlack(_deep_thread(), permalink="https://example.slack.com/archives/C1/p1")
+
+    async def run():
+        return await summarize_thread(client, "C1", "1700000000000001")
+
+    try:
+        digest = asyncio.run(run())
+    finally:
+        runtime.agent, runtime.settings = old_agent, old_settings
+
+    assert digest.summary
+    assert "empty response" not in digest.summary
+    assert "try again" not in digest.summary

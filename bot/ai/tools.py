@@ -7530,6 +7530,17 @@ class Toolbox:
         except ValueError as exc:
             return _error(str(exc))
         except Exception as exc:  # noqa: BLE001
+            from slack_sdk.errors import SlackApiError
+
+            if not isinstance(exc, SlackApiError):
+                # The read worked and the model step failed: another client
+                # would only repeat the same model calls.
+                # Provider errors can name internal endpoints; keep them in
+                # the log, not in a result the model may repeat in a channel.
+                logger.warning(
+                    "thread summary model step failed: %s", str(exc)[:160]
+                )
+                return _error("could not summarize the thread: the model step failed")
             if private:
                 alt = (
                     ctx.user_client

@@ -536,3 +536,51 @@ def test_owner_in_a_channel_does_not_see_fallback_details(tmp_path):
     )
     assert "also failed" in answer
     assert "fallback said:" not in answer
+
+
+def _length_cut():
+    """A reasoning model that spent the whole token cap thinking."""
+    res = _response("")
+    res.choices[0].finish_reason = "length"
+    return res
+
+
+def test_chat_retries_same_model_when_tokens_run_out_before_text(tmp_path):
+    agent, _, fallback_client = _agent(tmp_path)
+    agent.llm.chat.completions.create = AsyncMock(
+        side_effect=[_length_cut(), _response("real answer")]
+    )
+
+    async def run():
+        response, provider = await agent._chat(
+            [{"role": "user", "content": "hello"}],
+            tools=False,
+            max_tokens=150,
+            user_id="U_OWNER",
+        )
+        assert response.choices[0].message.content == "real answer"
+        assert provider == "primary"
+
+    asyncio.run(run())
+
+    calls = agent.llm.chat.completions.create.call_args_list
+    assert len(calls) == 2
+    assert calls[0].kwargs["model"] == calls[1].kwargs["model"]
+    assert calls[0].kwargs["max_tokens"] == 150
+    assert calls[1].kwargs["max_tokens"] > 150
+    fallback_client.chat.completions.create.assert_not_awaited()
+
+
+def test_strict_complete_raises_instead_of_returning_an_error_sentence(tmp_path):
+    agent, _, _ = _agent(tmp_path)
+    agent.llm.chat.completions.create = AsyncMock(side_effect=RuntimeError("boom"))
+    agent._fallback = lambda: None
+
+    async def run():
+        # the default stays friendly for text a person reads
+        friendly = await agent.complete(system="s", text="t")
+        assert isinstance(friendly, str) and friendly
+        with pytest.raises(Exception):
+            await agent.complete(system="s", text="t", strict=True)
+
+    asyncio.run(run())

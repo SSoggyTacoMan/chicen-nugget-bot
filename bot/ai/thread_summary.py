@@ -714,6 +714,7 @@ async def expand_question(question: str, user_id: str | None = None) -> list[str
             text=question[:500],
             max_tokens=150,
             user_id=user_id,
+            strict=True,
         )
     except Exception:
         logger.debug("question expansion failed", exc_info=True)
@@ -840,6 +841,7 @@ async def _summarise_lines(
                     text="\n".join(parts),
                     max_tokens=MAP_TOKENS,
                     user_id=user_id,
+                    strict=True,
                 )
 
         results = await asyncio.gather(
@@ -882,12 +884,19 @@ async def _summarise_lines(
             body,
         ]
         system = _REDUCE_SYSTEM
-    summary = await agent.complete(
-        system=system,
-        text="\n".join(prompt),
-        max_tokens=REDUCE_TOKENS,
-        user_id=user_id,
-    )
+    try:
+        summary = await agent.complete(
+            system=system,
+            text="\n".join(prompt),
+            max_tokens=REDUCE_TOKENS,
+            user_id=user_id,
+            strict=True,
+        )
+    except Exception as exc:  # noqa: BLE001 - raw notes beat an error sentence
+        logger.warning("thread reduce failed, returning slice notes: %s", exc)
+        if not body and not hits:
+            raise
+        summary = body or _hit_block(hits)
     return summary.strip(), thinned
 
 

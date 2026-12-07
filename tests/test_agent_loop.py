@@ -4,6 +4,7 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 from bot.ai.agent import (
+    MAX_OWNER_TOOL_ROUNDS,
     PUBLIC_VETO_DM_REPLY,
     PUBLIC_VETO_REPLY,
     Agent,
@@ -157,8 +158,9 @@ def test_tool_budget_exhaustion_still_answers(tmp_path):
     answer = _reply(agent)
 
     assert answer == "here is what i found."
-    assert agent.toolbox.execute.await_count == 6
-    assert seen["rounds"] == 7
+    # the test turn is the owner's, which gets the longer owner budget
+    assert agent.toolbox.execute.await_count == MAX_OWNER_TOOL_ROUNDS
+    assert seen["rounds"] == MAX_OWNER_TOOL_ROUNDS + 1
 
 
 def test_final_answer_progress_does_not_start_a_message(tmp_path):
