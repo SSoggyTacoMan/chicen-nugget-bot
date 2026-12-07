@@ -29,6 +29,7 @@ from bot.identity import assistant_name
 from bot.slack_stream import ReplySurface, stream_enabled
 from bot.runtime import runtime
 from bot.slack_api import (
+    attached_files_note,
     channel_info,
     fetch_slack_images,
     message_text,
@@ -584,6 +585,9 @@ async def _handle_control_message(event: dict[str, Any], client) -> None:
     voice_transcripts = await transcribe_slack_audio(
         event, settings.slack_bot_token, settings, cookie=cookie
     )
+    # Answer in a thread under the message, like channels do. A top-level
+    # message starts its own thread; a message already in a thread stays there.
+    thread_ts = event.get("thread_ts") or event.get("ts")
     text = message_text(event).strip()
     if voice_transcripts:
         voice_block = "\n".join(voice_transcripts)
@@ -592,17 +596,22 @@ async def _handle_control_message(event: dict[str, Any], client) -> None:
             if text
             else f"[Voice message]: {voice_block}"
         )
+    files_note = attached_files_note(event)
+    if files_note:
+        text = f"{text}\n\n{files_note}".strip()
     if not text and not images:
         return
     if not text and images:
         text = "Describe or look at this image."
+    elif files_note and text == files_note:
+        text = f"{files_note}\nthey sent a file with no message. you cannot open slack file attachments inline, so say that in one line and ask what they want from it."
     if asks_for_silence(text) or is_ignored_message(text):
         await _note_silence(
             user_id=user_id,
             text=text,
             is_dm=True,
             channel=channel,
-            thread_ts=event.get("thread_ts"),
+            thread_ts=thread_ts,
             client=client,
         )
         return
@@ -612,12 +621,11 @@ async def _handle_control_message(event: dict[str, Any], client) -> None:
             client,
             channel,
             f"slow down a lil, try again in {retry}s :3",
-            thread_ts=event.get("thread_ts"),
+            thread_ts=thread_ts,
         )
         return
 
     conversation = f"control:{channel}"
-    thread_ts = event.get("thread_ts")
     message_ts = event.get("ts")
     progress = ProgressReporter(
         client,
@@ -708,10 +716,15 @@ async def _handle_dm(event: dict[str, Any], client) -> None:
             if text
             else f"[Voice message]: {voice_block}"
         )
+    files_note = attached_files_note(event)
+    if files_note:
+        text = f"{text}\n\n{files_note}".strip()
     if not text and not images:
         return
     if not text and images:
         text = "Describe or look at this image."
+    elif files_note and text == files_note:
+        text = f"{files_note}\nthey sent a file with no message. you cannot open slack file attachments inline, so say that in one line and ask what they want from it."
     intent = dm_chats.secret_intent(text)
     if intent is not None:
         action, title = intent

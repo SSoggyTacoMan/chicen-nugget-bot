@@ -201,6 +201,83 @@ def test_control_message_uses_a_dm_like_turn_and_delivers_as_boi(tmp_path):
         db.close()
 
 
+def _run_control(tmp_path, event):
+    from bot.features.agent import _handle_control_message
+
+    db = Database(str(tmp_path / "control_thread.db"))
+    db.init()
+    client = AsyncMock()
+    agent = AsyncMock()
+    agent.reply = AsyncMock(return_value="control reply")
+    old = (runtime.db, runtime.settings, runtime.agent, runtime.client, runtime.user_id)
+    runtime.db = db
+    runtime.settings = SimpleNamespace(
+        owner_user_id="U_OWNER",
+        ai_enabled=True,
+        ai_allow_admins=False,
+        slack_bot_token="xoxb-test",
+        slack_user_cookie=None,
+    )
+    runtime.agent = agent
+    runtime.client = client
+    runtime.user_id = "U_BOI"
+    try:
+        with patch("bot.features.agent.fetch_slack_images", AsyncMock(return_value=[])), patch(
+            "bot.features.agent.transcribe_slack_audio", AsyncMock(return_value=[])
+        ), patch(
+            "bot.features.agent._post_chunks", AsyncMock(return_value=["1.1"])
+        ) as send, patch("bot.features.agent.record_answer"):
+            asyncio.run(_handle_control_message(event, client))
+        return agent, send
+    finally:
+        runtime.db, runtime.settings, runtime.agent, runtime.client, runtime.user_id = old
+        db.close()
+
+
+def test_control_top_level_message_is_answered_in_a_thread(tmp_path):
+    event = {
+        "channel": "C_CTRL",
+        "channel_type": "group",
+        "user": "U_OWNER",
+        "text": "hello",
+        "ts": "5.0",
+    }
+    agent, send = _run_control(tmp_path, event)
+    assert agent.reply.call_args.kwargs["thread_ts"] == "5.0"
+    assert send.await_args.kwargs["thread_ts"] == "5.0"
+
+
+def test_control_thread_message_stays_in_its_thread(tmp_path):
+    event = {
+        "channel": "C_CTRL",
+        "channel_type": "group",
+        "user": "U_OWNER",
+        "text": "and this?",
+        "ts": "6.0",
+        "thread_ts": "5.0",
+    }
+    agent, send = _run_control(tmp_path, event)
+    assert send.await_args.kwargs["thread_ts"] == "5.0"
+
+
+def test_control_file_only_message_is_not_dropped(tmp_path):
+    event = {
+        "channel": "C_CTRL",
+        "channel_type": "group",
+        "user": "U_OWNER",
+        "text": "",
+        "ts": "7.0",
+        "thread_ts": "5.0",
+        "files": [
+            {"id": "F1", "name": "slick.pdf", "mimetype": "application/pdf", "filetype": "pdf"}
+        ],
+    }
+    agent, send = _run_control(tmp_path, event)
+    sent_text = agent.reply.call_args.kwargs["text"]
+    assert "slick.pdf" in sent_text
+    send.assert_awaited_once()
+
+
 def test_adopt_existing_control_channel_with_both_bots(tmp_path):
     db = Database(str(tmp_path / "control_adopt.db"))
     db.init()

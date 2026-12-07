@@ -631,6 +631,33 @@ def message_text(message: Mapping[str, Any]) -> str:
     return f"{text}\n\n{quote}".strip() if text else quote
 
 
+def attached_files_note(event: Mapping[str, Any]) -> str:
+    """One line naming files the model can't see inline (PDFs, docs, zips).
+
+    Images are sent as pixels and voice clips as transcripts. Anything else
+    used to vanish, so a message that was only a PDF got no reply at all.
+    """
+    files = event.get("files") or []
+    if not files and isinstance(event.get("message"), Mapping):
+        files = event["message"].get("files") or []
+    names: list[str] = []
+    for f in files:
+        if not isinstance(f, Mapping):
+            continue
+        mime = str(f.get("mimetype") or "")
+        if mime.startswith("image/") and "svg" not in mime:
+            continue
+        if _is_audio_file(dict(f)):
+            continue
+        name = str(f.get("name") or f.get("title") or "file").strip()
+        kind = str(f.get("filetype") or mime or "file").strip()
+        fid = str(f.get("id") or "").strip()
+        names.append(f"{name} ({kind}{', ' + fid if fid else ''})")
+    if not names:
+        return ""
+    return "[attached files: " + "; ".join(names[:5]) + "]"
+
+
 async def fetch_slack_images(
     event: dict[str, Any], token: str, max_images: int = 3, cookie: str | None = None
 ) -> list[str]:
