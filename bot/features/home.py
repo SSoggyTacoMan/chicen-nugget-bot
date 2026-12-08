@@ -48,6 +48,10 @@ REMINDER_MODAL_CALLBACK = "nugget_home_reminder_modal"
 STATUS_ACTION = "nugget_home_status"
 REMINDER_MODAL_TEXT = "nugget_home_reminder_modal_text"
 REMINDER_MODAL_WHEN = "nugget_home_reminder_modal_when"
+TASK_UNDO_ACTION = "nugget_home_task_undo"
+
+# `db.list_tasks` stops at 30 by default; counts on Home should not.
+_TASK_COUNT_LIMIT = 500
 
 # What each connection unlocks, used for the adaptive "next setup" hint.
 SETUP_BENEFITS: dict[str, str] = {
@@ -164,7 +168,7 @@ def _day_summary(db: Any, user_id: str, now: datetime) -> str:
     reminders: list[dict[str, Any]] = []
     if db is not None and user_id:
         try:
-            tasks = len(db.list_tasks(user_id))
+            tasks = len(db.list_tasks(user_id, limit=_TASK_COUNT_LIMIT))
         except Exception:  # noqa: BLE001
             tasks = 0
         try:
@@ -456,7 +460,7 @@ def _calendar_blocks(
 
 
 # Weather is personal but optional; cache it so Home stays fast.
-_WEATHER_CACHE: dict[str, tuple[float, str | None]] = {}
+_WEATHER_CACHE: dict[str, tuple[float, str | None, float]] = {}
 _WEATHER_TTL = 900.0
 _WEATHER_ERROR_TTL = 300.0
 
@@ -467,12 +471,11 @@ async def _weather_line(settings: Any) -> str | None:
         return None
     key = location.strip().lower()
     cached = _WEATHER_CACHE.get(key)
-    if cached and time.monotonic() - cached[0] < _WEATHER_TTL:
+    if cached and time.monotonic() - cached[0] < cached[2]:
         return cached[1]
 
     def remember(value: str | None, ttl: float) -> str | None:
-        _WEATHER_CACHE[key] = (time.monotonic(), value)
-        # store ttl by overwriting a second cache? Simpler: ignore ttl for errors
+        _WEATHER_CACHE[key] = (time.monotonic(), value, ttl)
         return value
 
     try:
@@ -683,7 +686,7 @@ def _task_blocks(db: Any, user_id: str) -> list[dict[str, Any]]:
     if db is None or not user_id:
         return []
     try:
-        tasks = db.list_tasks(user_id)
+        tasks = db.list_tasks(user_id, limit=_TASK_COUNT_LIMIT)
     except Exception:  # noqa: BLE001 - the rest of Home should still render
         return []
     if not tasks:
@@ -787,7 +790,12 @@ def _empty_day_blocks() -> list[dict[str, Any]]:
     ]
 
 
-def _quick_add_blocks() -> list[dict[str, Any]]:
+def _input_block_id(base: str, nonce: int) -> str:
+    """Slack keeps typed text while a block_id stays the same; a new id clears it."""
+    return base if nonce <= 0 else f"{base}.{nonce}"
+
+
+def _quick_add_blocks(nonce: int = 0) -> list[dict[str, Any]]:
     return [
         {
             "type": "section",
@@ -795,7 +803,7 @@ def _quick_add_blocks() -> list[dict[str, Any]]:
         },
         {
             "type": "input",
-            "block_id": TASK_INPUT_BLOCK,
+            "block_id": _input_block_id(TASK_INPUT_BLOCK, nonce),
             "dispatch_action": True,
             "optional": True,
             "label": {"type": "plain_text", "text": "add a task"},
@@ -814,7 +822,7 @@ def _quick_add_blocks() -> list[dict[str, Any]]:
         },
         {
             "type": "input",
-            "block_id": REMIND_INPUT_BLOCK,
+            "block_id": _input_block_id(REMIND_INPUT_BLOCK, nonce),
             "dispatch_action": True,
             "optional": True,
             "label": {"type": "plain_text", "text": "remind me"},
@@ -1197,19 +1205,38 @@ def _greeting_blocks(
     ]
 
 
-def build_home(
+def _notice_blocks(notice: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The result of the action the user just took, shown where they took it."""
+    if not notice or not notice.get("text"):
+        return []
+    block: dict[str, Any] = {
+        "type": "section",
+        "text": {"type": "mrkdwn", "text": str(notice["text"])},
+    }
+    undo = notice.get("undo_task")
+    if undo is not None:
+        block["accessory"] = {
+            "type": "button",
+            "action_id": TASK_UNDO_ACTION,
+            "text": {"type": "plain_text", "text": "Undo"},
+            "value": str(undo),
+        }
+    return [block]
+
+
+def _personal_blocks(
     db: Any,
     settings: Any,
     user_id: str,
     *,
-    can_configure: bool = False,
-    display_name: str = "",
-    now: datetime | None = None,
-    calendar_events: list[dict[str, str]] | None = None,
-    weather_line: str | None = None,
+    display_name: str,
+    current: datetime,
+    calendar_events: list[dict[str, str]] | None,
+    weather_line: str | None,
+    notice: dict[str, Any] | None,
+    input_nonce: int,
 ) -> list[dict[str, Any]]:
-    """Pure-ish Block Kit builder for the operator Home tab, unit-testable."""
-    current = _aware_now(now)
+    """Everything above the admin card, shared by the operator and member tabs."""
     stamp = current.strftime("%a %d %b · %H:%M")
     context = (
         f"your home · updated {stamp} · private to you"
@@ -1221,7 +1248,10 @@ def build_home(
     blocks: list[dict[str, Any]] = [
         {
             "type": "header",
-            "text": {"type": "plain_text", "text": str(getattr(settings, "bot_name", "chicen nugget"))},
+            "text": {
+                "type": "plain_text",
+                "text": str(getattr(settings, "bot_name", "chicen nugget")),
+            },
         },
         {"type": "context", "elements": [{"type": "mrkdwn", "text": context}]},
         *_greeting_blocks(db, user_id, display_name=display_name, now=current),
@@ -1229,7 +1259,8 @@ def build_home(
         *_calendar_blocks(calendar_events),
         *_snapshot_blocks(db, user_id, current),
         {"type": "divider"},
-        *_quick_add_blocks(),
+        *_notice_blocks(notice),
+        *_quick_add_blocks(input_nonce),
     ]
     reminders = _reminder_blocks(db, user_id, current)
     tasks = _task_blocks(db, user_id)
@@ -1240,23 +1271,48 @@ def build_home(
         blocks.extend(_empty_day_blocks())
     blocks.extend(_notes_blocks(db, user_id))
     blocks.extend(_mute_blocks(db, user_id))
+    return blocks
+
+
+def _footer(text: str) -> dict[str, Any]:
+    return {"type": "context", "elements": [{"type": "mrkdwn", "text": text}]}
+
+
+def build_home(
+    db: Any,
+    settings: Any,
+    user_id: str,
+    *,
+    can_configure: bool = False,
+    display_name: str = "",
+    now: datetime | None = None,
+    calendar_events: list[dict[str, str]] | None = None,
+    weather_line: str | None = None,
+    notice: dict[str, Any] | None = None,
+    input_nonce: int = 0,
+) -> list[dict[str, Any]]:
+    """Pure-ish Block Kit builder for the operator Home tab, unit-testable."""
+    blocks = _personal_blocks(
+        db,
+        settings,
+        user_id,
+        display_name=display_name,
+        current=_aware_now(now),
+        calendar_events=calendar_events,
+        weather_line=weather_line,
+        notice=notice,
+        input_nonce=input_nonce,
+    )
     blocks.extend(
         [
             {"type": "divider"},
             *_admin_blocks(db, settings, can_configure=can_configure),
+            {"type": "divider"},
+            *_controls_blocks(settings),
+            _footer(
+                "private to you · `/nugget home` refreshes · `/nugget help` lists everything"
+            ),
         ]
-    )
-    blocks.extend([{"type": "divider"}, *_controls_blocks(settings)])
-    blocks.append(
-        {
-            "type": "context",
-            "elements": [
-                {
-                    "type": "mrkdwn",
-                    "text": "private to you · `/nugget home` refreshes · `/nugget help` lists everything",
-                }
-            ],
-        }
     )
     return blocks[:50]
 
@@ -1306,6 +1362,8 @@ def build_guest_home(
     display_name: str = "",
     now: datetime | None = None,
     weather_line: str | None = None,
+    notice: dict[str, Any] | None = None,
+    input_nonce: int = 0,
 ) -> list[dict[str, Any]]:
     """The member Home tab.
 
@@ -1313,50 +1371,25 @@ def build_guest_home(
     quality, which belong to the operator. Everyone still gets the greeting,
     quick add, their own tasks, reminders, quiet mode, commands and stop button.
     """
-    current = _aware_now(now)
-    stamp = current.strftime("%a %d %b · %H:%M")
-    context = (
-        f"your home · updated {stamp} · private to you"
-        if user_id
-        else f"home · updated {stamp}"
+    blocks = _personal_blocks(
+        db,
+        settings,
+        user_id,
+        display_name=display_name,
+        current=_aware_now(now),
+        calendar_events=None,
+        weather_line=weather_line,
+        notice=notice,
+        input_nonce=input_nonce,
     )
-    if weather_line:
-        context += f" · {weather_line}"
-    blocks: list[dict[str, Any]] = [
-        {
-            "type": "header",
-            "text": {
-                "type": "plain_text",
-                "text": str(getattr(settings, "bot_name", "chicen nugget")),
-            },
-        },
-        {"type": "context", "elements": [{"type": "mrkdwn", "text": context}]},
-        *_greeting_blocks(db, user_id, display_name=display_name, now=current),
-        *_attention_blocks(db, user_id, current),
-        *_snapshot_blocks(db, user_id, current),
-        {"type": "divider"},
-        *_quick_add_blocks(),
-    ]
-    reminders = _reminder_blocks(db, user_id, current)
-    tasks = _task_blocks(db, user_id)
-    if reminders or tasks:
-        blocks.extend(reminders if reminders else _reminder_empty_blocks())
-        blocks.extend(tasks)
-    else:
-        blocks.extend(_empty_day_blocks())
-    blocks.extend(_notes_blocks(db, user_id))
-    blocks.extend(_mute_blocks(db, user_id))
-    blocks.extend([{"type": "divider"}, *_controls_blocks(settings)])
-    blocks.append(
-        {
-            "type": "context",
-            "elements": [
-                {
-                    "type": "mrkdwn",
-                    "text": "private to you · `/nugget help` lists every command · ask me anything in a DM",
-                }
-            ],
-        }
+    blocks.extend(
+        [
+            {"type": "divider"},
+            *_controls_blocks(settings),
+            _footer(
+                "private to you · `/nugget help` lists every command · ask me anything in a DM"
+            ),
+        ]
     )
     return blocks[:50]
 
@@ -1378,38 +1411,51 @@ async def _message_line() -> str:
     return line
 
 
-async def publish_home(client: Any, user_id: str) -> None:
+# Per-user counter behind the quick-add block ids; bumping it clears the inputs.
+_INPUT_NONCE: dict[str, int] = {}
+
+
+def _clear_inputs(user_id: str) -> None:
+    _INPUT_NONCE[user_id] = _INPUT_NONCE.get(user_id, 0) + 1
+
+
+async def _no_calendar() -> None:
+    return None
+
+
+async def publish_home(
+    client: Any, user_id: str, *, notice: dict[str, Any] | None = None
+) -> None:
     try:
         operator = _operator(user_id)
         private = _owner_private(user_id)
         now = datetime.now(tzinfo())
-        display_name = await _display_name(client, user_id)
-        calendar_events = (
-            await _calendar_events(runtime.db, runtime.settings, now)
+        # The name, calendar and weather are independent network calls.
+        display_name, calendar_events, weather_line = await asyncio.gather(
+            _display_name(client, user_id),
+            _calendar_events(runtime.db, runtime.settings, now)
             if operator and private
-            else None
+            else _no_calendar(),
+            _weather_line(runtime.settings),
         )
-        weather_line = await _weather_line(runtime.settings)
+        common = {
+            "display_name": display_name,
+            "now": now,
+            "weather_line": weather_line,
+            "notice": notice,
+            "input_nonce": _INPUT_NONCE.get(user_id, 0),
+        }
         blocks = (
             build_home(
                 runtime.db,
                 runtime.settings,
                 user_id,
                 can_configure=_can_configure(user_id),
-                display_name=display_name,
-                now=now,
                 calendar_events=calendar_events,
-                weather_line=weather_line,
+                **common,
             )
             if operator
-            else build_guest_home(
-                runtime.db,
-                runtime.settings,
-                user_id,
-                display_name=display_name,
-                now=now,
-                weather_line=weather_line,
-            )
+            else build_guest_home(runtime.db, runtime.settings, user_id, **common)
         )
         await client.views_publish(
             user_id=user_id,
@@ -1420,6 +1466,10 @@ async def publish_home(client: Any, user_id: str) -> None:
         )
     except Exception:  # noqa: BLE001 - App Home is optional
         logger.warning("could not publish App Home for %s", user_id, exc_info=True)
+
+
+def _notice(text: str, *, undo_task: int | None = None) -> dict[str, Any]:
+    return {"text": text, "undo_task": undo_task}
 
 
 async def on_app_home_opened(event: dict[str, Any], client) -> None:
@@ -1451,26 +1501,18 @@ async def on_home_refresh(ack, body, client) -> None:
         await publish_home(client, user_id)
 
 
-async def _dm_channel(client: Any, user_id: str) -> str:
-    try:
-        response = await client.conversations_open(users=[user_id])
-        channel = (response.get("channel") or {}).get("id") if hasattr(response, "get") else None
-        if channel:
-            return str(channel)
-    except Exception:  # noqa: BLE001 - fall back to the user id
-        logger.debug("could not open a DM with %s", user_id, exc_info=True)
-    return user_id
-
-
 async def on_home_stop(ack, body, client) -> None:
     await ack()
     user_id = str((body.get("user") or {}).get("id") or "")
     if not user_id:
         return
     cancelled = registry.cancel_user(user_id)
-    text = f"stopped {cancelled} turn{'s' if cancelled != 1 else ''}." if cancelled else "nothing was running."
-    await post_ephemeral(client, await _dm_channel(client, user_id), user_id, text)
-    await publish_home(client, user_id)
+    text = (
+        f"⏹ stopped {cancelled} turn{'s' if cancelled != 1 else ''}."
+        if cancelled
+        else "nothing was running."
+    )
+    await publish_home(client, user_id, notice=_notice(text))
 
 
 def _selected(body: dict[str, Any]) -> set[str]:
@@ -1507,22 +1549,53 @@ async def on_home_tasks(ack, body, client) -> None:
     actions = body.get("actions") or []
     if not actions or actions[0].get("action_id") != "nugget_home_tasks":
         return
+    finished: list[tuple[int, str]] = []
     if runtime.db is not None:
-        for value in _selected(body):
+        for option in actions[0].get("selected_options") or []:
+            value = str(option.get("value") or "")
             if not value.startswith("task:"):
                 continue
             try:
                 task_id = int(value.split(":", 1)[1])
             except ValueError:
                 continue
-            runtime.db.complete_task(task_id, user_id)
-    await publish_home(client, user_id)
+            if runtime.db.complete_task(task_id, user_id):
+                title = str((option.get("text") or {}).get("text") or "task")
+                finished.append((task_id, title))
+    notice = None
+    if len(finished) == 1:
+        task_id, title = finished[0]
+        notice = _notice(f"✅ done · {_escape_mrkdwn(title)}", undo_task=task_id)
+    elif finished:
+        notice = _notice(f"✅ finished {len(finished)} tasks")
+    await publish_home(client, user_id, notice=notice)
+
+
+async def on_home_task_undo(ack, body, client) -> None:
+    await ack()
+    user_id = str((body.get("user") or {}).get("id") or "")
+    actions = body.get("actions") or []
+    if not user_id or not actions or actions[0].get("action_id") != TASK_UNDO_ACTION:
+        return
+    try:
+        task_id = int(str(actions[0].get("value") or ""))
+    except ValueError:
+        return
+    notice = None
+    if runtime.db is not None and runtime.db.uncomplete_task(task_id, user_id):
+        notice = _notice("↩️ back on your list")
+    await publish_home(client, user_id, notice=notice)
 
 
 def _input_value(body: dict[str, Any], block_id: str, action_id: str) -> str:
     state = body.get("state") or (body.get("view") or {}).get("state") or {}
     values = (state or {}).get("values") or {}
-    element = (values.get(block_id) or {}).get(action_id) or {}
+    element: dict[str, Any] = {}
+    for key, block in values.items():
+        if key == block_id or str(key).startswith(block_id + "."):
+            candidate = (block or {}).get(action_id) or {}
+            if candidate.get("value"):
+                element = candidate
     value = element.get("value")
     if not value:
         actions = body.get("actions") or []
@@ -1544,15 +1617,12 @@ async def on_home_task_add(ack, body, client) -> None:
     if is_banned(user_id):
         return
     text = _input_value(body, TASK_INPUT_BLOCK, TASK_INPUT_ACTION)
+    notice = None
     if text and runtime.db is not None:
         runtime.db.add_task(user_id, text[:300])
-    await publish_home(client, user_id)
-
-
-async def _tell_user(client: Any, user_id: str, text: str) -> None:
-    if not user_id:
-        return
-    await post_ephemeral(client, await _dm_channel(client, user_id), user_id, text)
+        _clear_inputs(user_id)
+        notice = _notice(f"📝 added · {_escape_mrkdwn(_short(text, 80))}")
+    await publish_home(client, user_id, notice=notice)
 
 
 async def on_home_remind_add(ack, body, client) -> None:
@@ -1573,15 +1643,24 @@ async def on_home_remind_add(ack, body, client) -> None:
     tz = tzinfo()
     parsed = parse_when(raw, tz=tz)
     if parsed is None:
-        await _tell_user(
+        # Keep the typed text so it can be fixed instead of retyped.
+        await publish_home(
             client,
             user_id,
-            "couldn't read the time. try `10m stretch`, `tomorrow 09:00 standup`, "
-            "or `daily 08:30 standup`.",
+            notice=_notice(
+                "⚠️ couldn't read the time in that. try `10m stretch`, "
+                "`tomorrow 09:00 standup` or `daily 08:30 standup`."
+            ),
         )
         return
     if runtime.db is None:
         return
+    await _create_and_report(user_id, parsed, parsed.rest, tz, client)
+
+
+async def _create_and_report(
+    user_id: str, parsed: Any, text: str, tz: Any, client: Any
+) -> None:
     target = dm_target(user_id)
     reminder = create_reminder(
         runtime.db,
@@ -1589,20 +1668,15 @@ async def on_home_remind_add(ack, body, client) -> None:
         user_id=user_id,
         target=target,
         parsed=parsed,
-        text=parsed.rest,
+        text=text,
         tz=tz,
     )
     if reminder is None:
-        await _tell_user(
-            client,
-            user_id,
-            "you've hit your reminder limit; cancel some first.",
-        )
+        notice = _notice("⚠️ you've hit your reminder limit; cancel some first.")
     else:
-        await _tell_user(
-            client, user_id, confirmation_text(reminder, tz, target)
-        )
-    await publish_home(client, user_id)
+        _clear_inputs(user_id)
+        notice = _notice("⏰ " + confirmation_text(reminder, tz, target))
+    await publish_home(client, user_id, notice=notice)
 
 
 def _modal_value(view: dict[str, Any], block_id: str, action_id: str) -> str:
@@ -1649,27 +1723,7 @@ async def on_home_reminder_submit(ack, body, view, client) -> None:
     await ack()
     if runtime.db is None:
         return
-    target = dm_target(user_id)
-    reminder = create_reminder(
-        runtime.db,
-        runtime.settings,
-        user_id=user_id,
-        target=target,
-        parsed=parsed,
-        text=text or parsed.rest,
-        tz=tz,
-    )
-    if reminder is None:
-        await _tell_user(
-            client,
-            user_id,
-            "you've hit your reminder limit; cancel some first.",
-        )
-    else:
-        await _tell_user(
-            client, user_id, confirmation_text(reminder, tz, target)
-        )
-    await publish_home(client, user_id)
+    await _create_and_report(user_id, parsed, text or parsed.rest, tz, client)
 
 
 def _reminder_action(value: str) -> tuple[int, str, str] | None:
@@ -1701,10 +1755,11 @@ async def on_home_reminder(ack, body, client) -> None:
     row = runtime.db.reminder(reminder_id)
     if not row or row.get("done") or row.get("user_id") != user_id:
         return
+    tz = tzinfo()
     if verb == "cancel":
         runtime.db.cancel_reminder(reminder_id)
+        notice = _notice(f"🗑️ cancelled reminder #{reminder_id}")
     elif verb == "snooze":
-        tz = tzinfo()
         now = datetime.now(tz)
         if argument == "tomorrow":
             when = datetime.combine(
@@ -1717,7 +1772,12 @@ async def on_home_reminder(ack, body, client) -> None:
                 return
             when = now + timedelta(minutes=minutes)
         runtime.db.advance_reminder(reminder_id, when)
-    await publish_home(client, user_id)
+        notice = _notice(
+            f"😴 snoozed #{reminder_id} until {format_when(when, tz)}"
+        )
+    else:
+        return
+    await publish_home(client, user_id, notice=notice)
 
 
 async def on_home_mute(ack, body, client) -> None:
@@ -1771,6 +1831,7 @@ def register(app) -> None:
     app.action("nugget_home_stop")(on_home_stop)
     app.action("nugget_home_behavior")(on_home_behavior)
     app.action("nugget_home_tasks")(on_home_tasks)
+    app.action(TASK_UNDO_ACTION)(on_home_task_undo)
     app.action(TASK_ADD_ACTION)(on_home_task_add)
     app.action(TASK_INPUT_ACTION)(on_home_task_add)
     app.action(REMIND_ADD_ACTION)(on_home_remind_add)
@@ -1800,6 +1861,7 @@ __all__ = [
     "on_home_status",
     "on_home_stop",
     "on_home_task_add",
+    "on_home_task_undo",
     "on_home_tasks",
     "publish_home",
     "register",

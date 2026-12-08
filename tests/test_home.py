@@ -41,6 +41,10 @@ def _text(blocks):
     return "\n".join(parts)
 
 
+def _published_text(client):
+    return _text(client.views_publish.await_args.kwargs["view"]["blocks"])
+
+
 def test_home_builds_a_bounded_personal_tab(tmp_path):
     db = _db(tmp_path)
     db.add_task("U1", "ship the home tab")
@@ -279,8 +283,9 @@ def test_home_stop_cancels_only_the_callers_turns():
             await asyncio.sleep(0)
             assert mine.cancelled() is True
             assert theirs.cancelled() is False
-            client.chat_postEphemeral.assert_awaited_once()
+            client.chat_postEphemeral.assert_not_awaited()
             client.views_publish.assert_awaited_once()
+            assert "stopped 1 turn" in _published_text(client)
         finally:
             theirs.cancel()
             try:
@@ -497,8 +502,9 @@ def test_home_remind_add_creates_a_dm_reminder(tmp_path):
             assert len(rows) == 1
             assert rows[0]["text"] == "stretch"
             assert rows[0]["target"] == "dm:U1"
-            client.chat_postEphemeral.assert_awaited_once()
+            client.chat_postEphemeral.assert_not_awaited()
             client.views_publish.assert_awaited_once()
+            assert f"#{rows[0]['id']}" in _published_text(client)
         finally:
             runtime.db, runtime.settings = old
 
@@ -915,8 +921,9 @@ def test_home_reminder_modal_creates_a_reminder(tmp_path):
             assert len(rows) == 1
             assert rows[0]["text"] == "stretch"
             ack.assert_awaited_once_with()
-            client.chat_postEphemeral.assert_awaited_once()
+            client.chat_postEphemeral.assert_not_awaited()
             client.views_publish.assert_awaited_once()
+            assert f"#{rows[0]['id']}" in _published_text(client)
         finally:
             runtime.db, runtime.settings = old
 
@@ -1119,5 +1126,223 @@ def test_calendar_events_parse_and_cache_today(tmp_path):
             assert events[1]["time"] == "all day"
         finally:
             home._CALENDAR_CACHE.clear()
+
+    asyncio.run(main())
+
+
+def _owner_settings():
+    settings = _settings()
+    settings.owner_user_id = "U_OWNER"
+    settings.is_admin.return_value = True
+    settings.max_reminders = 20
+    settings.weather_default_location = None
+    return settings
+
+
+def _input_ids(client):
+    blocks = client.views_publish.await_args.kwargs["view"]["blocks"]
+    return {block["block_id"] for block in blocks if block.get("type") == "input"}
+
+
+def test_home_quick_add_clears_inputs_only_after_success(tmp_path):
+    async def main():
+        db = _db(tmp_path)
+        old = (runtime.db, runtime.settings)
+        runtime.db, runtime.settings = db, _owner_settings()
+        home._INPUT_NONCE.pop("U_CLEAR", None)
+        try:
+            client = AsyncMock()
+            await home.on_home_refresh(AsyncMock(), {"user": {"id": "U_CLEAR"}}, client)
+            before = _input_ids(client)
+
+            # An unreadable time keeps the typed text (same block ids) and says why.
+            await home.on_home_remind_add(
+                AsyncMock(),
+                {
+                    "user": {"id": "U_CLEAR"},
+                    "actions": [
+                        {"action_id": home.REMIND_INPUT_ACTION, "value": "whenever stretch"}
+                    ],
+                },
+                client,
+            )
+            assert _input_ids(client) == before
+            assert "couldn't read the time" in _published_text(client)
+            assert db.list_reminders("U_CLEAR") == []
+
+            # A task added from the rotated block is read and then cleared.
+            rotated = {
+                block_id: {home.TASK_INPUT_ACTION: {"value": "water plants"}}
+                for block_id in before
+                if block_id.startswith(home.TASK_INPUT_BLOCK)
+            }
+            await home.on_home_task_add(
+                AsyncMock(),
+                {
+                    "user": {"id": "U_CLEAR"},
+                    "actions": [{"action_id": home.TASK_ADD_ACTION}],
+                    "view": {"state": {"values": rotated}},
+                },
+                client,
+            )
+            assert [t["title"] for t in db.list_tasks("U_CLEAR")] == ["water plants"]
+            after = _input_ids(client)
+            assert after.isdisjoint(before)
+            assert all(
+                block_id.split(".")[0] in {home.TASK_INPUT_BLOCK, home.REMIND_INPUT_BLOCK}
+                for block_id in after
+            )
+            assert "added · water plants" in _published_text(client)
+
+            # The next add reads from the new ids too.
+            fresh = {
+                block_id: {home.TASK_INPUT_ACTION: {"value": "call mum"}}
+                for block_id in after
+                if block_id.startswith(home.TASK_INPUT_BLOCK)
+            }
+            await home.on_home_task_add(
+                AsyncMock(),
+                {
+                    "user": {"id": "U_CLEAR"},
+                    "actions": [{"action_id": home.TASK_ADD_ACTION}],
+                    "view": {"state": {"values": fresh}},
+                },
+                client,
+            )
+            assert len(db.list_tasks("U_CLEAR")) == 2
+        finally:
+            runtime.db, runtime.settings = old
+            home._INPUT_NONCE.pop("U_CLEAR", None)
+
+    asyncio.run(main())
+
+
+def test_home_finishing_a_task_offers_undo(tmp_path):
+    async def main():
+        db = _db(tmp_path)
+        task_id = db.add_task("U1", "file taxes")
+        old = (runtime.db, runtime.settings)
+        runtime.db, runtime.settings = db, _owner_settings()
+        try:
+            client = AsyncMock()
+            await home.on_home_tasks(
+                AsyncMock(),
+                {
+                    "user": {"id": "U1"},
+                    "actions": [
+                        {
+                            "action_id": "nugget_home_tasks",
+                            "selected_options": [
+                                {
+                                    "value": f"task:{task_id}",
+                                    "text": {"type": "plain_text", "text": "file taxes"},
+                                }
+                            ],
+                        }
+                    ],
+                },
+                client,
+            )
+            assert db.list_tasks("U1") == []
+            blocks = client.views_publish.await_args.kwargs["view"]["blocks"]
+            undo = [
+                block["accessory"]
+                for block in blocks
+                if (block.get("accessory") or {}).get("action_id") == home.TASK_UNDO_ACTION
+            ]
+            assert undo and undo[0]["value"] == str(task_id)
+            assert "done · file taxes" in _text(blocks)
+
+            # Someone else's undo does nothing.
+            await home.on_home_task_undo(
+                AsyncMock(),
+                {
+                    "user": {"id": "U2"},
+                    "actions": [{"action_id": home.TASK_UNDO_ACTION, "value": str(task_id)}],
+                },
+                client,
+            )
+            assert db.list_tasks("U1") == []
+
+            await home.on_home_task_undo(
+                AsyncMock(),
+                {
+                    "user": {"id": "U1"},
+                    "actions": [{"action_id": home.TASK_UNDO_ACTION, "value": str(task_id)}],
+                },
+                client,
+            )
+            assert [t["title"] for t in db.list_tasks("U1")] == ["file taxes"]
+            assert "back on your list" in _published_text(client)
+        finally:
+            runtime.db, runtime.settings = old
+
+    asyncio.run(main())
+
+
+def test_home_snooze_and_cancel_say_what_happened(tmp_path):
+    async def main():
+        db = _db(tmp_path)
+        rid = db.add_reminder(
+            "U1", "dm:U1", "stretch", datetime.now() + timedelta(minutes=5), None
+        )
+        old = (runtime.db, runtime.settings)
+        runtime.db, runtime.settings = db, _owner_settings()
+        try:
+            client = AsyncMock()
+
+            def pick(value):
+                return {
+                    "user": {"id": "U1"},
+                    "actions": [
+                        {
+                            "action_id": "nugget_home_reminder",
+                            "selected_option": {"value": value},
+                        }
+                    ],
+                }
+
+            await home.on_home_reminder(AsyncMock(), pick(f"reminder:{rid}:snooze:60"), client)
+            assert f"snoozed #{rid}" in _published_text(client)
+            await home.on_home_reminder(AsyncMock(), pick(f"reminder:{rid}:cancel"), client)
+            assert f"cancelled reminder #{rid}" in _published_text(client)
+            assert db.list_reminders("U1") == []
+        finally:
+            runtime.db, runtime.settings = old
+
+    asyncio.run(main())
+
+
+def test_home_open_task_count_is_not_capped_at_thirty(tmp_path):
+    db = _db(tmp_path)
+    for index in range(35):
+        db.add_task("U1", f"task {index}")
+    text = _text(home.build_guest_home(db, MagicMock(bot_name="nugget"), "U1"))
+    assert "35 open tasks" in text
+    assert "open tasks · 35" in text
+
+
+def test_home_weather_errors_use_the_short_ttl(monkeypatch):
+    async def main():
+        home._WEATHER_CACHE.clear()
+        calls = 0
+
+        async def boom(location):
+            nonlocal calls
+            calls += 1
+            raise RuntimeError("down")
+
+        monkeypatch.setattr(home.weather, "current", boom)
+        settings = MagicMock(weather_default_location="Oslo")
+        clock = [1000.0]
+        monkeypatch.setattr(home.time, "monotonic", lambda: clock[0])
+        assert await home._weather_line(settings) is None
+        clock[0] += home._WEATHER_ERROR_TTL - 1
+        assert await home._weather_line(settings) is None
+        assert calls == 1
+        clock[0] += 2
+        assert await home._weather_line(settings) is None
+        assert calls == 2
+        home._WEATHER_CACHE.clear()
 
     asyncio.run(main())
