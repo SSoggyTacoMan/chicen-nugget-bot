@@ -225,3 +225,15 @@ def test_bolt_dispatch_reaches_a_feature_listener(monkeypatch):
 
     asyncio.run(run())
     assert sorted(calls) == ["agent", "threads"]
+
+
+def test_runtime_locks_are_a_bounded_striped_pool():
+    from bot.runtime import _LOCK_STRIPES, runtime
+
+    assert len(runtime.locks) == _LOCK_STRIPES
+    # same conversation always gets the same lock
+    assert runtime.lock("dm:U1") is runtime.lock("dm:U1")
+    # a huge number of distinct conversations never grows the pool
+    for i in range(10_000):
+        runtime.lock(f"ch:C{i}:{i}")
+    assert len(runtime.locks) == _LOCK_STRIPES
