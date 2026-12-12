@@ -352,14 +352,14 @@ def test_download_transport_error_is_recorded(tmp_path, monkeypatch):
     db = Database(str(tmp_path / "bot.db"))
     db.init()
 
-    async def fake_private(host):
-        return False
+    async def fake_address(host):
+        return "93.184.216.34"
 
     def handler(request):
         raise httpx.ConnectError("down", request=request)
 
     _mock_http(monkeypatch, handler)
-    monkeypatch.setattr(emoji_upload, "is_private_host", fake_private)
+    monkeypatch.setattr(emoji_upload, "_public_address", fake_address)
     box = Toolbox(_settings())
     out = asyncio.run(
         box.execute(
@@ -425,3 +425,60 @@ def test_gif_whose_canvas_grows_is_counted_by_real_frame_size(monkeypatch):
     monkeypatch.setattr(emoji_upload, "MAX_DECODED_PIXELS", 100_000)
     with pytest.raises(emoji_upload.EmojiUploadError, match="too large"):
         emoji_upload.prepare_image(raw)
+
+
+def _fake_dns(monkeypatch, answers):
+    """answers: host -> list of ip strings, returned by getaddrinfo."""
+    calls = []
+
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        calls.append(host)
+        return [(2, 1, 6, "", (ip, 0)) for ip in answers[host]]
+
+    monkeypatch.setattr(emoji_upload.socket, "getaddrinfo", fake_getaddrinfo)
+    return calls
+
+
+def test_image_link_is_fetched_from_the_checked_address(monkeypatch):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, content=_png())
+
+    _mock_http(monkeypatch, handler)
+    calls = _fake_dns(monkeypatch, {"images.example": ["93.184.216.34"]})
+    data = asyncio.run(emoji_upload.download_url("https://images.example/a.png?x=1"))
+    assert data.startswith(b"\x89PNG")
+    assert calls == ["images.example"]
+    request = seen[0]
+    assert request.url.host == "93.184.216.34"
+    assert request.url.path == "/a.png" and request.url.query == b"x=1"
+    assert request.headers["host"] == "images.example"
+    assert request.extensions.get("sni_hostname") == "images.example"
+
+
+def test_image_link_to_a_private_address_is_refused(monkeypatch):
+    _mock_http(monkeypatch, lambda request: httpx.Response(200, content=_png()))
+    _fake_dns(monkeypatch, {"rebind.example": ["93.184.216.34", "169.254.169.254"]})
+    with pytest.raises(emoji_upload.EmojiUploadError, match="private"):
+        asyncio.run(emoji_upload.download_url("http://rebind.example/a.png"))
+    with pytest.raises(emoji_upload.EmojiUploadError, match="private"):
+        asyncio.run(emoji_upload.download_url("http://127.0.0.1/a.png"))
+
+
+def test_redirect_to_a_private_address_is_refused(monkeypatch):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(302, headers={"location": "http://inside.example/secret.png"})
+
+    _mock_http(monkeypatch, handler)
+    _fake_dns(
+        monkeypatch,
+        {"images.example": ["93.184.216.34"], "inside.example": ["10.0.0.5"]},
+    )
+    with pytest.raises(emoji_upload.EmojiUploadError, match="private"):
+        asyncio.run(emoji_upload.download_url("https://images.example/a.png"))
+    assert len(seen) == 1

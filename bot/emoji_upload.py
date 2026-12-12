@@ -16,24 +16,25 @@ from __future__ import annotations
 
 import asyncio
 import io
+import ipaddress
 import logging
 import re
+import socket
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 from PIL import Image, ImageSequence
 
 from bot.slack_api import (
+    _blocked_address,
     _download_capped,
     _slack_file_auth,
     _sniff_image_mime,
-    is_private_host,
     is_slack_file_url,
     slack_host_filter,
-    ssrf_filter,
 )
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,7 @@ MAX_EMOJI_BYTES = 128 * 1024
 MAX_SOURCE_BYTES = 15 * 1024 * 1024
 MAX_NAME_LENGTH = 100
 MAX_RATE_LIMIT_RETRIES = 3
+MAX_REDIRECTS = 5
 MAX_RETRY_WAIT = 30.0
 # Animated sources are decoded frame by frame. Bound the work so a small gif
 # with many huge frames can't eat the bot's memory or CPU.
@@ -350,25 +352,87 @@ async def download_slack_file(
     raise EmojiUploadError("couldn't download that image from slack.")
 
 
-async def download_url(url: str) -> bytes:
-    parsed = urlparse(str(url or "").strip())
-    host = (parsed.hostname or "").lower()
-    if parsed.scheme not in {"http", "https"} or not host:
-        raise EmojiUploadError("the image link has to be a public http(s) link.")
-    if await is_private_host(host):
-        raise EmojiUploadError("that link points at a private address.")
+async def _public_address(host: str) -> str:
+    """Resolve ``host`` once and return an address only if every answer is public.
+
+    The request is then sent to that exact address, so a second DNS lookup
+    (DNS rebinding) can't swap in a private one between the check and the
+    connection.
+    """
     try:
-        async with httpx.AsyncClient(
-            timeout=20, follow_redirects=True, event_hooks={"request": [ssrf_filter]}
-        ) as http:
-            status, content, _ = await _download_capped(http, url, MAX_SOURCE_BYTES)
-    except httpx.HTTPError as exc:
-        raise EmojiUploadError(f"couldn't download that image ({type(exc).__name__}).") from exc
-    if status != 200 or not content:
-        raise EmojiUploadError(f"couldn't download that image (http {status}).")
-    if not _sniff_image_mime(content):
-        raise EmojiUploadError("that link isn't an image.")
-    return content
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        if _blocked_address(literal):
+            raise EmojiUploadError("that link points at a private address.")
+        return str(literal)
+    try:
+        infos = await asyncio.to_thread(socket.getaddrinfo, host, None)
+    except OSError as exc:
+        raise EmojiUploadError("couldn't look up that link's host.") from exc
+    addresses: list[str] = []
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            continue
+        if _blocked_address(ip):
+            raise EmojiUploadError("that link points at a private address.")
+        addresses.append(str(ip))
+    if not addresses:
+        raise EmojiUploadError("couldn't look up that link's host.")
+    return addresses[0]
+
+
+async def download_url(url: str) -> bytes:
+    """Fetch a public image, pinning every hop to an address that was checked."""
+    current = str(url or "").strip()
+    async with httpx.AsyncClient(timeout=20, follow_redirects=False) as http:
+        for _ in range(MAX_REDIRECTS + 1):
+            parsed = urlparse(current)
+            host = (parsed.hostname or "").lower()
+            if parsed.scheme not in {"http", "https"} or not host:
+                raise EmojiUploadError("the image link has to be a public http(s) link.")
+            if parsed.username or parsed.password:
+                raise EmojiUploadError("the image link can't contain a login.")
+            address = await _public_address(host)
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            pinned_host = f"[{address}]" if ":" in address else address
+            pinned = parsed._replace(netloc=f"{pinned_host}:{port}").geturl()
+            host_header = host if parsed.port is None else f"{host}:{parsed.port}"
+            extensions = {"sni_hostname": host} if parsed.scheme == "https" else {}
+            try:
+                async with http.stream(
+                    "GET", pinned, headers={"Host": host_header}, extensions=extensions
+                ) as resp:
+                    if resp.status_code in {301, 302, 303, 307, 308}:
+                        location = resp.headers.get("location") or ""
+                        if not location:
+                            raise EmojiUploadError("that link redirects nowhere.")
+                        current = urljoin(current, location)
+                        continue
+                    if resp.status_code != 200:
+                        raise EmojiUploadError(
+                            f"couldn't download that image (http {resp.status_code})."
+                        )
+                    declared = resp.headers.get("content-length", "")
+                    if declared.isdigit() and int(declared) > MAX_SOURCE_BYTES:
+                        raise EmojiUploadError("that image is too big to download.")
+                    buf = bytearray()
+                    async for chunk in resp.aiter_bytes():
+                        buf.extend(chunk)
+                        if len(buf) > MAX_SOURCE_BYTES:
+                            raise EmojiUploadError("that image is too big to download.")
+            except httpx.HTTPError as exc:
+                raise EmojiUploadError(
+                    f"couldn't download that image ({type(exc).__name__})."
+                ) from exc
+            content = bytes(buf)
+            if not _sniff_image_mime(content):
+                raise EmojiUploadError("that link isn't an image.")
+            return content
+    raise EmojiUploadError("that link redirects too many times.")
 
 
 # ------------------------------------------------------------------ upload
