@@ -588,7 +588,9 @@ async def _decide(ack, body: dict[str, Any], client, approve: bool) -> None:
     )
     try:
         result = await agent.toolbox.execute(action["tool_name"], args, tool_ctx)
-        text = disarm_broadcasts(str(result)[:2900])
+        # tool results can quote external text (fetched pages, API payloads);
+        # neutralize mentions before the result is posted to the channel
+        text = escape_mrkdwn(disarm_broadcasts(str(result)[:2900]))
         db.finish_pending_action(token, "done", text)
         await post(
             client,

@@ -34,6 +34,7 @@ from bot.slack_api import (
     ensure_public_member,
     post,
 )
+from bot.utils.text import escape_mrkdwn
 
 logger = logging.getLogger(__name__)
 
@@ -169,7 +170,7 @@ async def run() -> None:
                         await post(
                             app.client,
                             settings.owner_user_id,
-                            f"renamed the Boi Slack account to *{name_result.desired}* "
+                            f"renamed the Boi Slack account to *{escape_mrkdwn(str(name_result.desired))}* "
                             "so it no longer looks like the bot app. `/nugget accounts` "
                             "shows both identities.",
                         )

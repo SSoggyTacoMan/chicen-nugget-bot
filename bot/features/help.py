@@ -272,7 +272,7 @@ async def cmd_helpchannel(ack, command, client) -> None:
         target = await _resolve_channel(client, parts[0])
         if not target:
             await post_ephemeral(
-                client, channel_id, user_id, f"could not find channel `{parts[0]}`."
+                client, channel_id, user_id, f"could not find channel `{inline_code(parts[0])}`."
             )
             return
         mode = parts[1].lower() if len(parts) > 1 else "ask"
