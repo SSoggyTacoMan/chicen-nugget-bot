@@ -10438,7 +10438,7 @@ class Toolbox:
         if channel_id:
             return channel_id
         if value and value[0] in {"C", "G", "D"} and re.match(r"^[CGD][A-Za-z0-9_\-]+$", value):
-            return value
+            return value.upper()
         needle = value.lstrip("#").lower()
         clients = []
         for candidate in (ctx.bot_client, ctx.client, ctx.user_client):
