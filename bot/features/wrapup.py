@@ -13,6 +13,7 @@ import httpx
 
 from bot import integrations, lastfm, message_stats
 from bot.runtime import runtime
+from bot.utils.text import escape_mrkdwn
 from bot.utils.tz import tzinfo
 
 logger = logging.getLogger(__name__)
@@ -107,6 +108,7 @@ async def build_wrapup() -> str | None:
         )
         if text and text.strip():
             return text.strip()
+    facts = [escape_mrkdwn(fact) for fact in facts]
     return "end of day:\n" + "\n".join(f"• {fact}" for fact in facts)
 
 

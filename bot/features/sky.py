@@ -13,6 +13,7 @@ import httpx
 
 from bot import weather
 from bot.runtime import runtime
+from bot.utils.text import escape_mrkdwn
 from bot.utils.tz import tzinfo
 
 logger = logging.getLogger(__name__)
@@ -125,6 +126,8 @@ async def build_sky() -> str | None:
         lines.append(f"sunset around {sunset}, cloud cover {cloud if cloud is not None else '?'}%")
     else:
         lines.append(f"cloud cover {cloud if cloud is not None else '?'}%")
+    # meteor/planet names come from external APIs; escape before posting
+    lines = [escape_mrkdwn(line) for line in lines]
     return " · ".join(lines) + " — worth a look outside."
 
 

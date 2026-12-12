@@ -8,6 +8,7 @@ import httpx
 
 from bot import almanac, weather
 from bot.runtime import runtime
+from bot.utils.text import disarm_broadcasts, escape_mrkdwn
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +56,9 @@ async def build_morning() -> str | None:
 
     if not facts:
         return None
+    # facts come from external APIs; escape them so a hostile headline can't
+    # inject mentions/links into the digest
+    facts = [escape_mrkdwn(fact) for fact in facts]
     if getattr(runtime.settings, "ai_enabled", False) and runtime.agent is not None:
         text = await runtime.agent.complete(
             system=(
@@ -69,7 +73,7 @@ async def build_morning() -> str | None:
             user_id=runtime.settings.owner_user_id or None,
         )
         if text and text.strip():
-            return text.strip()
+            return disarm_broadcasts(text.strip())
     return "morning:\n" + "\n".join(f"• {fact}" for fact in facts)
 
 
