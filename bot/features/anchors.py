@@ -29,7 +29,21 @@ MAX_ANCHOR_CHARS = 3000
 _REPOST_SUBTYPES = {"file_share", "me_message", "thread_broadcast"}
 
 _last_repost: dict[str, float] = {}
+_APPLY_LOCK_MAX = 256
+_LAST_REPOST_TTL = 86400.0
 _repost_tasks: dict[str, asyncio.Task[None]] = {}
+
+
+def _prune_tracking(now: float | None = None) -> None:
+    """Bound the in-memory maps: locks per proposal and repost stamps per channel."""
+    moment = time.monotonic() if now is None else now
+    if len(_apply_locks) > _APPLY_LOCK_MAX:
+        # only evict locks nobody holds right now; held ones finish their apply
+        for key, lock in list(_apply_locks.items()):
+            if not lock.locked():
+                _apply_locks.pop(key, None)
+    for key in [k for k, at in _last_repost.items() if moment - at >= _LAST_REPOST_TTL]:
+        _last_repost.pop(key, None)
 _apply_locks: dict[int, asyncio.Lock] = {}
 _LAST = float("-inf")
 
@@ -232,6 +246,7 @@ async def _apply_if_ready(
     proposal_id = int(proposal["id"])
     # Two admins can approve the final vote at the same time. Serialize per
     # proposal and re-read under the lock so only one request posts/pins.
+    _prune_tracking()
     lock = _apply_locks.setdefault(proposal_id, asyncio.Lock())
     async with lock:
         fresh = db.anchor_proposal(proposal_id)

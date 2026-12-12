@@ -85,9 +85,16 @@ def _session_for(url: str) -> str:
     return _sessions.get(url, "")
 
 
+_SESSIONS_MAX = 64
+
+
 def _remember_session(url: str, session: str | None) -> None:
     if session:
         _sessions[url] = session
+        if len(_sessions) > _SESSIONS_MAX:
+            # evict the oldest entries; live sessions re-register on next call
+            for stale in list(_sessions)[: len(_sessions) - _SESSIONS_MAX]:
+                _sessions.pop(stale, None)
 
 
 async def _post(

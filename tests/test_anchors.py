@@ -224,3 +224,22 @@ def test_message_hook_ignores_threads_and_bots(tmp_path):
             _reset()
 
     asyncio.run(main())
+
+
+def test_prune_tracking_bounds_locks_and_repost_stamps():
+    import asyncio
+    import time as _time
+
+    from bot.features import anchors
+
+    anchors._apply_locks.clear()
+    anchors._last_repost.clear()
+    now = _time.monotonic()
+    for i in range(anchors._APPLY_LOCK_MAX + 50):
+        anchors._apply_locks[i] = asyncio.Lock()
+    anchors._last_repost["old"] = now - anchors._LAST_REPOST_TTL - 10
+    anchors._last_repost["new"] = now
+    anchors._prune_tracking(now)
+    assert len(anchors._apply_locks) <= anchors._APPLY_LOCK_MAX
+    assert "old" not in anchors._last_repost
+    assert "new" in anchors._last_repost

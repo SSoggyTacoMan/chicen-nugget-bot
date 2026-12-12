@@ -197,6 +197,8 @@ def _prune(now: float) -> None:
         _warned.pop(key, None)
     for thread in [k for k, at in _active_threads.items() if now - at >= ACTIVE_THREAD_TTL]:
         _active_threads.pop(thread, None)
+    for key in [k for k, (at, _) in _counts.items() if now - at >= COUNT_TTL]:
+        _counts.pop(key, None)
 
 
 async def _member_count(channel: str, target: str) -> int | None:

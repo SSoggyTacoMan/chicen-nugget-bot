@@ -427,6 +427,25 @@ async def user_label(client: AsyncWebClient, user_id: str) -> str:
 
 
 _display_cache: dict[str, tuple[float, dict[str, str]]] = {}
+_CACHE_MAX = 1024
+
+
+def _sweep_caches(now: float) -> None:
+    """Drop expired entries from the TTL caches once they grow past a cap."""
+    for cache, ttl in (
+        (_display_cache, _DISPLAY_TTL),
+        (_scope_cache, _TOKEN_INFO_TTL),
+        (_app_id_cache, None),
+        (_users_cache, _USERS_CACHE_TTL),
+    ):
+        if len(cache) <= _CACHE_MAX:
+            continue
+        for key, value in list(cache.items()):
+            stamp = value[0] if isinstance(value, tuple) else None
+            if ttl is None or stamp is None or now - stamp >= ttl:
+                cache.pop(key, None)
+
+
 _DISPLAY_TTL = 600.0
 _scope_cache: dict[str, tuple[float, set[str]]] = {}
 _app_id_cache: dict[str, str] = {}
@@ -452,6 +471,7 @@ async def granted_scopes(client: AsyncWebClient | None) -> set[str] | None:
         return None
     key = getattr(client, "token", "") or str(id(client))
     now = time.monotonic()
+    _sweep_caches(now)
     cached = _scope_cache.get(key)
     if cached and now - cached[0] < _TOKEN_INFO_TTL:
         return cached[1]
@@ -502,6 +522,7 @@ async def user_display(client: AsyncWebClient, user_id: str) -> dict[str, str]:
     if not user_id:
         return {}
     now = time.monotonic()
+    _sweep_caches(now)
     cached = _display_cache.get(user_id)
     if cached and (now - cached[0]) < _DISPLAY_TTL:
         return cached[1]
@@ -594,6 +615,7 @@ async def all_users(client: AsyncWebClient) -> list[dict[str, Any]]:
     tok = getattr(client, "token", None)
     cache_key: str | int = tok if isinstance(tok, str) and tok else id(client)
     now = time.monotonic()
+    _sweep_caches(now)
     cached = _users_cache.get(cache_key)
     if cached and (now - cached[0]) < _USERS_CACHE_TTL:
         return cached[1]

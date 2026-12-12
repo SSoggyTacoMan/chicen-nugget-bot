@@ -340,3 +340,41 @@ def test_user_display_caches_and_clear_display_cache():
         raise api_error("user_not_found")
 
     assert run(user_display(FakeClient(users_info=boom), "U9")) == {}
+
+
+def test_ttl_caches_are_swept_past_the_cap():
+    import time as _time
+
+    from bot import slack_api
+
+    slack_api._display_cache.clear()
+    slack_api._scope_cache.clear()
+    slack_api._app_id_cache.clear()
+    slack_api._users_cache.clear()
+    now = _time.monotonic()
+    # fill past the cap with expired entries
+    for i in range(slack_api._CACHE_MAX + 50):
+        slack_api._display_cache[f"u{i}"] = (now - 10_000, {"username": "x"})
+        slack_api._users_cache[i] = (now - 10_000, [])
+    for i in range(slack_api._CACHE_MAX + 50):
+        slack_api._scope_cache[f"s{i}"] = (now - 10_000, set())
+        slack_api._app_id_cache[f"a{i}"] = "x"
+    slack_api._sweep_caches(now)
+    assert len(slack_api._display_cache) == 0
+    assert len(slack_api._users_cache) == 0
+    assert len(slack_api._scope_cache) == 0
+    assert len(slack_api._app_id_cache) == 0
+    # fresh entries survive
+    slack_api._display_cache["fresh"] = (now, {"username": "x"})
+    slack_api._sweep_caches(now)
+    assert "fresh" in slack_api._display_cache
+
+
+def test_mcp_sessions_are_capped():
+    from bot.ai import mcp
+
+    mcp._sessions.clear()
+    for i in range(mcp._SESSIONS_MAX + 20):
+        mcp._remember_session(f"https://mcp{i}.example", f"s{i}")
+    assert len(mcp._sessions) <= mcp._SESSIONS_MAX
+    mcp._sessions.clear()
