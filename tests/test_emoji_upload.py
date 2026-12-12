@@ -1,0 +1,292 @@
+import asyncio
+import io
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import httpx
+import pytest
+from PIL import Image
+
+from bot import emoji_upload
+from bot.ai.tools import Toolbox, ToolContext
+from bot.config import Settings
+from bot.db import Database
+
+
+def _png(size=(64, 64), color=(255, 80, 40, 255), noise=False) -> bytes:
+    image = Image.new("RGBA", size, color)
+    if noise:
+        import random
+
+        rng = random.Random(1)
+        pixels = image.load()
+        for x in range(size[0]):
+            for y in range(size[1]):
+                pixels[x, y] = (rng.randrange(256), rng.randrange(256), rng.randrange(256), 255)
+    out = io.BytesIO()
+    image.save(out, format="PNG")
+    return out.getvalue()
+
+
+def _gif(frames=4, size=(300, 300)) -> bytes:
+    images = [Image.new("RGBA", size, (40 * i, 100, 200, 255)) for i in range(frames)]
+    out = io.BytesIO()
+    images[0].save(
+        out, format="GIF", save_all=True, append_images=images[1:], duration=80, loop=0
+    )
+    return out.getvalue()
+
+
+def _settings(**values):
+    settings = Settings.__new__(Settings)
+    defaults = {
+        "slack_bot_token": "xoxb-bot",
+        "slack_user_token": None,
+        "slack_user_cookie": None,
+        "slack_web_token": "xoxc-boi",
+        "slack_web_cookie": "boi-cookie",
+    }
+    defaults.update(values)
+    for key, value in defaults.items():
+        object.__setattr__(settings, key, value)
+    return settings
+
+
+def _ctx(db, client, **overrides) -> ToolContext:
+    defaults = {
+        "db": db,
+        "settings": _settings(),
+        "client": client,
+        "user_client": None,
+        "bot_user_id": "U_BOT",
+        "user_id": "U_GUEST",
+        "channel_id": "C1",
+        "thread_ts": None,
+        "is_dm": False,
+        "is_owner": False,
+        "is_admin": False,
+        "message_ts": "111.222",
+    }
+    defaults.update(overrides)
+    return ToolContext(**defaults)
+
+
+def _mock_http(monkeypatch, handler):
+    real = httpx.AsyncClient
+
+    def factory(*args, **kwargs):
+        kwargs.pop("event_hooks", None)
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(emoji_upload.httpx, "AsyncClient", factory)
+
+
+def test_normalize_name():
+    assert emoji_upload.normalize_name(":Party Nugget:") == "party-nugget"
+    assert emoji_upload.normalize_name("boi_wave") == "boi_wave"
+    with pytest.raises(emoji_upload.EmojiUploadError):
+        emoji_upload.normalize_name("")
+    with pytest.raises(emoji_upload.EmojiUploadError):
+        emoji_upload.normalize_name("bad/name")
+
+
+def test_session_credentials_needs_a_browser_session():
+    creds = emoji_upload.session_credentials(_settings())
+    assert creds == emoji_upload.SessionCredentials("xoxc-boi", "boi-cookie")
+    none = _settings(slack_web_token=None, slack_web_cookie=None, slack_user_token="xoxp-1")
+    assert emoji_upload.session_credentials(none) is None
+
+
+def test_prepare_static_image_shrinks_to_emoji_size():
+    prepared = emoji_upload.prepare_image(_png(size=(900, 600), noise=True))
+    assert prepared.mime == "image/png"
+    assert not prepared.animated
+    assert max(prepared.width, prepared.height) <= emoji_upload.EMOJI_SIZE
+    assert len(prepared.data) <= emoji_upload.MAX_EMOJI_BYTES
+
+
+def test_prepare_gif_stays_animated():
+    prepared = emoji_upload.prepare_image(_gif(frames=5))
+    assert prepared.mime == "image/gif"
+    assert prepared.animated
+    assert prepared.width <= emoji_upload.EMOJI_SIZE
+    with Image.open(io.BytesIO(prepared.data)) as image:
+        assert image.n_frames > 1
+
+
+def test_prepare_rejects_non_images():
+    with pytest.raises(emoji_upload.EmojiUploadError):
+        emoji_upload.prepare_image(b"not an image")
+
+
+def test_add_emoji_posts_with_boi_session_and_retries_rate_limits(monkeypatch):
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(429, headers={"retry-after": "2"}, json={"ok": False, "error": "ratelimited"})
+        return httpx.Response(200, json={"ok": True})
+
+    _mock_http(monkeypatch, handler)
+    slept = []
+
+    async def fake_sleep(seconds):
+        slept.append(seconds)
+
+    image = emoji_upload.prepare_image(_png())
+    creds = emoji_upload.SessionCredentials("xoxc-boi", "boi-cookie")
+    asyncio.run(
+        emoji_upload.add_emoji(
+            "nugget", image, creds, "https://hackclub.slack.com/api/", sleep=fake_sleep
+        )
+    )
+    assert len(calls) == 2
+    assert slept == [2.0]
+    request = calls[-1]
+    assert str(request.url) == "https://hackclub.slack.com/api/emoji.add"
+    assert request.headers["cookie"] == "d=boi-cookie"
+    body = request.content
+    assert b'name="name"' in body and b"nugget" in body
+    assert b'name="mode"' in body and b"data" in body
+    assert b"xoxc-boi" in body
+
+
+def test_add_emoji_explains_a_taken_name(monkeypatch):
+    _mock_http(
+        monkeypatch,
+        lambda request: httpx.Response(200, json={"ok": False, "error": "error_name_taken"}),
+    )
+    image = emoji_upload.prepare_image(_png())
+    creds = emoji_upload.SessionCredentials("xoxc-boi", "boi-cookie")
+    with pytest.raises(emoji_upload.EmojiUploadError, match="already an emoji called"):
+        asyncio.run(emoji_upload.add_emoji("nugget", image, creds, "https://slack.com/api/"))
+
+
+def test_add_emoji_never_sends_the_login_off_slack():
+    image = emoji_upload.prepare_image(_png())
+    creds = emoji_upload.SessionCredentials("xoxc-boi", "boi-cookie")
+    with pytest.raises(emoji_upload.EmojiUploadError):
+        asyncio.run(emoji_upload.add_emoji("nugget", image, creds, "https://evil.example/api/"))
+
+
+def test_add_emoji_is_a_guest_tool_and_registered():
+    box = Toolbox(MagicMock())
+    names = {tool["function"]["name"] for tool in box.definitions}
+    assert "add_emoji" in names
+    assert "add_emoji" in Toolbox.GUEST_TOOLS
+
+
+def test_tool_adds_from_attached_image_and_logs_who_asked(tmp_path, monkeypatch):
+    db = Database(str(tmp_path / "bot.db"))
+    db.init()
+    db.kv_set(emoji_upload.LOG_CHANNEL_KEY, "C_LOG")
+    client = AsyncMock()
+    client.conversations_history.return_value = {
+        "messages": [
+            {
+                "ts": "111.222",
+                "files": [
+                    {
+                        "id": "F1",
+                        "mimetype": "image/gif",
+                        "url_private_download": "https://files.slack.com/files-pri/T1-F1/x.gif",
+                    }
+                ],
+            }
+        ]
+    }
+    uploaded = {}
+
+    async def fake_download(file, bot_token, cookie):
+        uploaded["file"] = file["id"]
+        return _gif(frames=3, size=(64, 64))
+
+    async def fake_add(name, image, creds, api_base, **kwargs):
+        uploaded["name"] = name
+        uploaded["animated"] = image.animated
+
+    async def fake_base(user_client):
+        return "https://hackclub.slack.com/api/"
+
+    monkeypatch.setattr(emoji_upload, "download_slack_file", fake_download)
+    monkeypatch.setattr(emoji_upload, "add_emoji", fake_add)
+    monkeypatch.setattr(emoji_upload, "workspace_api_base", fake_base)
+    box = Toolbox(_settings())
+    out = asyncio.run(box.execute("add_emoji", {"name": ":Dancing Nugget:"}, _ctx(db, client)))
+    assert "dancing-nugget" in out and "error" not in out.lower()
+    assert uploaded == {"file": "F1", "name": "dancing-nugget", "animated": True}
+    rows = db.emoji_uploads()
+    assert rows[0]["name"] == "dancing-nugget"
+    assert rows[0]["user_id"] == "U_GUEST"
+    assert rows[0]["status"] == "added"
+    log_posts = [call.kwargs for call in client.chat_postMessage.await_args_list]
+    assert any(p.get("channel") == "C_LOG" and "<@U_GUEST>" in p.get("text", "") for p in log_posts)
+
+    listing = asyncio.run(box.execute("add_emoji", {"action": "log"}, _ctx(db, client)))
+    assert "dancing-nugget" in listing and "<@U_GUEST>" in listing
+
+
+def test_tool_logs_a_failed_upload(tmp_path, monkeypatch):
+    db = Database(str(tmp_path / "bot.db"))
+    db.init()
+
+    async def fake_url(url):
+        return _png()
+
+    async def fake_add(name, image, creds, api_base, **kwargs):
+        raise emoji_upload.EmojiUploadError("there's already an emoji called `:nugget:`.")
+
+    async def fake_base(user_client):
+        return "https://slack.com/api/"
+
+    monkeypatch.setattr(emoji_upload, "download_url", fake_url)
+    monkeypatch.setattr(emoji_upload, "add_emoji", fake_add)
+    monkeypatch.setattr(emoji_upload, "workspace_api_base", fake_base)
+    box = Toolbox(_settings())
+    out = asyncio.run(
+        box.execute(
+            "add_emoji",
+            {"name": "nugget", "image_url": "https://example.com/n.png"},
+            _ctx(db, AsyncMock()),
+        )
+    )
+    assert "already an emoji" in out
+    row = db.emoji_uploads()[0]
+    assert row["status"] == "failed" and row["user_id"] == "U_GUEST"
+
+
+def test_tool_needs_an_image(tmp_path):
+    db = Database(str(tmp_path / "bot.db"))
+    db.init()
+    client = AsyncMock()
+    client.conversations_history.return_value = {"messages": [{"ts": "111.222"}]}
+    box = Toolbox(_settings())
+    out = asyncio.run(box.execute("add_emoji", {"name": "nugget"}, _ctx(db, client)))
+    assert "attach an image" in out
+
+
+def test_only_the_owner_can_switch_uploads_off(tmp_path):
+    db = Database(str(tmp_path / "bot.db"))
+    db.init()
+    box = Toolbox(_settings())
+    out = asyncio.run(box.execute("add_emoji", {"action": "disable"}, _ctx(db, AsyncMock())))
+    assert "only the owner" in out
+    asyncio.run(
+        box.execute(
+            "add_emoji", {"action": "disable"}, _ctx(db, AsyncMock(), is_owner=True, is_admin=True)
+        )
+    )
+    assert not emoji_upload.enabled(db)
+    blocked = asyncio.run(
+        box.execute("add_emoji", {"name": "nugget", "image_url": "https://x.y/z.png"}, _ctx(db, AsyncMock()))
+    )
+    assert "turned off" in blocked
+
+
+def test_workspace_api_base_uses_boi_workspace_url():
+    user_client = SimpleNamespace(auth_test=AsyncMock(return_value={"url": "https://hackclub.slack.com/"}))
+    assert asyncio.run(emoji_upload.workspace_api_base(user_client)) == "https://hackclub.slack.com/api/"
+    bad = SimpleNamespace(auth_test=AsyncMock(return_value={"url": "https://evil.example/"}))
+    assert asyncio.run(emoji_upload.workspace_api_base(bad)) == "https://slack.com/api/"

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import email
 import email.header
 import fnmatch
@@ -37,7 +38,7 @@ from urllib.parse import quote, unquote, urlencode, urlparse
 import httpx
 from slack_sdk.web.async_client import AsyncWebClient
 
-from bot import almanac, ambient, emoji_export, freedom, games, image_access, integrations, lastfm, message_stats, slack_canvas
+from bot import almanac, ambient, emoji_export, emoji_upload, freedom, games, image_access, integrations, lastfm, message_stats, slack_canvas
 from bot.features import ai_tasks
 from bot.ai import images, tts
 from bot.ai.browser import BrowserError, BrowserManager
@@ -728,6 +729,8 @@ def _free_slots(
 # still contribute.
 _TOOL_ALIASES: dict[str, tuple[str, ...]] = {
     "image": ("generate_image", "make_chart", "export_emoji"),
+    "upload": ("add_emoji",),
+    "gif": ("add_emoji",),
     "draw": ("generate_image",),
     "picture": ("generate_image",),
     "chart": ("make_chart",),
@@ -810,7 +813,7 @@ _TOOL_ALIASES: dict[str, tuple[str, ...]] = {
     "settings": ("bot_config", "nugget_command"),
     "config": ("bot_config", "nugget_command"),
     "access": ("pending_access_requests", "image_access"),
-    "emoji": ("export_emoji",),
+    "emoji": ("export_emoji", "add_emoji"),
     "voice": ("speak",),
     "tts": ("speak",),
     "holiday": ("public_holidays",),
@@ -1078,6 +1081,7 @@ class Toolbox:
             "generate_image",
             "flaron",
             "export_emoji",
+            "add_emoji",
             "public_holidays",
             "hackatime_stats",
             "dog_fact",
@@ -1132,6 +1136,7 @@ class Toolbox:
             "make_chart",
             "make_deck",
             "export_emoji",
+            "add_emoji",
             "ocr_document",
             "public_holidays",
             "check_emails",
@@ -2254,6 +2259,34 @@ class Toolbox:
                     "size": {
                         "type": "integer",
                         "description": "Square output size in pixels, 64-1024. Default 512.",
+                    },
+                },
+                [],
+            ),
+            tool(
+                "add_emoji",
+                "Add a new custom emoji (still or animated) to the Slack workspace as Boi. Anyone may use it. The image comes from `image_url`, or else from an image attached to the triggering message or the thread's first message. The image is shrunk to 128px and under 128KB automatically, and gifs stay animated. Every upload is logged with who asked. Actions: `add` (default) needs `name`; `log` lists recent uploads with who added them (optionally filtered by `name` or `user`); `set_log_channel` (owner only) sets or clears the channel that gets a line per upload; `enable`/`disable` (owner only) turn uploads on or off. After a successful add, reply with one short line using the new emoji.",
+                {
+                    "action": {
+                        "type": "string",
+                        "enum": ["add", "log", "set_log_channel", "enable", "disable"],
+                        "description": "What to do. Default add.",
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "Emoji name, e.g. 'party-nugget' or ':party-nugget:'. Lowercase letters, numbers, - _ and '. For log, filters to this name.",
+                    },
+                    "image_url": {
+                        "type": "string",
+                        "description": "Optional public image link (png, jpg, gif, webp). Omit to use an image attached to the message.",
+                    },
+                    "user": {
+                        "type": "string",
+                        "description": "For log: a Slack user id to filter by.",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "For set_log_channel: channel id, or 'none' to stop logging to a channel.",
                     },
                 },
                 [],
@@ -7372,6 +7405,138 @@ class Toolbox:
         except Exception as exc:  # noqa: BLE001
             return _error(f"failed to upload deck: {exc}")
         return f"deck uploaded: {title} ({len(raw_slides) + 1} slides)"
+
+    async def _tool_add_emoji(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        action = str(args.get("action") or "add").strip().lower()
+        db = ctx.db
+        if action in {"enable", "disable"}:
+            if not _need_owner(ctx):
+                return _error("only the owner/admin can turn emoji uploads on or off")
+            db.kv_set(emoji_upload.ENABLED_KEY, "on" if action == "enable" else "off")
+            return f"emoji uploads are now {'on' if action == 'enable' else 'off'}."
+        if action == "set_log_channel":
+            if not _need_owner(ctx):
+                return _error("only the owner/admin can set the emoji log channel")
+            raw = str(args.get("channel") or "").strip()
+            match = re.search(r"\b([CG][A-Z0-9]{6,})\b", raw)
+            if raw.lower() in {"", "none", "off", "clear"}:
+                db.kv_set(emoji_upload.LOG_CHANNEL_KEY, "")
+                return "emoji uploads are still logged in the database, but no longer posted to a channel."
+            if not match:
+                return _error("pass a channel id like C0123456789, or 'none'")
+            db.kv_set(emoji_upload.LOG_CHANNEL_KEY, match.group(1))
+            return f"emoji uploads will be logged in <#{match.group(1)}>."
+        if action == "log":
+            name = ""
+            if args.get("name"):
+                try:
+                    name = emoji_upload.normalize_name(str(args.get("name")))
+                except emoji_upload.EmojiUploadError as exc:
+                    return _error(str(exc))
+            user = str(args.get("user") or "").strip().strip("<@>")
+            rows = db.emoji_uploads(name=name, user_id=user, limit=20)
+            if not rows:
+                return "no emoji uploads logged yet" + (f" for `:{name}:`" if name else "") + "."
+            lines = [f"{row['created_at']} {emoji_upload.log_line(row)}" for row in rows]
+            return "recent emoji uploads, newest first:\n" + "\n".join(lines)
+        if action != "add":
+            return _error(f"unknown action: {action}")
+
+        if not emoji_upload.enabled(db):
+            return _error("emoji uploads are turned off right now")
+        credentials = emoji_upload.session_credentials(ctx.settings)
+        if credentials is None:
+            return _error("boi has no browser session login set up, so it can't add emoji")
+        try:
+            name = emoji_upload.normalize_name(str(args.get("name") or ""))
+        except emoji_upload.EmojiUploadError as exc:
+            return _error(str(exc))
+
+        source = ""
+        raw: bytes | None = None
+        try:
+            image_url = str(args.get("image_url") or "").strip()
+            if image_url:
+                source = image_url
+                raw = await emoji_upload.download_url(image_url)
+            else:
+                clients = [c for c in (ctx.client, ctx.bot_client, ctx.user_client) if c is not None]
+                files = await emoji_upload.find_source_files(
+                    clients, ctx.channel_id, ctx.message_ts, ctx.thread_ts
+                )
+                if not files:
+                    return _error(
+                        "attach an image (png, jpg or gif) to the message, reply to one in its "
+                        "thread, or pass an image link"
+                    )
+                file = files[0]
+                source = str(file.get("id") or file.get("name") or "slack file")
+                raw = await emoji_upload.download_slack_file(
+                    file, str(ctx.settings.slack_bot_token or ""), credentials.cookie
+                )
+            prepared = await asyncio.to_thread(emoji_upload.prepare_image, raw)
+            api_base = await emoji_upload.workspace_api_base(
+                ctx.user_client or runtime.user_client
+            )
+            await emoji_upload.add_emoji(name, prepared, credentials, api_base)
+        except emoji_upload.EmojiUploadError as exc:
+            row = {
+                "name": name,
+                "user_id": ctx.user_id,
+                "channel_id": ctx.channel_id or "",
+                "status": "failed",
+                "error": str(exc),
+            }
+            db.add_emoji_upload(
+                name=name,
+                user_id=ctx.user_id,
+                channel_id=ctx.channel_id or "",
+                message_ts=ctx.message_ts or "",
+                source=source,
+                status="failed",
+                error=str(exc),
+            )
+            await self._post_emoji_log(ctx, row)
+            return _error(str(exc))
+
+        db.add_emoji_upload(
+            name=name,
+            user_id=ctx.user_id,
+            channel_id=ctx.channel_id or "",
+            message_ts=ctx.message_ts or "",
+            source=source,
+            animated=prepared.animated,
+            size_bytes=len(prepared.data),
+        )
+        await self._post_emoji_log(
+            ctx,
+            {
+                "name": name,
+                "user_id": ctx.user_id,
+                "channel_id": ctx.channel_id or "",
+                "animated": prepared.animated,
+                "status": "added",
+            },
+        )
+        if ctx.channel_id and ctx.message_ts:
+            with contextlib.suppress(Exception):
+                await react(ctx.client, ctx.channel_id, ctx.message_ts, "white_check_mark")
+        kind = "animated emoji" if prepared.animated else "emoji"
+        return (
+            f"added the {kind} :{name}: ({prepared.width}x{prepared.height}, "
+            f"{len(prepared.data) // 1024}KB) to the workspace as boi, logged as added by "
+            f"<@{ctx.user_id}>. reply with one short line that uses :{name}:."
+        )
+
+    async def _post_emoji_log(self, ctx: ToolContext, row: dict[str, Any]) -> None:
+        channel = emoji_upload.log_channel(ctx.db)
+        client = ctx.bot_client or ctx.client
+        if not channel or client is None:
+            return
+        try:
+            await post(client, channel, emoji_upload.log_line(row))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("couldn't post the emoji log line: %s", exc)
 
     async def _tool_export_emoji(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not ctx.channel_id:

@@ -1,0 +1,422 @@
+"""Add custom workspace emoji through Boi's browser session.
+
+Slack has no bot-token method for adding emoji: ``admin.emoji.add`` needs an
+org-wide admin install, which a personal bot never gets. A regular member can
+still add emoji from the web client, which calls the undocumented
+``emoji.add`` with the signed-in session token (``xoxc``) and its ``d``
+cookie. Boi is a full member signed in that way, so this module uploads as
+Boi. That is the same route #emojibot uses.
+
+Anyone may ask for an emoji. Every attempt is written to the ``emoji_uploads``
+table with the person who asked, and posted to an optional log channel, so
+"added by Boi" in Slack's emoji list can always be traced to a real person.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import logging
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import urlparse
+
+import httpx
+from PIL import Image, ImageSequence
+
+from bot.slack_api import (
+    _download_capped,
+    _slack_file_auth,
+    _sniff_image_mime,
+    is_private_host,
+    is_slack_file_url,
+    slack_host_filter,
+    ssrf_filter,
+)
+
+logger = logging.getLogger(__name__)
+
+# Slack shows emoji at 128px at most and asks for files under 128KB.
+EMOJI_SIZE = 128
+MAX_EMOJI_BYTES = 128 * 1024
+MAX_SOURCE_BYTES = 15 * 1024 * 1024
+MAX_NAME_LENGTH = 100
+MAX_RATE_LIMIT_RETRIES = 3
+MAX_RETRY_WAIT = 30.0
+
+LOG_CHANNEL_KEY = "config:emoji_log_channel"
+ENABLED_KEY = "config:emoji_upload"
+
+_NAME_OK_RE = re.compile(r"^[a-z0-9_\-']+$")
+
+# emoji.add error codes, in words people understand.
+_ERRORS = {
+    "error_name_taken": "there's already an emoji called `:{name}:`. pick another name.",
+    "error_name_taken_i18n": "`:{name}:` is a standard emoji name. pick another name.",
+    "error_bad_name_i18n": "slack won't take `{name}` as an emoji name.",
+    "error_missing_name": "the emoji needs a name.",
+    "error_bad_format": "slack couldn't read that image. try a png, jpg or gif.",
+    "error_too_big": "the image is still too big for slack after shrinking it.",
+    "resized_but_still_too_large": "the image is still too big for slack after shrinking it.",
+    "too_many_frames": "that gif has too many frames for an emoji.",
+    "no_image_uploaded": "no image reached slack.",
+    "not_authed": "boi's slack login isn't working, so it can't add emoji right now.",
+    "invalid_auth": "boi's slack login has expired, so it can't add emoji right now.",
+    "missing_scope": "boi's slack account isn't allowed to add emoji.",
+    "not_allowed": "boi's slack account isn't allowed to add emoji in this workspace.",
+    "restricted_action": "boi's slack account isn't allowed to add emoji in this workspace.",
+}
+
+
+class EmojiUploadError(Exception):
+    """A user-facing reason the emoji was not added."""
+
+
+@dataclass(frozen=True)
+class PreparedImage:
+    data: bytes
+    mime: str
+    animated: bool
+    width: int
+    height: int
+
+
+@dataclass(frozen=True)
+class SessionCredentials:
+    token: str
+    cookie: str
+
+
+def normalize_name(raw: str) -> str:
+    """Turn ``:My Cool Emoji:`` into ``my-cool-emoji`` or raise."""
+    name = str(raw or "").strip().strip(":").strip().lower()
+    name = re.sub(r"\s+", "-", name)
+    if not name:
+        raise EmojiUploadError("the emoji needs a name, like `:party-nugget:`.")
+    if len(name) > MAX_NAME_LENGTH:
+        raise EmojiUploadError(f"emoji names can be at most {MAX_NAME_LENGTH} characters.")
+    if not _NAME_OK_RE.match(name):
+        raise EmojiUploadError(
+            "emoji names can only use lowercase letters, numbers, `-`, `_` and `'`."
+        )
+    return name
+
+
+def session_credentials(settings: Any) -> SessionCredentials | None:
+    """Boi's web session (xoxc token + d cookie), or None when not configured."""
+    candidates = (
+        (getattr(settings, "slack_web_token", None), getattr(settings, "slack_web_cookie", None)),
+        (getattr(settings, "slack_user_token", None), getattr(settings, "slack_user_cookie", None)),
+    )
+    fallback_cookie = getattr(settings, "slack_web_cookie", None) or getattr(
+        settings, "slack_user_cookie", None
+    )
+    for token, cookie in candidates:
+        token = str(token or "")
+        cookie = str(cookie or fallback_cookie or "")
+        if token.startswith("xoxc") and cookie:
+            return SessionCredentials(token=token, cookie=cookie)
+    return None
+
+
+def enabled(db: Any) -> bool:
+    if db is None:
+        return True
+    try:
+        value = str(db.kv_get(ENABLED_KEY) or "").strip().lower()
+    except Exception:  # noqa: BLE001
+        return True
+    return value not in {"off", "false", "0", "no", "disabled"}
+
+
+def log_channel(db: Any) -> str:
+    if db is None:
+        return ""
+    try:
+        return str(db.kv_get(LOG_CHANNEL_KEY) or "").strip()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+# ------------------------------------------------------------------ image
+def _fit(size: tuple[int, int], box: int) -> tuple[int, int]:
+    width, height = size
+    if width <= box and height <= box:
+        return width, height
+    scale = box / max(width, height)
+    return max(1, round(width * scale)), max(1, round(height * scale))
+
+
+def _save_static(image: Image.Image, box: int) -> bytes:
+    frame = image.convert("RGBA")
+    frame = frame.resize(_fit(frame.size, box), Image.LANCZOS)
+    out = io.BytesIO()
+    frame.save(out, format="PNG", optimize=True)
+    data = out.getvalue()
+    if len(data) > MAX_EMOJI_BYTES:
+        out = io.BytesIO()
+        frame.quantize(colors=128, method=Image.Quantize.FASTOCTREE).save(
+            out, format="PNG", optimize=True
+        )
+        data = out.getvalue()
+    return data
+
+
+def _save_animated(
+    frames: Sequence[Image.Image], durations: Sequence[int], box: int, loop: int
+) -> bytes:
+    size = _fit(frames[0].size, box)
+    resized = [frame.convert("RGBA").resize(size, Image.LANCZOS) for frame in frames]
+    out = io.BytesIO()
+    resized[0].save(
+        out,
+        format="GIF",
+        save_all=True,
+        append_images=resized[1:],
+        duration=list(durations),
+        loop=loop,
+        disposal=2,
+        optimize=True,
+    )
+    return out.getvalue()
+
+
+def prepare_image(raw: bytes) -> PreparedImage:
+    """Shrink an image to emoji size, keeping gif/webp animation."""
+    try:
+        image = Image.open(io.BytesIO(raw))
+        image.load()
+    except Exception as exc:
+        raise EmojiUploadError("that file isn't an image slack can use.") from exc
+
+    frame_count = int(getattr(image, "n_frames", 1) or 1)
+    if frame_count <= 1:
+        data = _save_static(image, EMOJI_SIZE)
+        if len(data) > MAX_EMOJI_BYTES:
+            data = _save_static(image, EMOJI_SIZE // 2)
+        if len(data) > MAX_EMOJI_BYTES:
+            raise EmojiUploadError("the image is too detailed to fit slack's 128KB emoji limit.")
+        with Image.open(io.BytesIO(data)) as check:
+            width, height = check.size
+        return PreparedImage(data, "image/png", False, width, height)
+
+    frames: list[Image.Image] = []
+    durations: list[int] = []
+    default_duration = int(image.info.get("duration") or 100)
+    for frame in ImageSequence.Iterator(image):
+        frames.append(frame.copy())
+        durations.append(int(frame.info.get("duration") or default_duration) or 100)
+    loop = int(image.info.get("loop", 0) or 0)
+
+    # Try smaller sizes, then drop every other frame (keeping the same speed)
+    # until the gif fits.
+    box = EMOJI_SIZE
+    while True:
+        data = _save_animated(frames, durations, box, loop)
+        if len(data) <= MAX_EMOJI_BYTES:
+            break
+        if box > 64:
+            box = 64
+            continue
+        if len(frames) <= 2:
+            raise EmojiUploadError("that gif is too big to fit slack's 128KB emoji limit.")
+        kept_frames = frames[::2]
+        kept_durations = [
+            sum(durations[index : index + 2]) for index in range(0, len(durations), 2)
+        ]
+        frames, durations = kept_frames, kept_durations
+        box = EMOJI_SIZE
+    with Image.open(io.BytesIO(data)) as check:
+        width, height = check.size
+    return PreparedImage(data, "image/gif", True, width, height)
+
+
+# ------------------------------------------------------------------ source
+def _image_files(message: Mapping[str, Any] | None) -> list[Mapping[str, Any]]:
+    if not isinstance(message, Mapping):
+        return []
+    files = message.get("files") or []
+    return [
+        f
+        for f in files
+        if isinstance(f, Mapping)
+        and str(f.get("mimetype") or "").startswith("image/")
+        and "svg" not in str(f.get("mimetype") or "")
+    ]
+
+
+async def _message_at(
+    client: Any, channel: str, ts: str, thread_ts: str | None
+) -> Mapping[str, Any] | None:
+    if client is None or not channel or not ts:
+        return None
+    try:
+        result = await client.conversations_history(
+            channel=channel, latest=ts, oldest=ts, inclusive=True, limit=1
+        )
+        for message in result.get("messages") or []:
+            if message.get("ts") == ts:
+                return message
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("history lookup for %s failed: %s", ts, exc)
+    if thread_ts:
+        try:
+            result = await client.conversations_replies(
+                channel=channel, ts=thread_ts, latest=ts, oldest=ts, inclusive=True, limit=2
+            )
+            for message in result.get("messages") or []:
+                if message.get("ts") == ts:
+                    return message
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("replies lookup for %s failed: %s", ts, exc)
+    return None
+
+
+async def find_source_files(
+    clients: Sequence[Any],
+    channel: str | None,
+    message_ts: str | None,
+    thread_ts: str | None,
+) -> list[Mapping[str, Any]]:
+    """Image files on the triggering message, else on the thread's parent."""
+    if not channel:
+        return []
+    targets = [ts for ts in (message_ts, thread_ts) if ts]
+    seen: set[str] = set()
+    for ts in targets:
+        if ts in seen:
+            continue
+        seen.add(ts)
+        for client in clients:
+            message = await _message_at(client, channel, ts, thread_ts if ts != thread_ts else None)
+            if message is None:
+                continue
+            files = _image_files(message)
+            if files:
+                return files
+            break
+    return []
+
+
+async def download_slack_file(
+    file: Mapping[str, Any], bot_token: str, cookie: str | None
+) -> bytes:
+    url = str(file.get("url_private_download") or file.get("url_private") or "")
+    if not url or not is_slack_file_url(url):
+        raise EmojiUploadError("couldn't find a downloadable image on that message.")
+    async with httpx.AsyncClient(
+        timeout=20, follow_redirects=True, event_hooks={"request": [slack_host_filter]}
+    ) as http:
+        for headers in _slack_file_auth(bot_token, cookie):
+            try:
+                status, content, _ = await _download_capped(
+                    http, url, MAX_SOURCE_BYTES, headers=headers
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("emoji source download failed: %s", exc)
+                continue
+            if status == 200 and content and _sniff_image_mime(content):
+                return content
+    raise EmojiUploadError("couldn't download that image from slack.")
+
+
+async def download_url(url: str) -> bytes:
+    parsed = urlparse(str(url or "").strip())
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme not in {"http", "https"} or not host:
+        raise EmojiUploadError("the image link has to be a public http(s) link.")
+    if await is_private_host(host):
+        raise EmojiUploadError("that link points at a private address.")
+    async with httpx.AsyncClient(
+        timeout=20, follow_redirects=True, event_hooks={"request": [ssrf_filter]}
+    ) as http:
+        status, content, _ = await _download_capped(http, url, MAX_SOURCE_BYTES)
+    if status != 200 or not content:
+        raise EmojiUploadError(f"couldn't download that image (http {status}).")
+    if not _sniff_image_mime(content):
+        raise EmojiUploadError("that link isn't an image.")
+    return content
+
+
+# ------------------------------------------------------------------ upload
+async def workspace_api_base(user_client: Any) -> str:
+    """https://<workspace>.slack.com/api/ for Boi's session, or slack.com."""
+    if user_client is not None:
+        try:
+            auth = await user_client.auth_test()
+            url = str(auth.get("url") or "")
+            host = (urlparse(url).hostname or "").lower()
+            if urlparse(url).scheme == "https" and host.endswith(".slack.com"):
+                return f"https://{host}/api/"
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("auth.test for emoji upload failed: %s", exc)
+    return "https://slack.com/api/"
+
+
+def _explain(code: str, name: str) -> str:
+    template = _ERRORS.get(code)
+    if template:
+        return template.format(name=name)
+    return f"slack refused the emoji ({code or 'unknown error'})."
+
+
+async def add_emoji(
+    name: str,
+    image: PreparedImage,
+    credentials: SessionCredentials,
+    api_base: str,
+    *,
+    sleep: Any = asyncio.sleep,
+) -> None:
+    """POST emoji.add as Boi. Waits and retries when Slack rate limits."""
+    host = (urlparse(api_base).hostname or "").lower()
+    if urlparse(api_base).scheme != "https" or not (
+        host == "slack.com" or host.endswith(".slack.com")
+    ):
+        raise EmojiUploadError("refusing to send boi's login anywhere but slack.")
+    url = api_base.rstrip("/") + "/emoji.add"
+    ext = "gif" if image.mime == "image/gif" else "png"
+    attempt = 0
+    async with httpx.AsyncClient(timeout=30, follow_redirects=False) as http:
+        while True:
+            response = await http.post(
+                url,
+                headers={"Cookie": f"d={credentials.cookie}"},
+                data={"token": credentials.token, "mode": "data", "name": name},
+                files={"image": (f"{name}.{ext}", image.data, image.mime)},
+            )
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = {}
+            code = str(payload.get("error") or "")
+            limited = response.status_code == 429 or code == "ratelimited"
+            if limited and attempt < MAX_RATE_LIMIT_RETRIES:
+                attempt += 1
+                try:
+                    wait = float(response.headers.get("retry-after") or 5)
+                except ValueError:
+                    wait = 5.0
+                await sleep(min(max(wait, 1.0), MAX_RETRY_WAIT))
+                continue
+            if limited:
+                raise EmojiUploadError("slack is rate limiting emoji uploads. try again in a minute.")
+            if response.status_code != 200:
+                raise EmojiUploadError(f"slack answered http {response.status_code}.")
+            if not payload.get("ok"):
+                raise EmojiUploadError(_explain(code, name))
+            return
+
+
+# ------------------------------------------------------------------ log
+def log_line(row: Mapping[str, Any]) -> str:
+    who = f"<@{row.get('user_id')}>" if row.get("user_id") else "someone"
+    name = row.get("name") or "?"
+    kind = "animated emoji" if row.get("animated") else "emoji"
+    where = f" in <#{row['channel_id']}>" if row.get("channel_id") else ""
+    if row.get("status") == "added":
+        return f":{name}: `:{name}:` {kind} added by {who}{where}"
+    reason = str(row.get("error") or "").strip()
+    return f"`:{name}:` was not added for {who}{where}: {reason}"
