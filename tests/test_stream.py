@@ -109,3 +109,17 @@ def test_stream_is_off_when_boi_is_configured():
         ) is False
     finally:
         runtime.user_id = old
+
+
+def test_stream_finish_disarms_broadcast_mentions():
+    async def main():
+        client = AsyncMock()
+        client.chat_startStream.return_value = {"ts": "1.1"}
+        surface = ReplySurface(client, "D1", "1.0", enabled=True)
+        assert await surface.start() is True
+        assert await surface.finish("hey <!channel> and <@U999>") is True
+        body = client.chat_stopStream.await_args.kwargs["markdown_text"]
+        assert "<!channel>" not in body
+        assert "@channel" in body
+
+    asyncio.run(main())

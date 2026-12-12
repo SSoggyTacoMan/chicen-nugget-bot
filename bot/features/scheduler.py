@@ -324,6 +324,8 @@ async def _tick() -> None:
             )
             _scheduled_jobs.add(job)
             job.add_done_callback(_scheduled_jobs.discard)
+    if runtime.db is None:
+        return
     for reminder in runtime.db.due_reminders(now):
         recurrence = reminder.get("recurrence")
         following = next_occurrence(recurrence, now, tzinfo()) if recurrence else None
