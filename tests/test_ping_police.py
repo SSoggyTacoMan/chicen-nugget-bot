@@ -31,6 +31,9 @@ def env(tmp_path, monkeypatch):
         conversations_info=AsyncMock(
             return_value={"channel": {"is_member": True, "num_members": 1234}}
         ),
+        conversations_replies=AsyncMock(
+            return_value={"messages": [{"ts": "1.0", "reply_count": 2}]}
+        ),
     )
     user_client = SimpleNamespace(
         usergroups_list=AsyncMock(
@@ -420,3 +423,52 @@ def test_same_second_post_before_the_warning_does_not_count(env):
     assert env.db.mark_ping_warnings_ignored("C1", "1.0", "U1", earlier) == 0
     assert env.db.mark_ping_warnings_ignored("C1", "1.0", "U1", warned_dt + timedelta(milliseconds=1)) == 1
     assert warned_dt.tzinfo == timezone.utc
+
+
+def _rule_for_group(env):
+    env.db.set_ping_rule("C1", "S0GROUP01", None, "U_OWNER")
+    env.db.add_ping_thread_groups("C1", "1.0", ["S0GROUP01"])
+
+
+def test_first_reply_warning_goes_to_channel_view(env):
+    _rule_for_group(env)
+    env.client.conversations_replies.return_value = {"messages": [{"ts": "1.0", "reply_count": 0}]}
+    asyncio.run(ping_police.on_typing(_typing()))
+    kwargs = env.client.chat_postEphemeral.await_args.kwargs
+    assert "thread_ts" not in kwargs
+    # Still counts for this thread, so the after-reply DM stays quiet.
+    assert ping_police.recently_warned("C1", "1.0", "U1")
+
+
+def test_warning_stays_in_thread_with_replies(env):
+    _rule_for_group(env)
+    asyncio.run(ping_police.on_typing(_typing()))
+    assert env.client.chat_postEphemeral.await_args.kwargs["thread_ts"] == "1.0"
+
+
+def test_seen_reply_marks_thread_active_without_lookup(env):
+    _rule_for_group(env)
+    ping_police.note_message({"channel": "C1", "ts": "1.5", "thread_ts": "1.0", "user": "U9", "text": "hi"})
+    asyncio.run(ping_police.on_typing(_typing()))
+    assert env.client.conversations_replies.await_count == 0
+    assert env.client.chat_postEphemeral.await_args.kwargs["thread_ts"] == "1.0"
+
+
+def test_add_rejects_disabled_group_id_and_handle(env):
+    env.user_client.usergroups_list.return_value = {
+        "usergroups": [{"id": "S0GONE001", "handle": "old-crew", "date_delete": 1700000000}]
+    }
+    assert asyncio.run(ping_police.resolve_target("S0GONE001")) is None
+    assert asyncio.run(ping_police.resolve_target("@old-crew")) is None
+    # Known rules can still be turned off or removed.
+    assert (
+        asyncio.run(
+            ping_police.resolve_target("S0GONE001", known=frozenset({"S0GONE001"}), active_only=False)
+        )
+        == "S0GONE001"
+    )
+
+
+def test_add_trusts_id_when_lookup_fails(env):
+    env.user_client.usergroups_list.side_effect = RuntimeError("ratelimited")
+    assert asyncio.run(ping_police.resolve_target("S0NEW0001")) == "S0NEW0001"

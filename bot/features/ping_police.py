@@ -64,6 +64,7 @@ CHANNEL_COOLDOWN = 300.0
 # The after-reply DM in threads.py stays quiet if we warned this recently.
 RECENT_WARNING = 600.0
 COUNT_TTL = 600.0
+ACTIVE_THREAD_TTL = 86400.0
 GROUP_LIST_TTL = 600.0
 
 SUBTEAM_RE = re.compile(r"<!subteam\^([A-Z0-9]+)(?:\|[^>]*)?>")
@@ -75,6 +76,9 @@ _cooldowns: dict[str, float] = {}
 _pending: dict[str, object] = {}
 _warned: dict[tuple[str, str, str], float] = {}
 _counts: dict[str, tuple[float, int]] = {}
+# Threads known to have at least one reply. Slack only shows an ephemeral
+# message in a thread once the thread has replies.
+_active_threads: dict[tuple[str, str], float] = {}
 _groups: tuple[float, list[dict[str, Any]]] | None = None
 _rules: dict[str, list[dict[str, Any]]] | None = None
 
@@ -86,6 +90,7 @@ def reset() -> None:
     _pending.clear()
     _warned.clear()
     _counts.clear()
+    _active_threads.clear()
     _groups = None
     _rules = None
 
@@ -190,6 +195,8 @@ def _prune(now: float) -> None:
         _cooldowns.pop(key, None)
     for key in [k for k, at in _warned.items() if now - at >= RECENT_WARNING]:
         _warned.pop(key, None)
+    for thread in [k for k, at in _active_threads.items() if now - at >= ACTIVE_THREAD_TTL]:
+        _active_threads.pop(thread, None)
 
 
 async def _member_count(channel: str, target: str) -> int | None:
@@ -245,6 +252,8 @@ def note_message(event: dict[str, Any]) -> None:
         return
     ts = str(event.get("ts") or "")
     thread_ts = str(event.get("thread_ts") or "")
+    if thread_ts and ts and thread_ts != ts:
+        _active_threads[(channel, thread_ts)] = time.monotonic()
     groups = mentioned_groups(event.get("text"))
     try:
         # Stored in every channel, so a rule added later still covers
@@ -325,6 +334,27 @@ async def on_typing(event: dict[str, Any]) -> None:
             _pending.pop(key, None)
 
 
+async def _thread_active(client: Any, channel: str, thread_ts: str) -> bool:
+    """Whether the thread already has a reply. Assumes yes if Slack can't say."""
+    if (channel, thread_ts) in _active_threads:
+        return True
+    for api in (client, runtime.user_client):
+        if api is None:
+            continue
+        try:
+            response = await api.conversations_replies(channel=channel, ts=thread_ts, limit=1)
+        except Exception as exc:  # noqa: BLE001
+            logger.info("ping police: conversations_replies failed: %s", error_code(exc))
+            continue
+        messages = list(response.get("messages") or [])
+        parent = messages[0] if messages else {}
+        if int(parent.get("reply_count") or 0) > 0 or len(messages) > 1:
+            _active_threads[(channel, thread_ts)] = time.monotonic()
+            return True
+        return False
+    return True
+
+
 async def _send_warning(
     db: Any,
     client: Any,
@@ -367,7 +397,11 @@ async def _send_warning(
     except Exception as exc:  # noqa: BLE001
         logger.warning("ping police: could not record warning: %s", exc)
 
-    kwargs: dict[str, Any] = {"thread_ts": thread_ts} if thread_ts else {}
+    # Slack hides a thread ephemeral until the thread has a reply, so the
+    # first reply's warning goes to the channel view instead. It still counts
+    # for this thread's cooldown and stats.
+    in_thread = bool(thread_ts) and await _thread_active(client, channel, str(thread_ts))
+    kwargs: dict[str, Any] = {"thread_ts": thread_ts} if in_thread else {}
     try:
         await client.chat_postEphemeral(
             channel=channel,
@@ -450,15 +484,19 @@ async def resolve_target(
     if token in known and not active_only:
         return token
     groups = await _group_list()
-    if active_only:
-        groups = [group for group in groups if _group_active(group)]
+
+    def usable(group: dict[str, Any]) -> bool:
+        return not active_only or _group_active(group)
+
     if _GROUP_ID_RE.match(token):
-        if not groups or any(group.get("id") == token for group in groups):
+        if not groups:
+            # The lookup failed: trust a well-formed id rather than block staff.
             return token
-        return None
+        found = next((group for group in groups if group.get("id") == token), None)
+        return token if found is not None and usable(found) else None
     handle = token.lstrip("@").lower()
     for group in groups:
-        if str(group.get("handle") or "").lower() == handle:
+        if str(group.get("handle") or "").lower() == handle and usable(group):
             return str(group.get("id") or "") or None
     return None
 
