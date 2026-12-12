@@ -572,7 +572,8 @@ async def on_help_ai(ack, body, client) -> None:
 
 
 def register(app) -> None:
-    app.event("message")(on_help_message)
+    # on_help_message is called by handlers.on_message: Bolt runs only one
+    # listener per event.
     app.action("nugget_help_ai")(on_help_ai)
 
 

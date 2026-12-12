@@ -10,9 +10,11 @@ import logging
 import re
 from typing import Any
 
-from bot.features import ping_police
+from bot import channel_rules
+from bot.features import mutes, ping_police
 from bot.runtime import runtime
 from bot.slack_api import post, post_ephemeral
+from bot.utils.text import is_ignored_message
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +31,8 @@ def wants_thread_anchor(text: str) -> bool:
 
 
 def register(app) -> None:
-    app.event("message")(on_message)
+    # on_message is called by handlers.on_message: Bolt runs only one
+    # listener per event.
     app.action("send_thread_msg")(on_send_thread_msg)
     app.action("dismiss_thread_msg")(on_dismiss_thread_msg)
 
@@ -43,18 +46,39 @@ async def on_message(event: dict[str, Any], client) -> None:
     user_id = event.get("user")
     if not user_id or user_id == runtime.bot_user_id:
         return
+    # Public and private channels only: never DMs or group DMs (mpim).
     if event.get("channel_type") not in {"channel", "group"}:
         return
     channel = event.get("channel")
     if not channel:
+        return
+    # Each helper has its own switch and blocklist, on top of the env flag;
+    # by default both follow the ambient whitelist (see bot/channel_rules.py).
+    db = runtime.db
+    guard_here = settings.usergroup_guard and channel_rules.allowed(
+        settings, db, "usergroup_guard", channel
+    )
+    helper_here = settings.thread_helper and channel_rules.allowed(
+        settings, db, "thread_helper", channel
+    )
+    if not guard_here and not helper_here:
         return
 
     ts = event.get("ts")
     thread_ts = event.get("thread_ts")
     is_reply = bool(thread_ts and ts and thread_ts != ts)
 
+    # The same quiet rules as the agent: opted-out people, `# ` messages and
+    # muted channels or threads get nothing from these helpers either.
+    if db is not None and db.is_opted_out(user_id):
+        return
+    if is_ignored_message(event.get("text") or ""):
+        return
+    if mutes.is_muted(db, channel) or (is_reply and mutes.is_muted(db, channel, thread_ts)):
+        return
+
     if is_reply:
-        if settings.usergroup_guard:
+        if guard_here:
             if ping_police.recently_warned(channel, thread_ts, user_id):
                 # They already saw a warning while typing and chose to post.
                 return
@@ -68,7 +92,7 @@ async def on_message(event: dict[str, Any], client) -> None:
                 )
         return
 
-    if not settings.thread_helper:
+    if not helper_here:
         return
     text = event.get("text") or ""
     if not has_usergroup_mention(text):

@@ -541,7 +541,8 @@ async def _button(body: dict[str, Any], client: Any, *, approve: bool) -> None:
 
 
 def register(app) -> None:
-    app.event("message")(on_anchor_message)
+    # on_anchor_message is called by handlers.on_message: Bolt runs only one
+    # listener per event.
     app.action("nugget_anchor_approve")(on_anchor_approve)
     app.action("nugget_anchor_deny")(on_anchor_deny)
 

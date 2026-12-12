@@ -169,7 +169,9 @@ async def on_snippet_message(event: dict, client) -> None:
 
 
 def register(app) -> None:
-    app.event("message")(on_snippet_message)
+    # on_snippet_message is called by handlers.on_message: Bolt runs only one
+    # listener per event.
+    return None
 
 
 __all__ = [

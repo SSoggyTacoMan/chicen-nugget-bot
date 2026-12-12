@@ -171,6 +171,7 @@ def test_failed_ephemeral_releases_the_cooldown(env):
 def test_old_after_reply_dm_stays_quiet_after_a_warning(env, monkeypatch):
     post = AsyncMock()
     monkeypatch.setattr(threads, "post", post)
+    monkeypatch.setattr(threads.channel_rules, "allowed", lambda *_args: True)
     env.db.set_ping_rule("C1", "S0GROUP01", None)
     env.db.add_ping_thread_groups("C1", "1.0", ["S0GROUP01"])
     asyncio.run(ping_police.on_typing(_typing()))

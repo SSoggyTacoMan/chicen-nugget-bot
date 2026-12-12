@@ -76,3 +76,103 @@ def test_on_error_logs_the_exception():
     asyncio.run(handlers._on_error(error, {"event": "message"}, logger))
     logger.error.assert_called_once()
     assert logger.error.call_args.kwargs["exc_info"] is error
+
+
+def test_only_one_message_listener_is_registered():
+    # Bolt runs only the first matching listener, so a second
+    # app.event("message") anywhere would silently never fire.
+    registered = []
+
+    class CountingApp(FakeApp):
+        def event(self, name):
+            registered.append(name)
+            return super().event(name)
+
+    handlers.register(CountingApp())
+    assert registered.count("message") == 1
+
+
+def test_on_message_runs_every_listener_and_survives_a_failure(monkeypatch):
+    import asyncio
+
+    calls = []
+
+    def listener(name, fail=False):
+        async def run(event, client):
+            calls.append(name)
+            if fail:
+                raise RuntimeError(name)
+
+        run.__qualname__ = name
+        return run
+
+    monkeypatch.setattr(
+        handlers,
+        "MESSAGE_LISTENERS",
+        (listener("agent", fail=True), listener("snippets"), listener("threads")),
+    )
+    asyncio.run(handlers.on_message({"type": "message"}, object()))
+    assert calls == ["agent", "snippets", "threads"]
+
+
+def test_message_listeners_cover_every_feature():
+    from bot.features import agent, anchors, help as help_feature, snippets, threads
+
+    assert set(handlers.MESSAGE_LISTENERS) == {
+        agent.on_message,
+        snippets.on_snippet_message,
+        help_feature.on_help_message,
+        anchors.on_anchor_message,
+        threads.on_message,
+    }
+
+
+def test_bolt_dispatch_reaches_a_feature_listener(monkeypatch):
+    """End to end through Bolt: a message reaches more than the first feature."""
+    import asyncio
+    import json
+
+    from slack_bolt.async_app import AsyncApp
+    from slack_bolt.authorization import AuthorizeResult
+    from slack_bolt.request.async_request import AsyncBoltRequest
+
+    calls = []
+
+    async def first(event, client):
+        calls.append("agent")
+
+    async def second(event, client):
+        calls.append("threads")
+
+    monkeypatch.setattr(handlers, "MESSAGE_LISTENERS", (first, second))
+
+    async def authorize(**_kwargs):
+        return AuthorizeResult(
+            enterprise_id=None, team_id="T1", bot_token="xoxb-test", bot_user_id="UB", bot_id="B1"
+        )
+
+    async def run():
+        app = AsyncApp(
+            signing_secret="test",
+            request_verification_enabled=False,
+            authorize=authorize,
+            ignoring_self_events_enabled=False,
+        )
+        app.event("message")(handlers.on_message)
+        body = {
+            "type": "event_callback",
+            "team_id": "T1",
+            "api_app_id": "A1",
+            "event": {"type": "message", "channel": "C1", "user": "U1", "text": "hi", "ts": "1.0"},
+        }
+        request = AsyncBoltRequest(
+            body=json.dumps(body), headers={"content-type": ["application/json"]}
+        )
+        await app.async_dispatch(request)
+        for _ in range(50):
+            if len(calls) == 2:
+                break
+            await asyncio.sleep(0.02)
+
+    asyncio.run(run())
+    assert sorted(calls) == ["agent", "threads"]

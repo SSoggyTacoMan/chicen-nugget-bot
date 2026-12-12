@@ -781,6 +781,8 @@ mentions and dms skip the gate. errors and timeouts fail closed. `AI_AMBIENT_CHA
 
 ambient replies can be narrowed without a restart. `/nugget config ambient off` (or telling the bot to only answer when pinged) sets `config:ambient_ai=false` and stops unprompted chiming-in everywhere; mentions, name calls, DMs and thread follow-ups keep working. `config:ambient_channels` is the runtime allowlist: channel ids or `#names`, `*` for everywhere, or `none`. setting a non-empty list turns ambient replies back on in those channels. the env var stays the default until the first runtime override, and all of it also lives under `/nugget setup ai`.
 
+the user group thread guard (a DM asking someone not to reply in a thread that pinged a user group) and the thread helper (a private offer to post ":thread: thread here!" after a group ping) each have their own switch and blocklist. `config:usergroup_guard` / `config:thread_helper` is `follow` (default: only where ambient replies are allowed), `on` (every channel the bot is in) or `off`; `config:usergroup_guard_blocked` / `config:thread_helper_blocked` lists channels they never act in, in any mode, so a blocklist works alone (`on` plus a blocklist) or mixed with the whitelist (`follow` plus a blocklist). they never act in DMs or group DMs, and `USERGROUP_GUARD=false` / `THREAD_HELPER=false` still turn them off entirely.
+
 ## spend limits
 
 every completion is priced and recorded: chat, jev, images, transcription, tts and token-billed tools. hack club ai also enforces an account-wide daily allowance.
