@@ -26,7 +26,7 @@ def test_every_config_env_var_is_documented_in_env_example():
 
     root = Path(__file__).resolve().parent.parent
     config_src = (root / "bot" / "config.py").read_text(encoding="utf-8")
-    used = set(re.findall(r'_(?:str|int|float|bool|list|quiet_hours)\("([A-Z][A-Z_0-9]+)"', config_src))
+    used = set(re.findall(r'_(?:str|int|float|bool|list|path|quiet_hours)\("([A-Z][A-Z_0-9]+)"', config_src))
     documented = set(
         re.findall(
             r"^#?\s*([A-Z][A-Z_0-9]+)=",
