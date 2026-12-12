@@ -53,6 +53,11 @@ def test_runtime_whitelist_overrides_env(tmp_path):
     db.kv_set("config:ambient_channels", "")
     assert ambient.allowed(settings, db, "C_ANY") is False
 
+    # channel ids are case-insensitive in config and lookup
+    db.kv_set("config:ambient_channels", "c_lower")
+    assert ambient.channels(settings, db) == frozenset({"C_LOWER"})
+    assert ambient.allowed(settings, db, "c_lower") is True
+
 
 def test_ping_only_master_switch_beats_the_whitelist(tmp_path):
     db = Database(str(tmp_path / "ambient.db"))
