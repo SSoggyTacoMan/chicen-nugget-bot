@@ -73,6 +73,13 @@ def test_watcher_config_reads_overrides_and_clamps_values(tmp_path):
         assert config["email_limit"] == 10
         assert config["urls"] == ("https://a.example", "https://b.example")
         assert config["url_timeout"] == 5
+
+        # the URL list is capped so one config value can't become a request storm
+        many = ",".join(f"https://u{i}.example" for i in range(100))
+        db.kv_set("config:watch_urls", many + "," + "x" * 3000)
+        config = watchers.watcher_config()
+        assert len(config["urls"]) == 25
+        assert all(len(url) <= 2000 for url in config["urls"])
     finally:
         runtime.db, runtime.settings = old
 

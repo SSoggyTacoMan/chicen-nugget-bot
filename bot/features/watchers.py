@@ -25,6 +25,10 @@ CI_SEEN_KEY = "watch:github_runs"
 NOTIFY_SEEN_KEY = "watch:github_notifications"
 EMAIL_SEEN_KEY = "watch:email_uids"
 URL_STATE_KEY = "watch:url_state"
+# Bounds for the URL uptime watcher: a huge list would turn one interval into
+# a request storm.
+MAX_WATCH_URLS = 25
+MAX_WATCH_URL_CHARS = 2000
 
 _last_ci = 0.0
 _last_notifications = 0.0
@@ -80,7 +84,10 @@ def watcher_config() -> dict[str, Any]:
         "email_limit": max(
             1, min(10, _kv_int(db, "watch_email_limit", settings.watch_email_limit))
         ),
-        "urls": _kv_csv(db, "watch_urls", settings.watch_urls),
+        "urls": tuple(
+            url[:MAX_WATCH_URL_CHARS]
+            for url in _kv_csv(db, "watch_urls", settings.watch_urls)[:MAX_WATCH_URLS]
+        ),
         "url_interval": max(
             60, _kv_int(db, "watch_url_interval", settings.watch_url_interval)
         ),
