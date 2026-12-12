@@ -180,7 +180,8 @@ async def format_transcript(
         else:
             merged.append((user_id, stamp, [text]))
     return "\n".join(
-        f"*{escape_mrkdwn(names.get(user_id, 'someone'))}* [{stamp}]: {' '.join(parts)}"
+        f"*{escape_mrkdwn(names.get(user_id, 'someone'))}* [{stamp}]: "
+        f"{disarm_broadcasts(escape_mrkdwn(' '.join(parts)))}"
         for user_id, stamp, parts in merged
     )
 

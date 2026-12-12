@@ -24,7 +24,7 @@ from bot.reminders import confirmation_text, create_reminder, dm_target
 from bot.runtime import runtime
 from bot import nonai
 from bot.slack_api import post, post_ephemeral
-from bot.utils.text import escape_mrkdwn, inline_code
+from bot.utils.text import disarm_broadcasts, escape_mrkdwn, inline_code
 from bot.utils.timeparse import describe_recurrence, format_when, parse_when
 from bot.utils.tz import tzinfo
 
@@ -824,7 +824,7 @@ def _notes_blocks(db: Any, user_id: str) -> list[dict[str, Any]]:
         return []
     lines = []
     for note in notes:
-        lines.append(f"• {_short(str(note.get('text') or ''), 80)}")
+        lines.append(f"• {disarm_broadcasts(_escape_mrkdwn(_short(str(note.get('text') or ''), 80)))}")
     text = "*notes* · your recent ones\n" + "\n".join(lines)
     if len(notes) == 3:
         text += "\n+more · `/nugget note list`"
@@ -1053,7 +1053,7 @@ def _reminder_blocks(
         suffix = f" · {recurrence}" if row.get("recurrence") else ""
         marker = "⚠️ " if when < current else ""
         label = (
-            f"{marker}*#{reminder_id}* {_short(str(row.get('text') or 'reminder'), 60)}\n"
+            f"{marker}*#{reminder_id}* {disarm_broadcasts(_escape_mrkdwn(_short(str(row.get('text') or 'reminder'), 60)))}\n"
             f"{format_when(when, tz)}{suffix} · {_relative_when(when, current)}"
         )
         blocks.append(

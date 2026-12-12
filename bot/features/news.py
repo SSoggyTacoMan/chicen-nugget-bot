@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 
 from bot.runtime import runtime
 from bot.slack_api import _download_capped, post, post_ephemeral, public_http
+from bot.utils.text import disarm_broadcasts, escape_mrkdwn
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +29,8 @@ _last_check = 0.0
 def _line(item: dict[str, str]) -> str:
     """One mrkdwn bullet; plain title when the feed gave no usable link."""
     link = item["link"]
-    return f"• <{link}|{item['title']}>" if link else f"• {item['title']}"
+    title = disarm_broadcasts(escape_mrkdwn(item["title"]))
+    return f"• <{link}|{title}>" if link else f"• {title}"
 
 
 def _parse_feed(content: bytes) -> list[dict[str, str]]:

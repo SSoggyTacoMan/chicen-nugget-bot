@@ -129,7 +129,7 @@ async def run_scheduled_task(task: dict[str, Any]) -> None:
                 client,
                 channel,
                 str(task["user_id"]),
-                f"scheduled task #{task['id']} failed: {exc}",
+                f"scheduled task #{task['id']} failed: {escape_mrkdwn(str(exc))}",
             )
         except Exception:  # noqa: BLE001
             pass
