@@ -939,10 +939,13 @@ class Database:
 
     # --------------------------------------------------------------- messages
     def add_message(self, conversation: str, role: str, user_id: str | None, text: str) -> int:
+        # history is re-read through fit_history with a char budget anyway, so
+        # storing more than this per message (e.g. a huge voice transcript)
+        # is pure bloat
         return self._write(
             "INSERT INTO messages (conversation, role, user_id, text, created_at) "
             "VALUES (?, ?, ?, ?, ?)",
-            (conversation, role, user_id, text, iso()),
+            (conversation[:200], role[:20], user_id, (text or "")[:20000], iso()),
         )
 
     def history(self, conversation: str, limit: int) -> list[dict[str, Any]]:

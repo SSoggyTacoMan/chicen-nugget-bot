@@ -382,3 +382,13 @@ def test_user_content_stores_are_length_capped(tmp_path):
     db.kv_set("k" * 9000, "v" * 200000)
     assert len(db.kv_prefix("k")[0][0]) == 200
     assert len(db.kv_get("k" * 200)) == 100000
+
+
+def test_add_message_caps_row_fields(tmp_path):
+    db = Database(str(tmp_path / "msg.db"))
+    db.init()
+    mid = db.add_message("c" * 9000, "r" * 100, "U1", "x" * 50000)
+    row = db._one("SELECT conversation, role, text FROM messages WHERE id = ?", (mid,))
+    assert len(row["conversation"]) == 200
+    assert len(row["role"]) == 20
+    assert len(row["text"]) == 20000
