@@ -162,7 +162,7 @@ _nudged: set[tuple[str, str]] = set()
 
 # --------------------------------------------------------------------- store
 def _ttl_seconds() -> int:
-    return max(60, int(getattr(runtime.settings, "secret_chat_ttl_minutes", 120)) * 60)
+    return max(60, min(525600, int(getattr(runtime.settings, "secret_chat_ttl_minutes", 120))) * 60)
 
 
 def secret_chat(
@@ -807,7 +807,8 @@ async def start_secret_chat(
         thread_ts=root,
     )
 
-    ttl = max(5, int(getattr(runtime.settings, "secret_chat_ttl_minutes", 120)))
+    # cap at a year: a huge configured value would overflow the datetime math below
+    ttl = max(5, min(525600, int(getattr(runtime.settings, "secret_chat_ttl_minutes", 120))))
     db.mark_secret_thread(
         user, root, expires_at=iso(utcnow() + timedelta(minutes=ttl))
     )

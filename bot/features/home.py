@@ -1882,7 +1882,9 @@ async def on_home_reminder(ack, body, client) -> None:
             )
         else:
             try:
-                minutes = max(1, int(argument))
+                # cap at a week: the snooze value is user-controlled and a huge
+                # number would overflow the datetime math
+                minutes = max(1, min(10080, int(argument)))
             except ValueError:
                 return
             when = now + timedelta(minutes=minutes)
