@@ -17,6 +17,7 @@ from typing import Any
 from bot.db import Database, iso, utcnow
 from bot.runtime import runtime
 from bot.slack_api import post_ephemeral
+from bot.utils.text import escape_mrkdwn
 from bot.utils.text import disarm_broadcasts
 
 logger = logging.getLogger(__name__)
@@ -214,7 +215,7 @@ def format_quality(db: Database | None, days: int = 7) -> str:
         lines.append(
             "• recent reports: "
             + " · ".join(
-                f"{row['kind']}: {_short(row.get('body') or 'no detail', 80)}"
+                f"{row['kind']}: {escape_mrkdwn(_short(str(row.get('body') or 'no detail'), 80))}"
                 for row in recent_reports
             )
         )

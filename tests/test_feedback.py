@@ -248,3 +248,24 @@ def test_submit_feedback_tool(tmp_path):
     rows = db.feedback_rows("2000-01-01T00:00:00+00:00", kind="bug")
     assert rows[0]["body"] == "it made up a version"
     assert rows[0]["message_ts"] == "5.5"
+
+
+def test_format_quality_escapes_report_bodies(tmp_path):
+    from bot.db import Database
+    from bot.features.feedback import format_quality
+
+    db = Database(str(tmp_path / "fb.db"))
+    db.init()
+    db.add_feedback(
+        message_ts="0.9", channel_id="C1", thread_ts=None, user_id="U1",
+        author_id="U1", rating=1, kind="rating", body="", model="m",
+    )
+    db.add_feedback(
+        message_ts="1.0", channel_id="C1", thread_ts=None, user_id="U1",
+        author_id="U1", rating=1, kind="bug",
+        body="broken <@U999> <!channel>", model="m",
+    )
+    out = format_quality(db, days=30)
+    assert "<@U999>" not in out
+    assert "&lt;@U999&gt;" in out
+    assert "<!channel>" not in out
