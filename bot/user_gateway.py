@@ -26,6 +26,7 @@ from bot.ai.limits import user_retry_after
 from bot.boi_delivery import post_as_boi
 from bot.features import control as control_channel
 from bot.features import mutes
+from bot.features import ping_police
 from bot.features.bans import is_banned
 from bot.features.followup import BOI_RE, conversation_lines, looks_like_followup
 from bot.identity import assistant_name
@@ -343,8 +344,18 @@ class UserGateway:
                     await self._ws.send_json(pong)
             return
 
+        if event_type == "user_typing":
+            # Slack only sends typing to user sessions, never to bot apps.
+            # Ping police warns people before they re-ping a whole group.
+            await ping_police.on_typing(event)
+            return
+
         if event_type != "message":
             return
+
+        # Track group pings before the filters below drop bot posts and
+        # boi's own messages: those can ping a group too.
+        ping_police.note_message(event)
 
         subtype = event.get("subtype")
         if subtype and subtype != "file_share":

@@ -10,6 +10,7 @@ import logging
 import re
 from typing import Any
 
+from bot.features import ping_police
 from bot.runtime import runtime
 from bot.slack_api import post, post_ephemeral
 
@@ -54,6 +55,9 @@ async def on_message(event: dict[str, Any], client) -> None:
 
     if is_reply:
         if settings.usergroup_guard:
+            if ping_police.recently_warned(channel, thread_ts, user_id):
+                # They already saw a warning while typing and chose to post.
+                return
             parent = await _parent_message(client, channel, thread_ts)
             if parent and has_usergroup_mention(parent.get("text") or ""):
                 await post(
