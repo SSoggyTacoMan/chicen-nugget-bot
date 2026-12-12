@@ -1046,7 +1046,7 @@ async def cmd_config(ack, command, client) -> None:
         if runtime.db and hasattr(runtime.db, "kv_prefix"):
             for ok, ov in runtime.db.kv_prefix("config:recaps:"):
                 cid = ok.removeprefix("config:recaps:")
-                lines.append(f"• *recaps (<#{cid}>)*: `{ov}`")
+                lines.append(f"• *recaps (<#{cid}>)*: `{inline_code(str(ov))}`")
         lines.append("\n_use `/nugget config <key> <value>` or `/nugget config reset <key>`_")
         await _say(client, command, "\n".join(lines), ephemeral=True)
         return
@@ -1109,7 +1109,7 @@ async def cmd_config(ack, command, client) -> None:
         if val is not None and key in integrations.SECRET_CONFIG_KEYS:
             status = integrations.mask_secret(val)
         else:
-            status = f"`{val}`" if val is not None else "_(default)_"
+            status = f"`{inline_code(str(val))}`" if val is not None else "_(default)_"
         await _say(client, command, f"• *{key}*: {status}", ephemeral=True)
         return
 
