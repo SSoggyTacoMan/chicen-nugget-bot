@@ -3694,3 +3694,10 @@ def test_router_has_8ball_aliases():
     for alias in ("8ball", "eightball", "magic8ball"):
         handler, _ = router.resolve(alias)
         assert handler is not None
+
+
+def test_eight_ball_has_the_full_classic_set():
+    from bot.features.nuggets import EIGHT_BALL_ANSWERS
+
+    assert len(EIGHT_BALL_ANSWERS) == 20
+    assert len(set(EIGHT_BALL_ANSWERS)) == 20
