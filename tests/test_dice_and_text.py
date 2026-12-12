@@ -341,3 +341,15 @@ def test_chunk_text_invariants_never_over_limit_and_preserve_content():
                 assert "".join(chunks).split() == text.split()
             frags = chat_chunks(text, max_fragments=2, limit=limit)
             assert all(len(f) <= limit for f in frags)
+
+
+def test_redact_error_strips_key_shaped_tokens():
+    from bot.utils.text import redact_error
+
+    assert redact_error("boom: sk-abcdefgh12345678") == "boom: [redacted]"
+    assert "[redacted]" in redact_error("Authorization: Bearer abcdef123456")
+    assert "[redacted]" in redact_error(f"failed with {('x' * 40)}")
+    assert redact_error("plain failure") == "plain failure"
+    # collapses whitespace/newlines and caps length
+    long = redact_error("line1\nline2 " + "y" * 500, 100)
+    assert "\n" not in long and len(long) <= 100

@@ -87,6 +87,25 @@ def chat_chunks(
     return chunks
 
 
+_SECRETISH = re.compile(
+    r"(?:sk|pk|rk|xox[a-z]|ghp|gho|hcai)[-_][A-Za-z0-9_-]{8,}"
+    r"|Bearer\s+\S+"
+    r"|[A-Za-z0-9_-]{32,}",
+    re.IGNORECASE,
+)
+
+
+def redact_error(text: str, limit: int = 200) -> str:
+    """One short line of an error, with anything key-shaped removed.
+
+    Provider/tool errors sometimes echo the request (URL, headers, a key
+    prefix), so this runs before an error reaches Slack or the log.
+    """
+    line = " ".join(str(text or "").split()).replace("`", "'")
+    line = _SECRETISH.sub("[redacted]", line)
+    return line if len(line) <= limit else line[: limit - 1] + "…"
+
+
 def strip_mentions(text: str) -> str:
     return re.sub(r"<@[^>]+>", "", text or "").strip()
 

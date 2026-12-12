@@ -17,7 +17,7 @@ from bot.runtime import runtime
 from bot.slack_api import post_ephemeral
 from bot.utils.timeparse import next_occurrence, parse_when
 from bot.utils.tz import tzinfo
-from bot.utils.text import escape_mrkdwn
+from bot.utils.text import escape_mrkdwn, redact_error
 
 logger = logging.getLogger(__name__)
 
@@ -123,13 +123,13 @@ async def run_scheduled_task(task: dict[str, Any]) -> None:
             db.finish_scheduled_task(int(task["id"]), "no reply")
     except Exception as exc:  # noqa: BLE001 - one task must not stop the scheduler
         logger.exception("scheduled task %s failed", task.get("id"))
-        db.finish_scheduled_task(int(task["id"]), f"failed: {exc}")
+        db.finish_scheduled_task(int(task["id"]), f"failed: {redact_error(str(exc))}")
         try:
             await post_ephemeral(
                 client,
                 channel,
                 str(task["user_id"]),
-                f"scheduled task #{task['id']} failed: {escape_mrkdwn(str(exc))}",
+                f"scheduled task #{task['id']} failed: {escape_mrkdwn(redact_error(str(exc)))}",
             )
         except Exception:  # noqa: BLE001
             pass

@@ -21,7 +21,7 @@ from typing import Any
 from bot.db import iso, utcnow
 from bot.runtime import runtime
 from bot.slack_api import post, post_ephemeral, update
-from bot.utils.text import disarm_broadcasts, escape_mrkdwn
+from bot.utils.text import disarm_broadcasts, escape_mrkdwn, redact_error
 
 logger = logging.getLogger(__name__)
 
@@ -603,11 +603,11 @@ async def _decide(ack, body: dict[str, Any], client, approve: bool) -> None:
         )
     except Exception as exc:  # noqa: BLE001 - report, don't swallow
         logger.exception("approved action failed")
-        db.finish_pending_action(token, "failed", str(exc))
+        db.finish_pending_action(token, "failed", redact_error(str(exc), 300))
         await post(
             client,
             channel,
-            disarm_broadcasts(f"the approved action failed: {exc}"),
+            disarm_broadcasts(f"the approved action failed: {redact_error(str(exc))}"),
             thread_ts=result_thread,
         )
         await _update_card(client, channel, message_ts, "failed. nothing else ran.", token)

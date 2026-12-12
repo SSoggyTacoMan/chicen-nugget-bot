@@ -48,7 +48,7 @@ from bot.db import Database
 from bot.identity import assistant_name
 from bot.runtime import runtime
 from bot.slack_api import channel_info, post, user_info
-from bot.utils.text import display_name, format_mrkdwn, inline_code
+from bot.utils.text import display_name, format_mrkdwn, inline_code, redact_error
 from bot.utils.tz import tzinfo
 
 logger = logging.getLogger(__name__)
@@ -270,25 +270,6 @@ def _log_prompt_cache(model: str, usage: Any, prompt_tokens: int) -> None:
         written if written is not None else "n/a",
         prompt_tokens,
     )
-
-
-_SECRETISH = re.compile(
-    r"(?:sk|pk|rk|xox[a-z]|ghp|gho|hcai)[-_][A-Za-z0-9_-]{8,}"
-    r"|Bearer\s+\S+"
-    r"|[A-Za-z0-9_-]{32,}",
-    re.IGNORECASE,
-)
-
-
-def redact_error(text: str, limit: int = 200) -> str:
-    """One short line of a provider error, with anything key-shaped removed.
-
-    Provider errors sometimes echo the request (URL, headers, a key prefix), so
-    this runs before an error reaches Slack or the log.
-    """
-    line = " ".join(str(text or "").split()).replace("`", "'")
-    line = _SECRETISH.sub("[redacted]", line)
-    return line if len(line) <= limit else line[: limit - 1] + "…"
 
 
 _IMAGE_ERROR_PHRASES = (
