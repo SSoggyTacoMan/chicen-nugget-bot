@@ -425,7 +425,7 @@ DMs used to be one endless conversation. Now each DM chat is its own thread, roo
 - it is a thread, started by the bot. saying "start a secret chat" uses that message as the root; `/nugget secret` posts its own root and immediately replies in the thread. a later main-DM message is quoted into the thread before the answer, because Slack cannot move a user's message into a thread.
 - no rows in `messages`, no embeddings, no memory/notes in the prompt. Turns live in process memory (`SECRET_CHAT_TTL_MINUTES`, default 120) and a restart forgets them.
 - the only thing on disk is a marker row `dm_secret_threads (user_id, thread_ts, expires_at)` that lasts until you end the chat. It stores no content; it stops a restart from silently treating an old secret thread as a normal, saved chat.
-- tools are read-only: `SECRET_CHAT_TOOLS=web` (default) allows `search_web`, `fetch_url`, `get_weather`, `roll_dice` and `nugget_fact`; `none` disables tools. Nothing can post, save, schedule, email or upload.
+- tools are read-only: `SECRET_CHAT_TOOLS=web` (default) allows `search_web`, `fetch_url`, `get_weather`, `roll_dice`, `nugget_fact` and `magic_8ball`; `none` disables tools. Nothing can post, save, schedule, email or upload.
 - `SECRET_CHAT_DISCREET=true` sends the body in Block Kit with a generic `SECRET_PREVIEW_TEXT` fallback, so phone notifications, the DM list and thread previews don't show the message. The actual text is only in the opened message.
 - `/nugget end` ends it and wipes memory. `/nugget end --burn` also deletes the bot's own messages with `chat.delete`. Your own messages stay: a bot token can't delete them.
 - slack still stores the conversation, and the model provider still sees it. this is "the bot won't remember", not "nobody can see it".
@@ -448,7 +448,7 @@ the split lives in `Toolbox.DEFERRED_TOOLS` (`bot/ai/tools.py`). new tools are a
 | workspace | `flaron`, `pending_access_requests`, `get_stats`, `bot_config`, `nugget_command`, `image_access` |
 | memory | `remember`, `recall`, `forget`, `search_memory`, `manage_tasks`, `remind`, `timer`, `alarm`, `list_reminders`, `cancel_reminder` |
 | media | `generate_image`, `speak`, `make_chart`, `make_deck`, `export_emoji` |
-| misc | `get_weather`, `public_holidays`, `roll_dice`, `dog_fact`, `taco_recipe`, `urban_dict` (dm only), `nugget_fact` |
+| misc | `get_weather`, `public_holidays`, `roll_dice`, `magic_8ball`, `dog_fact`, `taco_recipe`, `urban_dict` (dm only), `nugget_fact` |
 | canvas | `canvas_read`, `canvas_list`, `canvas_create`, `canvas_edit`, `canvas_sections` |
 | replies | `list_snippets`, `get_snippet`, `faq_lookup` |
 | playbooks | `skill_search`, `skill_read` |
