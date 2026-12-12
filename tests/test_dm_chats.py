@@ -527,3 +527,21 @@ def test_should_nudge_set_is_bounded():
     # still functional after the sweep: the current key was re-added
     assert dm_chats.should_nudge("U1", "t1499") is False
     dm_chats._nudged.clear()
+
+
+def test_secret_chat_title_is_escaped_in_opener(env):
+    client = MagicMock()
+    client.chat_postMessage = AsyncMock(return_value=SimpleNamespace(data={"ts": "5.1"}))
+    client.chat_postEphemeral = AsyncMock(return_value=SimpleNamespace(data={}))
+
+    asyncio.run(
+        dm_chats.start_secret_chat(
+            client, "D_BOT", "U_OWNER", "<!channel> <@U999>", root_ts="5.0"
+        )
+    )
+
+    texts = [c.kwargs.get("text") or "" for c in client.chat_postMessage.await_args_list]
+    ephemerals = [c.kwargs.get("text") or "" for c in client.chat_postEphemeral.await_args_list]
+    everything = "\n".join(texts + ephemerals)
+    assert "<!channel>" not in everything and "<@U999>" not in everything
+    assert "&lt;!channel&gt;" in everything and "&lt;@U999&gt;" in everything
