@@ -686,6 +686,18 @@ the always-loaded persona is deliberately not a manual. detailed procedures live
 
 when a task matches one, the model calls `skill_search("open a pull request")` and then `skill_read("github")`; the body is capped at 20k chars and the name is path-checked. `ops.md` keeps the commands/setup/boi sections and points at the playbooks for the long ones. add a new playbook by dropping a markdown file in the directory and restarting the bot; no code change is needed.
 
+## ping police
+
+a reply in a thread that pinged a user group notifies the whole group again, and it's almost always an accident. ping police warns the person privately while they're still typing, before they send. the idea comes from Ingo Wolf's [Ping Police](https://github.com/ingoau/ping-police); this is a fresh implementation, not a copy of its code.
+
+- `/nugget pingpolice add @group [message]` warns anyone typing in a thread where the parent or any reply pinged that group.
+- `/nugget pingpolice add channel [message]` warns anyone starting a new top-level message in a busy channel.
+- `{count}` in a message becomes the number of people it would notify. with no message, a default is used.
+- `off`/`on`/`remove` change a rule, `list` shows this channel, `all` shows every channel, and `stats` shows warnings and "posted anyway" counts for the last 30 days.
+- `pause`/`resume` (owner/admin) turn it off or on everywhere (`config:ping_police`).
+
+only the owner, admins and moderators can set rules, and nothing happens in a channel without one. slack only sends typing events to user sessions, so boi has to be connected and in the channel; the bot app sends the ephemeral warning, so it has to be there too. warnings respect opt-outs, bans and muted places, have a 1 minute cooldown per thread (5 minutes for channel rules), and the old after-reply dm from `USERGROUP_GUARD` stays quiet for anyone who was just warned. warnings and tracked threads are pruned after 90 days. slack sends no typing event for a message that starts with `/`.
+
 ## snippets
 
 `snippets` are the small, high-frequency half of nephthys's macros. `/nugget snippet add welcome hey {user}, welcome to {channel}!` stores a reply; a moderator types `?welcome` in a channel and the bot posts it in that thread. `{user}` and `{channel}` expand to real mentions, and each use increments a counter so `/nugget snippet list` shows what people actually use.
@@ -799,6 +811,7 @@ everything lives under `/nugget`. `/nugget help` is the full list.
 | `/nugget faq [list|add|remove|clear|import]` | manage the FAQ used by help-channel first passes | admin |
 | `/nugget helpchannel [list|add|remove]` | opt a channel into the help first pass (`ask` or `suggest`) | admin |
 | `/nugget snippet [list|add|remove]` | canned replies, triggered with `?name` | staff |
+| `/nugget pingpolice [list|add|off|on|remove|stats|all|pause|resume]` | warn people while they type in a thread that pinged a user group | staff |
 | `/nugget anchor [status|propose|approve|deny|on|off|repost|remove]` | pinned channel guide with approvals | admin |
 | `/nugget home` | refresh the App Home tab | anyone |
 | `/nugget messages [today|yesterday|YYYY-MM-DD]` | your message count and 14-day average | owner |

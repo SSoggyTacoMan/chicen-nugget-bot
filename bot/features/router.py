@@ -73,6 +73,7 @@ from bot.features.sky import cmd_sky
 from bot.features.weekly import cmd_weekly
 from bot.features.wrapup import cmd_wrapup
 from bot.features.snippets import cmd_snippet
+from bot.features.ping_police import cmd_pingpolice
 from bot.features.huddles import cmd_huddle
 from bot.features.nuggets import cmd_nugget
 from bot.features.polls import cmd_poll, cmd_pollclose
@@ -201,6 +202,9 @@ SUBCOMMANDS: dict[str, Handler] = {
     "report": cmd_report,
     "conduct": cmd_report,
     "pinggroup": cmd_pinggroup,
+    "pingpolice": cmd_pingpolice,
+    "ping-police": cmd_pingpolice,
+    "pingcop": cmd_pingpolice,
     "pings": cmd_pinggroup,
     "fact": cmd_nugget,
     "facts": cmd_nugget,
