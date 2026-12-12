@@ -630,6 +630,16 @@ def _error(message: str) -> str:
     return _json({"error": message})
 
 
+def _int_arg(args: dict[str, Any], key: str, default: int, lo: int, hi: int) -> int:
+    """Clamp a model-supplied integer; garbage falls back to the default
+    instead of failing the whole tool call on int('lots')."""
+    try:
+        value = int(args.get(key) or default)
+    except (TypeError, ValueError):
+        value = default
+    return max(lo, min(hi, value))
+
+
 def _google_api_error(service: str, response: Any) -> str:
     """A short Google API error with the fix for the two setup failures."""
     body = str(getattr(response, "text", "") or "")
@@ -3119,7 +3129,7 @@ class Toolbox:
         if not query:
             return _error("query is required")
         try:
-            limit = max(1, min(10, int(args.get("limit") or 3)))
+            limit = _int_arg(args, "limit", 3, 1, 10)
         except (TypeError, ValueError):
             limit = 3
         from bot.ai.skills import search_skills
@@ -3190,7 +3200,7 @@ class Toolbox:
         if not query:
             return _error("query is required")
         try:
-            limit = max(1, min(10, int(args.get("limit") or 5)))
+            limit = _int_arg(args, "limit", 5, 1, 10)
         except (TypeError, ValueError):
             limit = 5
         entries = ctx.db.search_faq(query, limit=limit)
@@ -3240,7 +3250,7 @@ class Toolbox:
         raw = str(args.get("channel") or "").strip()
         channel_id = (await self._resolve_channel(ctx, raw)) if raw else None
         try:
-            limit = max(1, min(100, int(args.get("limit") or 30)))
+            limit = _int_arg(args, "limit", 30, 1, 100)
         except (TypeError, ValueError):
             limit = 30
         try:
@@ -3358,7 +3368,7 @@ class Toolbox:
         if not query:
             return _error("query is required")
         try:
-            limit = max(1, min(5, int(args.get("limit") or 3)))
+            limit = _int_arg(args, "limit", 3, 1, 5)
         except (TypeError, ValueError):
             limit = 3
 
@@ -3474,7 +3484,7 @@ class Toolbox:
             if isinstance(device_ids, str):
                 return _error(device_ids)
             try:
-                duration = max(1, min(480, int(args.get("duration_minutes") or 30)))
+                duration = _int_arg(args, "duration_minutes", 30, 1, 480)
             except (TypeError, ValueError):
                 duration = 30
             data = await freedom.start_session(duration, device_ids)
@@ -3483,7 +3493,7 @@ class Toolbox:
             return _json(data)
         if action in {"end_session", "delete_schedule"}:
             try:
-                item_id = int(args.get("id") or 0)
+                item_id = _int_arg(args, "id", 0, 0, 2**31 - 1)
             except (TypeError, ValueError):
                 return _error("id is required")
             mine, error = await freedom.mine_devices()
@@ -3527,7 +3537,7 @@ class Toolbox:
         kind = str(args.get("kind") or "artists").lower().strip()
         period = str(args.get("period") or "7day").strip()
         try:
-            limit = max(1, min(20, int(args.get("limit") or 10)))
+            limit = _int_arg(args, "limit", 10, 1, 20)
         except (TypeError, ValueError):
             limit = 10
         lines = await lastfm.top(kind, period, limit)
@@ -3558,7 +3568,7 @@ class Toolbox:
         if day is None:
             return _error("day must be today, yesterday, or YYYY-MM-DD")
         try:
-            days = max(1, min(message_stats.MAX_DAYS, int(args.get("days") or message_stats.DEFAULT_DAYS)))
+            days = _int_arg(args, "days", message_stats.DEFAULT_DAYS, 1, message_stats.MAX_DAYS)
         except (TypeError, ValueError):
             days = message_stats.DEFAULT_DAYS
         return await message_stats.format_stats(day=day, days=days)
@@ -3572,7 +3582,7 @@ class Toolbox:
             location = str(loc_setting or self.settings.weather_default_location or "").strip()
         if not location:
             return _error("location is required")
-        days = max(1, min(7, int(args.get("days") or 3)))
+        days = _int_arg(args, "days", 3, 1, 7)
 
         async with httpx.AsyncClient(timeout=15, headers={"User-Agent": "chicen-nugget-bot"}) as http:
             geo = await http.get(
@@ -3722,7 +3732,7 @@ class Toolbox:
 
     async def _tool_cancel_reminder(self, args: dict[str, Any], ctx: ToolContext) -> str:
         try:
-            reminder_id = int(args.get("id"))
+            reminder_id = _int_arg(args, "id", 0, 0, 2**31 - 1)
         except (TypeError, ValueError):
             return _error("id must be a number")
         reminder = ctx.db.reminder(reminder_id)
@@ -3742,7 +3752,7 @@ class Toolbox:
         if not query:
             return _error("query is required")
         try:
-            count = max(1, min(20, int(args.get("count") or 10)))
+            count = _int_arg(args, "count", 10, 1, 20)
         except (TypeError, ValueError):
             count = 10
         kind = str(args.get("kind") or "messages").lower().strip()
@@ -4160,7 +4170,7 @@ class Toolbox:
         if not channel_id:
             return _error(f"could not resolve channel {channel_value!r}")
         try:
-            limit = max(1, min(100, int(args.get("limit") or 30)))
+            limit = _int_arg(args, "limit", 30, 1, 100)
         except (TypeError, ValueError):
             limit = 30
         client = ctx.client
@@ -4645,7 +4655,7 @@ class Toolbox:
                 "semantic memory is off. set AI_EMBEDDING_MODEL and restart."
             )
         try:
-            limit = max(1, min(20, int(args.get("limit") or 8)))
+            limit = _int_arg(args, "limit", 8, 1, 20)
         except (TypeError, ValueError):
             limit = 8
         results = await runtime.agent.memory.search(ctx.db, query, limit)
@@ -4906,7 +4916,7 @@ class Toolbox:
                 return _error(f"failed to get dnd info: {exc}")
         if action == "snooze":
             try:
-                minutes = int(args.get("minutes") or 0)
+                minutes = _int_arg(args, "minutes", 0, 0, 10080)
             except (TypeError, ValueError):
                 minutes = 0
             if minutes <= 0:
@@ -4971,7 +4981,7 @@ class Toolbox:
         owner_id = ctx.settings.owner_user_id
         query = str(args.get("query") or "").strip() or f"to:me OR <@{owner_id}>"
         try:
-            limit = max(1, min(20, int(args.get("limit") or 10)))
+            limit = _int_arg(args, "limit", 10, 1, 20)
         except (TypeError, ValueError):
             limit = 10
         try:
@@ -5062,7 +5072,7 @@ class Toolbox:
 
         if action in {"list", "search"}:
             try:
-                days = max(1, min(90, int(args.get("days") or 7)))
+                days = _int_arg(args, "days", 7, 1, 90)
             except (TypeError, ValueError):
                 days = 7
             params: dict[str, Any] = {
@@ -5230,7 +5240,7 @@ class Toolbox:
 
         if action in {"freebusy", "find_slot"}:
             try:
-                days = max(1, min(90, int(args.get("days") or 1)))
+                days = _int_arg(args, "days", 1, 1, 90)
             except (TypeError, ValueError):
                 days = 1
             window_end = now + timedelta(days=days)
@@ -5255,12 +5265,12 @@ class Toolbox:
                 return _json({"window_days": days, "busy": busy})
 
             try:
-                duration = max(15, min(240, int(args.get("duration") or 30)))
+                duration = _int_arg(args, "duration", 30, 15, 240)
             except (TypeError, ValueError):
                 duration = 30
             try:
-                start_hour = max(0, min(23, int(args.get("start_hour") or 9)))
-                end_hour = max(start_hour + 1, min(24, int(args.get("end_hour") or 18)))
+                start_hour = _int_arg(args, "start_hour", 9, 0, 23)
+                end_hour = max(start_hour + 1, _int_arg(args, "end_hour", 18, 0, 24))
             except (TypeError, ValueError):
                 start_hour, end_hour = 9, 18
 
@@ -5358,7 +5368,7 @@ class Toolbox:
         if action in {"list", "search"}:
             query = str(args.get("query") or ("is:unread" if action == "list" else "")).strip()
             try:
-                limit = max(1, min(20, int(args.get("limit") or 5)))
+                limit = _int_arg(args, "limit", 5, 1, 20)
             except (TypeError, ValueError):
                 limit = 5
             params: dict[str, Any] = {"maxResults": limit}
@@ -5792,7 +5802,7 @@ class Toolbox:
         if action in {"list", "search"}:
             query_str = str(args.get("query") or "").strip()
             try:
-                limit = max(1, min(25, int(args.get("limit") or 10)))
+                limit = _int_arg(args, "limit", 10, 1, 25)
             except (TypeError, ValueError):
                 limit = 10
             if query_str:
@@ -6074,7 +6084,7 @@ class Toolbox:
 
         if action == "read":
             try:
-                max_chars = max(200, min(20000, int(args.get("max_chars") or 6000)))
+                max_chars = _int_arg(args, "max_chars", 6000, 200, 20000)
             except (TypeError, ValueError):
                 max_chars = 6000
             async with httpx.AsyncClient(timeout=20, headers=headers) as http:
@@ -6293,7 +6303,7 @@ class Toolbox:
         if not query:
             return _error("query is required")
         try:
-            limit = max(1, min(30, int(args.get("limit") or 10)))
+            limit = _int_arg(args, "limit", 10, 1, 30)
         except (TypeError, ValueError):
             limit = 10
         headers = {"Authorization": f"Bearer {token}"}
@@ -6726,11 +6736,11 @@ class Toolbox:
                     "search.google.com/search-console first"
                 )
         try:
-            days = max(1, min(180, int(args.get("days") or 28)))
+            days = _int_arg(args, "days", 28, 1, 180)
         except (TypeError, ValueError):
             days = 28
         try:
-            limit = max(1, min(50, int(args.get("limit") or 20)))
+            limit = _int_arg(args, "limit", 20, 1, 50)
         except (TypeError, ValueError):
             limit = 20
         dimension = "query" if action == "queries" else "page"
@@ -6783,11 +6793,11 @@ class Toolbox:
             )
         action = str(args.get("action") or "traffic").lower().strip()
         try:
-            days = max(1, min(90, int(args.get("days") or 7)))
+            days = _int_arg(args, "days", 7, 1, 90)
         except (TypeError, ValueError):
             days = 7
         try:
-            limit = max(1, min(50, int(args.get("limit") or 10)))
+            limit = _int_arg(args, "limit", 10, 1, 50)
         except (TypeError, ValueError):
             limit = 10
         headers = {"Authorization": f"Bearer {token}"}
@@ -7029,7 +7039,7 @@ class Toolbox:
             return _error("that host resolves to a private address")
 
         try:
-            offset = int(args.get("offset") or 0)
+            offset = _int_arg(args, "offset", 0, 0, 100000)
         except (TypeError, ValueError):
             offset = 0
         find = str(args.get("find") or "").strip()
@@ -7664,7 +7674,7 @@ class Toolbox:
 
         clients = [ctx.client, ctx.bot_client, ctx.user_client]
         try:
-            size = int(args.get("size") or emoji_export.DEFAULT_EXPORT_SIZE)
+            size = _int_arg(args, "size", emoji_export.DEFAULT_EXPORT_SIZE, 1, 100000)
         except (TypeError, ValueError):
             size = emoji_export.DEFAULT_EXPORT_SIZE
         artifact = None
@@ -8003,7 +8013,7 @@ class Toolbox:
         query = str(args.get("query") or "").strip()
         email_id = str(args.get("email_id") or "").strip()
         folder = str(args.get("folder") or "INBOX").strip()
-        limit = max(1, min(20, int(args.get("limit") or 5)))
+        limit = _int_arg(args, "limit", 5, 1, 20)
         return await asyncio.to_thread(
             _sync_imap_op, host, port, user, password, folder, action, query, email_id, limit
         )
@@ -8422,7 +8432,7 @@ class Toolbox:
 
         def number_arg() -> int | None:
             try:
-                value = int(args.get("number") or 0)
+                value = _int_arg(args, "number", 0, -2**31, 2**31 - 1)
             except (TypeError, ValueError):
                 return None
             return value if value > 0 else None
@@ -8646,8 +8656,8 @@ class Toolbox:
             if is_forbidden(target_path):
                 return _error("access denied: sensitive file")
             try:
-                offset = max(1, int(args.get("offset") or 1))
-                limit = max(1, min(500, int(args.get("limit") or 150)))
+                offset = _int_arg(args, "offset", 1, 1, 100000)
+                limit = _int_arg(args, "limit", 150, 1, 500)
                 lines = target_path.read_text(encoding="utf-8", errors="replace").splitlines()
                 slice_lines = lines[offset - 1 : offset - 1 + limit]
                 formatted = [f"{i}: {line}" for i, line in enumerate(slice_lines, start=offset)]
@@ -8770,8 +8780,8 @@ class Toolbox:
                     return manager.read(
                         "repo",
                         str(args.get("path") or ""),
-                        offset=int(args.get("offset") or 1),
-                        limit=int(args.get("limit") or 150),
+                        offset=_int_arg(args, "offset", 1, 1, 100000),
+                        limit=_int_arg(args, "limit", 150, 1, 1000),
                     )[:MAX_TOOL_RESULT]
                 if action == "search":
                     # In a worker thread: a slow/backtracking regex must not
@@ -8913,7 +8923,7 @@ class Toolbox:
                         name,
                         str(args.get("command") or ""),
                         cwd=str(args.get("cwd") or "").strip() or None,
-                        timeout=int(args.get("timeout") or 0) or None,
+                        timeout=(_int_arg(args, "timeout", 0, 0, 600) or None),
                     )
                     return _json(
                         {
@@ -8927,7 +8937,7 @@ class Toolbox:
                     name,
                     str(args.get("command") or ""),
                     cwd=str(args.get("cwd") or "").strip() or None,
-                    timeout=int(args.get("timeout") or 0) or None,
+                    timeout=(_int_arg(args, "timeout", 0, 0, 600) or None),
                 )
                 return _json(
                     {
@@ -8945,8 +8955,8 @@ class Toolbox:
                 return manager.read(
                     name,
                     str(args.get("path") or ""),
-                    offset=int(args.get("offset") or 1),
-                    limit=int(args.get("limit") or 150),
+                    offset=_int_arg(args, "offset", 1, 1, 100000),
+                    limit=_int_arg(args, "limit", 150, 1, 1000),
                 )[:MAX_TOOL_RESULT]
 
             if action == "write":
@@ -8963,7 +8973,7 @@ class Toolbox:
                     str(args.get("path") or ""),
                     str(args.get("find") or ""),
                     str(args.get("replace") or ""),
-                    count=int(args.get("count") or 0),
+                    count=_int_arg(args, "count", 0, 0, 10000),
                 )
 
             if action == "diff":
@@ -9029,7 +9039,7 @@ class Toolbox:
         category = str(args.get("category") or "top").lower().strip()
         if category not in {"top", "new", "best", "ask", "show"}:
             category = "top"
-        limit = max(1, min(10, int(args.get("limit") or 5)))
+        limit = _int_arg(args, "limit", 5, 1, 10)
         try:
             async with httpx.AsyncClient(timeout=10, headers={"User-Agent": "chicen-nugget-bot"}) as http:
                 resp = await http.get(f"https://hacker-news.firebaseio.com/v0/{category}stories.json")
@@ -9949,7 +9959,7 @@ class Toolbox:
 
         if action == "complete":
             try:
-                task_id = int(args.get("task_id") or 0)
+                task_id = _int_arg(args, "task_id", 0, 0, 2**31 - 1)
             except (ValueError, TypeError):
                 task_id = 0
             if not task_id:
@@ -9959,7 +9969,7 @@ class Toolbox:
 
         if action == "uncomplete":
             try:
-                task_id = int(args.get("task_id") or 0)
+                task_id = _int_arg(args, "task_id", 0, 0, 2**31 - 1)
             except (ValueError, TypeError):
                 task_id = 0
             if not task_id:
@@ -9969,7 +9979,7 @@ class Toolbox:
 
         if action == "delete":
             try:
-                task_id = int(args.get("task_id") or 0)
+                task_id = _int_arg(args, "task_id", 0, 0, 2**31 - 1)
             except (ValueError, TypeError):
                 task_id = 0
             if not task_id:
@@ -10172,7 +10182,7 @@ class Toolbox:
         if not _need_private(ctx):
             return _private_denied("build a personal briefing")
         try:
-            days = max(1, min(7, int(args.get("days") or 1)))
+            days = _int_arg(args, "days", 1, 1, 7)
         except (TypeError, ValueError):
             days = 1
         include = args.get("include")

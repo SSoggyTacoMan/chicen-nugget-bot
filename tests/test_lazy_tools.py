@@ -132,3 +132,14 @@ def test_find_tools_limit_is_bounded():
         assert len(result["loaded"]) <= 5
 
     asyncio.run(main())
+
+
+def test_int_arg_clamps_and_survives_garbage():
+    from bot.ai.tools import _int_arg
+
+    assert _int_arg({"limit": "5"}, "limit", 3, 1, 10) == 5
+    assert _int_arg({"limit": "999"}, "limit", 3, 1, 10) == 10
+    assert _int_arg({"limit": "lots"}, "limit", 3, 1, 10) == 3
+    assert _int_arg({}, "limit", 3, 1, 10) == 3
+    assert _int_arg({"limit": None}, "limit", 3, 1, 10) == 3
+    assert _int_arg({"limit": 7.9}, "limit", 3, 1, 10) == 7
