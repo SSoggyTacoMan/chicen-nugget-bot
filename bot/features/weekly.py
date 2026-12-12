@@ -7,6 +7,7 @@ from datetime import timedelta
 
 from bot import message_stats
 from bot.runtime import runtime
+from bot.utils.text import escape_mrkdwn
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +23,7 @@ async def build_weekly() -> str | None:
         return None
     facts = "\n".join(
         f"{row['day']} ({row.get('kind') or 'recap'}): "
-        + " ".join(str(row.get("text") or "").split())[:1200]
+        + escape_mrkdwn(" ".join(str(row.get("text") or "").split())[:1200])
         for row in rows[:12]
     )
     if getattr(runtime.settings, "ai_enabled", False) and runtime.agent is not None:

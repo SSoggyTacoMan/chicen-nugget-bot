@@ -14,6 +14,7 @@ from typing import Any
 from bot import message_stats
 from bot.runtime import runtime
 from bot.slack_api import error_code, message_text, post, post_ephemeral, react, unreact, update
+from bot.utils.text import escape_mrkdwn
 
 logger = logging.getLogger(__name__)
 
@@ -232,7 +233,7 @@ async def cmd_journal(ack, command, client) -> None:
         return
     lines = []
     for row in rows[:12]:
-        body = " ".join((row.get("text") or "").split())[:1000]
+        body = escape_mrkdwn(" ".join((row.get("text") or "").split())[:1000])
         lines.append(f"*{row['day']}* · {row.get('kind') or 'recap'}\n{body}")
     await post_ephemeral(client, channel_id, user_id, "\n\n".join(lines)[:3900])
 
