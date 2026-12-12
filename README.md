@@ -840,7 +840,7 @@ everything lives under `/nugget`. `/nugget help` is the full list.
 | `/nugget report [what happened]` | privately relay a conduct report to the owner and moderators | anyone |
 | `/nugget poll "q" "a" "b"` | live button poll | anyone |
 | `/nugget pollclose <id>` | close a poll and post the results | anyone |
-| `/nugget roll [2d6+3]` | roll dice (`d20`, `4d8-1`, `coin`) | anyone |
+| `/nugget roll [2d6+3]` · `/nugget flip` | roll dice (`d20`, `4d8-1`) · flip a coin | anyone |
 | `/nugget choose a | b | c` | pick one option for you | anyone |
 | `/nugget ask <question>` | one-shot ai answer | ai channels |
 | `/nugget chats` | list your dm chats, one thread each | anyone (dm) |
