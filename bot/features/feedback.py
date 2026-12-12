@@ -117,16 +117,16 @@ def _parse_days(text: str | None) -> int:
 
 
 def _rating_context(row: dict[str, Any]) -> str:
-    body = _short(row.get("body") or "", 90)
+    body = _short(str(row.get("body") or ""), 90)
     if body:
-        return body
-    model = str(row.get("model") or "unknown model")
+        return disarm_broadcasts(escape_mrkdwn(body))
+    model = escape_mrkdwn(str(row.get("model") or "unknown model"))
     try:
         tools = json.loads(row.get("tools") or "[]")
     except (TypeError, ValueError):
         tools = []
     if isinstance(tools, list) and tools:
-        return f"{model} · {tools[0]}"
+        return f"{model} · {escape_mrkdwn(str(tools[0]))}"
     return model
 
 

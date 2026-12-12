@@ -10,6 +10,7 @@ from typing import Any
 from bot.features.bans import is_banned
 from bot.runtime import runtime
 from bot.slack_api import post, post_ephemeral, update
+from bot.utils.text import escape_mrkdwn
 from bot.utils.text import escape_mrkdwn, inline_code
 
 logger = logging.getLogger(__name__)
@@ -58,6 +59,7 @@ def _blocks(poll: dict[str, Any], counts: list[int], total: int) -> list[dict[st
     blocks: list[dict[str, Any]] = [
         {
             "type": "section",
+            # question/options are escaped at creation time before storage
             "text": {"type": "mrkdwn", "text": f"*{poll['question']}*"},
         }
     ]
