@@ -309,3 +309,35 @@ def test_state_change_during_count_lookup_cancels_the_warning(env):
     asyncio.run(ping_police.on_typing(_typing()))
     assert env.client.chat_postEphemeral.await_count == 0
     assert env.db.ping_warning_stats("C1") == []
+
+
+def test_rule_disabled_during_count_lookup_cancels_the_warning(env):
+    env.db.set_ping_rule("C1", "S0GROUP01", None)
+    env.db.add_ping_thread_groups("C1", "1.0", ["S0GROUP01"])
+
+    async def members(**_kwargs):
+        env.db.set_ping_rule_enabled("C1", "S0GROUP01", False)
+        ping_police._clear_rules()
+        return {"users": ["U1"]}
+
+    env.user_client.usergroups_users_list.side_effect = members
+    asyncio.run(ping_police.on_typing(_typing()))
+    assert env.client.chat_postEphemeral.await_count == 0
+    assert env.db.ping_warning_stats("C1") == []
+
+
+def test_failed_send_with_a_post_meanwhile_is_not_counted(env):
+    import time as _time
+
+    env.db.set_ping_rule("C1", "S0GROUP01", None)
+    env.db.add_ping_thread_groups("C1", "1.0", ["S0GROUP01"])
+
+    async def send(**_kwargs):
+        ping_police.note_message(
+            {"channel": "C1", "ts": f"{_time.time() + 5:.6f}", "thread_ts": "1.0", "user": "U1", "text": "x"}
+        )
+        raise RuntimeError("not_in_channel")
+
+    env.client.chat_postEphemeral.side_effect = send
+    asyncio.run(ping_police.on_typing(_typing()))
+    assert env.db.ping_warning_stats("C1") == []

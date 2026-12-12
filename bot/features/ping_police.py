@@ -324,6 +324,15 @@ async def on_typing(event: dict[str, Any]) -> None:
     if not _still_wanted(db, channel, user, thread_ts):
         _cooldowns.pop(key, None)
         return
+    # Staff may also have disabled or removed a rule meanwhile: only warn for
+    # the rules that are still on.
+    live = {str(rule["target"]) for rule in _rules_for(channel) if rule.get("enabled")}
+    kept = [i for i, rule in enumerate(applied) if str(rule["target"]) in live]
+    if not kept:
+        _cooldowns.pop(key, None)
+        return
+    applied = [applied[i] for i in kept]
+    lines = [lines[i] for i in kept]
 
     # Record first, so a post that lands while the send is in flight still
     # counts as "posted anyway". Undone below if the send fails.
