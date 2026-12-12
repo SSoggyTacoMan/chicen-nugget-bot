@@ -483,6 +483,11 @@ async def resolve_target(
     match = SUBTEAM_RE.fullmatch(token)
     if match:
         token = match.group(1)
+    else:
+        # subteam ids are uppercase; normalize a bare id so case can't mismatch
+        candidate = token.upper()
+        if _GROUP_ID_RE.match(candidate):
+            token = candidate
     if token in known and not active_only:
         return token
     groups = await _group_list()
