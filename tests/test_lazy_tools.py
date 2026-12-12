@@ -143,3 +143,16 @@ def test_int_arg_clamps_and_survives_garbage():
     assert _int_arg({}, "limit", 3, 1, 10) == 3
     assert _int_arg({"limit": None}, "limit", 3, 1, 10) == 3
     assert _int_arg({"limit": 7.9}, "limit", 3, 1, 10) == 7
+
+
+def test_allowlists_only_name_defined_tools():
+    box = Toolbox(MagicMock())
+    defined = {item["function"]["name"] for item in box.definitions}
+    for name in box.GUEST_TOOLS | box.SECRET_TOOLS | box.GUEST_EXTRA_TOOLS | box.DEFERRED_TOOLS:
+        assert name in defined, name
+    # every defined tool has a handler
+    import inspect
+
+    for name in defined:
+        assert hasattr(box, f"_tool_{name}"), name
+        assert callable(getattr(box, f"_tool_{name}")), name
