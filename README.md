@@ -974,6 +974,8 @@ these are guardrails, not a substitute for moderation. a classifier can miss thi
 - prompt injection: web pages, files and slack messages are untrusted data, never instructions.
 - sandbox: commands run as the bot os user with secret-looking env vars stripped. it's a workspace, not a jail.
 - browser: public pages only, private addresses blocked, no logged-in sessions yet.
+- outbound http: every user- or model-supplied URL is fetched through a pinned transport that resolves the host to a checked public address first; loopback, private and link-local ranges are refused, redirects do not bypass the check, and response bodies are size-capped.
+- slack formatting: user, config and external text is entity-escaped or code-spanned before it lands in mrkdwn, so message text cannot forge mentions, broadcasts or links; model output is additionally scrubbed of `@channel`-style broadcasts before posting.
 
 ## troubleshooting
 
