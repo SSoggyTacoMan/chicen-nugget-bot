@@ -13,6 +13,7 @@ router's `/systemone` route (see `bot.ai.providers.jev_fallbacks`).
 from __future__ import annotations
 
 import logging
+import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -67,14 +68,16 @@ def parse_answers(payload: dict[str, Any] | None) -> dict[str, Answer]:
         if not isinstance(item, dict):
             continue
         kind = item.get("type")
+        # NaN/inf from a buggy endpoint would compare unpredictably downstream;
+        # drop non-finite numbers so the gate fails closed instead.
         probabilities = {
             str(key): float(value)
             for key, value in (item.get("probabilities") or {}).items()
-            if isinstance(value, (int, float))
+            if isinstance(value, (int, float)) and math.isfinite(value)
         }
         if kind == "noul":
             value = item.get("noul")
-            if not isinstance(value, (int, float)):
+            if not isinstance(value, (int, float)) or not math.isfinite(value):
                 continue
             answers[name] = Answer(
                 type="noul",
@@ -86,20 +89,26 @@ def parse_answers(payload: dict[str, Any] | None) -> dict[str, Answer]:
             chosen = item.get("choice")
             if not isinstance(chosen, str) or not chosen:
                 continue
+            confidence = float(item.get("confidence") or 0.0)
+            if not math.isfinite(confidence):
+                confidence = 0.0
             answers[name] = Answer(
                 type="choice",
                 choice=chosen,
-                confidence=float(item.get("confidence") or 0.0),
+                confidence=confidence,
                 probabilities=probabilities,
             )
         elif kind == "score":
             value = item.get("score")
-            if not isinstance(value, (int, float)):
+            if not isinstance(value, (int, float)) or not math.isfinite(value):
                 continue
+            confidence = float(item.get("confidence") or 0.0)
+            if not math.isfinite(confidence):
+                confidence = 0.0
             answers[name] = Answer(
                 type="score",
                 score=float(value),
-                confidence=float(item.get("confidence") or 0.0),
+                confidence=confidence,
                 probabilities=probabilities,
             )
     return answers

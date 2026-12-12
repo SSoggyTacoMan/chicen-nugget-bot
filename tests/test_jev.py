@@ -49,6 +49,28 @@ def test_parse_handles_garbage():
     assert parse_answers({"answers": []}) == {}
 
 
+def test_parse_rejects_non_finite_numbers():
+    nan = float("nan")
+    inf = float("inf")
+    payload = {
+        "answers": {
+            "nan_noul": {"type": "noul", "noul": nan},
+            "inf_score": {"type": "score", "score": inf},
+            "nan_conf": {"type": "choice", "choice": "yes", "confidence": nan},
+            "probs": {
+                "type": "noul",
+                "noul": 0.5,
+                "probabilities": {"a": nan, "b": inf, "c": 0.7},
+            },
+        }
+    }
+    answers = parse_answers(payload)
+    # NaN/inf main values drop the whole entry; a NaN confidence fails closed to 0
+    assert set(answers) == {"nan_conf", "probs"}
+    assert answers["nan_conf"].confidence == 0.0
+    assert answers["probs"].probabilities == {"c": 0.7}
+
+
 def test_endpoint_defaults_to_gateway_path():
     settings = SimpleNamespace(
         ai_jev_url="", ai_base_url="https://ai.hackclub.com/proxy/v1"
