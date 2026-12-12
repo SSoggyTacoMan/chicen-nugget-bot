@@ -8,6 +8,7 @@ person instead of a raw API error.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from html.parser import HTMLParser
@@ -21,6 +22,8 @@ from bot.slack_api import error_code, is_slack_file_url
 logger = logging.getLogger(__name__)
 
 MAX_CANVAS_BYTES = 2_000_000
+# Slack's canvas document payload rejects very large markdown; clamp before sending.
+MAX_CANVAS_MARKDOWN = 500_000
 _EMOJI = re.compile(r":[a-z0-9_+\-]+:")
 
 
@@ -222,9 +225,11 @@ async def create_canvas(
 ) -> dict[str, str]:
     payload: dict[str, Any] = {}
     if title:
-        payload["title"] = title
+        payload["title"] = title[:255]
     if markdown:
-        payload["document_content"] = {"type": "markdown", "markdown": markdown}
+        # Slack rejects oversized canvas documents; clamp instead of failing
+        body = markdown if len(markdown) <= MAX_CANVAS_MARKDOWN else markdown[: MAX_CANVAS_MARKDOWN - 1] + "…"
+        payload["document_content"] = {"type": "markdown", "markdown": body}
     try:
         if mode == "channel":
             if not channel_id:
@@ -245,6 +250,8 @@ async def create_canvas(
 
 
 async def edit_canvas(client: Any, canvas_id: str, changes: list[dict[str, Any]]) -> None:
+    if len(json.dumps(changes, ensure_ascii=False)) > MAX_CANVAS_MARKDOWN:
+        raise CanvasError("canvas changes are too large to send")
     try:
         await client.canvases_edit(canvas_id=canvas_id, changes=changes)
     except SlackApiError as exc:

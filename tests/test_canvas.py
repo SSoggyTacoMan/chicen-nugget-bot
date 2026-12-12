@@ -40,3 +40,47 @@ def test_parse_faq_headings():
 
 def test_parse_faq_ignores_incomplete_pairs():
     assert parse_faq_html("<ul><li>Question only</li></ul>") == []
+
+
+def test_create_canvas_clamps_oversized_markdown_and_title():
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from bot import slack_canvas
+
+    captured = {}
+
+    class Client:
+        async def canvases_create(self, **kwargs):
+            captured.update(kwargs)
+            return {"canvas_id": "F123"}
+
+    async def run():
+        big = "x" * (slack_canvas.MAX_CANVAS_MARKDOWN + 5000)
+        out = await slack_canvas.create_canvas(
+            Client(), title="t" * 500, markdown=big, mode="standalone"
+        )
+        assert out["id"] == "F123"
+        assert len(captured["title"]) == 255
+        body = captured["document_content"]["markdown"]
+        assert len(body) == slack_canvas.MAX_CANVAS_MARKDOWN
+        assert body.endswith("…")
+
+    asyncio.run(run())
+
+
+def test_edit_canvas_rejects_oversized_changes():
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    import pytest
+
+    from bot import slack_canvas
+
+    async def run():
+        with pytest.raises(slack_canvas.CanvasError, match="too large"):
+            await slack_canvas.edit_canvas(
+                AsyncMock(), "F1", [{"markdown": "x" * (slack_canvas.MAX_CANVAS_MARKDOWN + 10)}]
+            )
+
+    asyncio.run(run())
