@@ -134,7 +134,7 @@ def collect_system_diagnostics(
 
 def format_system_diagnostics(info: dict[str, Any]) -> str:
     return (
-        f"*{info['bot_name']}: system diagnostics*\n"
+        f"*{escape_mrkdwn(str(info['bot_name']))}: system diagnostics*\n"
         f"• host: `{info['platform']}`\n"
         f"• runtime: `{info['python_version']}` · uptime: *{info['uptime']}*\n"
         f"• load avg (1, 5, 15m): `{info['load_avg']}` · threads: `{info['threads']}`\n"
