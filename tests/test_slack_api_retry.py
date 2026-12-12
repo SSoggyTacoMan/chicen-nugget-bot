@@ -127,3 +127,28 @@ def test_post_keeps_blocks_and_short_text_single():
     asyncio.run(run())
     assert len(calls) == 2  # blocks posts are never split
     assert calls[0]["blocks"] == blocks
+
+
+def test_update_clamps_fallback_text_when_blocks_present():
+    from bot.slack_api import update
+    from bot.utils.text import MAX_SLACK_TEXT
+
+    calls = []
+
+    class Client:
+        async def chat_update(self, **kwargs):
+            calls.append(kwargs)
+            return {"ok": True}
+
+    blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": "real body"}}]
+
+    async def run():
+        ok = await update(Client(), "C1", "1.0", "y" * (MAX_SLACK_TEXT + 500), blocks=blocks)
+        assert ok is True
+        ok = await update(Client(), "C1", "1.0", "short")
+        assert ok is True
+
+    asyncio.run(run())
+    assert len(calls[0]["text"]) == MAX_SLACK_TEXT
+    assert calls[0]["blocks"] == blocks
+    assert calls[1]["text"] == "short"

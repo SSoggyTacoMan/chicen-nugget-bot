@@ -352,6 +352,10 @@ async def update(
     *,
     blocks: list[dict[str, Any]] | None = None,
 ) -> bool:
+    if blocks is not None and len(text or "") > MAX_SLACK_TEXT:
+        # blocks carry the real content; text is only the fallback/preview,
+        # so clamping it beats failing the whole update past ~4000 chars
+        text = text[: MAX_SLACK_TEXT - 1] + "…"
     try:
         await client.chat_update(channel=channel, ts=ts, text=text, blocks=blocks)
         return True
