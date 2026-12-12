@@ -348,3 +348,27 @@ def test_user_content_stores_are_length_capped(tmp_path):
     assert len(row["name"]) == 100
     assert len(row["body"]) == 8000
     assert len(row["created_by"]) == 100
+
+    arid = db.create_access_request("U1", "r" * 9000)
+    assert len(db.access_request(arid)["reason"]) == 2000
+
+    db.add_dm_chat("U1", "1.0", "t" * 9000)
+    row = db._one("SELECT title FROM dm_chats WHERE user_id = 'U1' AND thread_ts = '1.0'")
+    assert len(row["title"]) == 300
+
+    db.upsert_anchor("C1", "a" * 9000, updated_by="U" * 9000)
+    row = db._one("SELECT text, updated_by FROM anchors WHERE channel_id = 'C1'")
+    assert len(row["text"]) == 3000
+    assert len(row["updated_by"]) == 100
+
+    db.add_feedback(message_ts="1.0", channel_id="C1", thread_ts=None, user_id="U1", author_id="U2", rating=5, kind="note", body="b" * 9000, model="m" * 9000, tools=["t"] * 500)
+    row = db._one("SELECT body, model, tools FROM feedback WHERE message_ts = '1.0'")
+    assert len(row["body"]) == 2000
+    assert len(row["model"]) == 200
+    assert len(row["tools"]) == 2000
+
+    eid = db.add_emoji_upload(name="e" * 9000, user_id="U1", channel_id="C1", message_ts="1.0", source="s" * 9000, status="st" * 9000, error="err" * 9000)
+    row = db._one("SELECT name, source, status, error FROM emoji_uploads WHERE id = ?", (eid,))
+    assert len(row["name"]) == 100
+    assert len(row["status"]) == 50
+    assert len(row["error"]) == 500

@@ -804,7 +804,7 @@ class Database:
     def create_access_request(self, user_id: str, reason: str) -> int:
         return self._write(
             "INSERT INTO access_requests (user_id, reason, created_at) VALUES (?, ?, ?)",
-            (user_id, reason, iso()),
+            (user_id, reason[:2000], iso()),
         )
 
     def access_request(self, request_id: int) -> dict[str, Any] | None:
@@ -1595,7 +1595,7 @@ class Database:
             "INSERT INTO dm_chats (user_id, thread_ts, title, created_at, last_used_at) "
             "VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, thread_ts) DO UPDATE SET "
             "last_used_at = excluded.last_used_at",
-            (user_id, thread_ts, title, now, now),
+            (user_id, thread_ts, title[:300], now, now),
         )
 
     def dm_chat(self, user_id: str, thread_ts: str) -> dict[str, Any] | None:
@@ -2019,7 +2019,7 @@ class Database:
             "text = excluded.text, enabled = excluded.enabled, "
             "updated_by = excluded.updated_by, updated_at = excluded.updated_at, "
             "message_ts = COALESCE(excluded.message_ts, anchors.message_ts)",
-            (channel_id, text, message_ts, 1 if enabled else 0, updated_by or "", iso()),
+            (channel_id, text[:3000], message_ts, 1 if enabled else 0, (updated_by or "")[:100], iso()),
         )
 
     def set_anchor_message(self, channel_id: str, message_ts: str) -> None:
@@ -2459,9 +2459,9 @@ class Database:
                 author_id or "",
                 rating,
                 kind or "rating",
-                body or "",
-                model or "",
-                tools_json,
+                (body or "")[:2000],
+                (model or "")[:200],
+                tools_json[:2000],
                 max(0, int(latency_ms or 0)),
                 max(0.0, float(cost_usd or 0.0)),
                 iso(),
@@ -2498,15 +2498,15 @@ class Database:
             "animated, bytes, status, error, created_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
-                name or "",
+                (name or "")[:100],
                 user_id or "",
                 channel_id or "",
                 message_ts or "",
                 source or "",
                 1 if animated else 0,
                 int(size_bytes or 0),
-                status or "added",
-                error or "",
+                (status or "added")[:50],
+                (error or "")[:500],
                 iso(),
             ),
         )
