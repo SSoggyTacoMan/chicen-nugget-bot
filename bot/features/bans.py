@@ -8,7 +8,7 @@ import re
 from bot.db import iso
 from bot.runtime import runtime
 from bot.slack_api import post_ephemeral
-from bot.utils.text import extract_id
+from bot.utils.text import escape_mrkdwn, extract_id
 from bot.utils.timeparse import parse_when
 from bot.utils.tz import tzinfo
 
@@ -67,7 +67,7 @@ async def cmd_ban(ack, command, client) -> None:
     db.add_ban(target, reason=rest[:500], created_by=user_id, expires_at=expires)
     suffix = f" for {duration}" if duration else ""
     await post_ephemeral(
-        client, channel_id, user_id, f"banned <@{target}>{suffix}. " + (rest or "no reason given.")
+        client, channel_id, user_id, f"banned <@{target}>{suffix}. " + (escape_mrkdwn(rest) or "no reason given.")
     )
 
 
@@ -105,7 +105,7 @@ async def cmd_bans(ack, command, client) -> None:
     for row in rows[:30]:
         expiry = row.get("expires_at") or "permanent"
         lines.append(
-            f"• <@{row['user_id']}> · {expiry} · {str(row.get('reason') or 'no reason')[:100]}"
+            f"• <@{row['user_id']}> · {expiry} · {escape_mrkdwn(str(row.get('reason') or 'no reason')[:100])}"
         )
     await post_ephemeral(client, channel_id, user_id, "\n".join(lines))
 
