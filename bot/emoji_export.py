@@ -548,7 +548,7 @@ async def resolve_emoji_url(
         if from_flaron:
             return from_flaron
     raise EmojiExportError(
-        f"no custom workspace emoji named `:{key}:`. check the spelling in the "
+        f"no custom workspace emoji named `:{inline_code(str(key))}:`. check the spelling in the "
         "emoji picker or with `flaron`."
     )
 
@@ -694,7 +694,7 @@ async def export_emoji(
         standard = standard_emoji(requested)
         if standard is None:
             raise EmojiExportError(
-                f"no emoji named `:{requested}:` - it isn't a custom workspace emoji "
+                f"no emoji named `:{inline_code(str(requested))}:` - it isn't a custom workspace emoji "
                 "or a standard unicode emoji. check the spelling in the emoji picker."
             ) from custom_error
         resolved_name = standard.name

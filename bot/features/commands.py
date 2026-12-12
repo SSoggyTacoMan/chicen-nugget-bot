@@ -509,7 +509,7 @@ async def cmd_emoji(ack, command, client) -> None:
             await _say(
                 client,
                 command,
-                f":x: couldn't export `:{name}:`. check my logs?",
+                f":x: couldn't export `:{inline_code(str(name))}:`. check my logs?",
                 ephemeral=not is_dm,
             )
 

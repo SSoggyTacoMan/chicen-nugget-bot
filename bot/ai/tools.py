@@ -7483,12 +7483,12 @@ class Toolbox:
                 # them, never failed attempts or the conversations they came from.
                 rows = db.emoji_uploads(name=name, user_id=user, limit=20, status="added")
                 lines = [
-                    f"{row['created_at']} `:{row.get('name') or '?'}:` added by "
+                    f"{row['created_at']} `:{inline_code(str(row.get('name') or '?'))}:` added by "
                     + (f"<@{row['user_id']}>" if row.get("user_id") else "someone")
                     for row in rows
                 ]
             if not rows:
-                return "no emoji uploads logged yet" + (f" for `:{name}:`" if name else "") + "."
+                return "no emoji uploads logged yet" + (f" for `:{inline_code(str(name))}:`" if name else "") + "."
             return "recent emoji uploads, newest first:\n" + "\n".join(lines)
         if action != "add":
             return _error(f"unknown action: {action}")
@@ -9943,7 +9943,7 @@ class Toolbox:
             task_id = ctx.db.add_task(user_id, title)
             if not task_id:
                 return _error("your task list is full (200 pending). complete or remove some first.")
-            return f":white_check_mark: added task `#{task_id}`: {title}"
+            return f":white_check_mark: added task `#{task_id}`: {escape_mrkdwn(title)}"
 
         if action == "list":
             show_all = bool(args.get("show_all", False))

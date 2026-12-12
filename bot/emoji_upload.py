@@ -576,7 +576,7 @@ async def add_emoji(
                 raise EmojiUploadError("couldn't reach slack to add the emoji.") from exc
             except httpx.HTTPError as exc:
                 raise EmojiUploadError(
-                    f"slack didn't answer in time, so `:{name}:` may or may not have been added.",
+                    f"slack didn't answer in time, so `:{inline_code(str(name))}:` may or may not have been added.",
                     uncertain=True,
                 ) from exc
             try:
@@ -603,7 +603,7 @@ async def add_emoji(
             if response.status_code >= 500:
                 # A gateway error doesn't say whether the write went through.
                 raise EmojiUploadError(
-                    f"slack answered http {response.status_code}, so `:{name}:` may or may not have been added.",
+                    f"slack answered http {response.status_code}, so `:{inline_code(str(name))}:` may or may not have been added.",
                     uncertain=True,
                 )
             if response.status_code != 200:

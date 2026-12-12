@@ -49,6 +49,7 @@ from bot.utils.text import (
     chunk_options,
     disarm_broadcasts,
     display_name,
+    escape_mrkdwn,
     format_mrkdwn,
     has_owner_signature,
     incoming_text,
@@ -797,7 +798,7 @@ async def _handle_dm(event: dict[str, Any], client) -> None:
         nudge = (
             "answered in your 🔒 secret thread ↑ - nothing is saved."
             if secret is not None
-            else f"answered in *{route.title or 'that chat'}*'s thread ↑ - "
+            else f"answered in *{escape_mrkdwn(str(route.title or 'that chat'))}*'s thread ↑ - "
             "`/nugget chat new` starts a new one."
         )
         await post_ephemeral(client, event["channel"], user_id, nudge)
