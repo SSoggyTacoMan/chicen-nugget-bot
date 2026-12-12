@@ -1109,7 +1109,7 @@ class Database:
 
     def prune_history(self, days: int) -> dict[str, int]:
         if days <= 0:
-            return {"messages": 0, "vectors": 0, "usage": 0, "recap_entries": 0}
+            return {"messages": 0, "vectors": 0, "usage": 0, "recap_entries": 0, "feedback": 0}
         cutoff = iso(utcnow() - timedelta(days=days))
         messages = self._execute("DELETE FROM messages WHERE created_at < ?", (cutoff,))
         vectors = self._execute(
@@ -1121,11 +1121,13 @@ class Database:
         # the journal is stored memory too; text is capped at insert, and old
         # entries go with the same retention window as chat history
         recaps = self._execute("DELETE FROM recap_entries WHERE created_at < ?", (cutoff,))
+        feedback = self._execute("DELETE FROM feedback WHERE created_at < ?", (cutoff,))
         return {
             "messages": messages,
             "vectors": vectors,
             "usage": usage,
             "recap_entries": recaps,
+            "feedback": feedback,
         }
 
     def prune_aux_tables(self, days: int) -> dict[str, int]:
@@ -1144,6 +1146,7 @@ class Database:
                 "bot_threads": 0,
                 "closed_polls": 0,
                 "emoji_uploads": 0,
+                "notes": 0,
             }
         stats_days = max(days, 30)
         events_cutoff = iso(utcnow() - timedelta(days=stats_days))
@@ -1170,12 +1173,16 @@ class Database:
         emoji_uploads = self._execute(
             "DELETE FROM emoji_uploads WHERE created_at < ?", (threads_cutoff,)
         )
+        notes = self._execute(
+            "DELETE FROM notes WHERE created_at < ?", (threads_cutoff,)
+        )
         return {
             "member_events": member_events,
             "message_counts": message_counts,
             "bot_threads": bot_threads,
             "closed_polls": closed_polls,
             "emoji_uploads": emoji_uploads,
+            "notes": notes,
         }
 
     def prune_ephemeral_kv(self, days: int) -> int:
@@ -1386,10 +1393,17 @@ class Database:
 
     # ------------------------------------------------------------------ notes
     def add_note(self, user_id: str, text: str) -> int:
-        return self._write(
+        note_id = self._write(
             "INSERT INTO notes (user_id, text, created_at) VALUES (?, ?, ?)",
             (user_id, text[:4000], iso()),
         )
+        # cap stored notes per user: drop the oldest beyond the limit
+        self._execute(
+            "DELETE FROM notes WHERE user_id = ? AND id NOT IN "
+            "(SELECT id FROM notes WHERE user_id = ? ORDER BY id DESC LIMIT 200)",
+            (user_id, user_id),
+        )
+        return note_id
 
     def get_note(self, note_id: int) -> dict[str, Any] | None:
         return self._one(

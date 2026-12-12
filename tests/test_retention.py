@@ -266,6 +266,7 @@ def test_prune_aux_tables_clamps_stats_window(tmp_path):
         "bot_threads": 2,
         "closed_polls": 1,
         "emoji_uploads": 0,
+        "notes": 0,
     }
     assert db.poll(closed_poll) is None
     assert db.poll(open_poll) is not None
@@ -278,6 +279,7 @@ def test_prune_aux_tables_clamps_stats_window(tmp_path):
         "bot_threads": 0,
         "closed_polls": 0,
         "emoji_uploads": 0,
+        "notes": 0,
     }
 
 
@@ -299,3 +301,53 @@ def test_prune_history_also_prunes_old_recap_entries(tmp_path):
     assert len(remaining) == 1 and remaining[0]["text"] == "new entry"
     # disabled when days<=0
     assert db.prune_history(0)["recap_entries"] == 0
+
+
+def test_prune_history_also_prunes_old_feedback(tmp_path):
+    from datetime import timedelta
+
+    from bot.db import iso, utcnow
+
+    db = _db(tmp_path)
+    old = iso(utcnow() - timedelta(days=400))
+    db.add_feedback(message_ts="1.0", channel_id="C1", user_id="U1", rating=1)
+    db._execute("UPDATE feedback SET created_at = ?", (old,))
+    db.add_feedback(message_ts="2.0", channel_id="C1", user_id="U1", rating=5)
+
+    counts = db.prune_history(180)
+    assert counts["feedback"] == 1
+    assert db.feedback_count() == 1
+    assert db.prune_history(0)["feedback"] == 0
+
+
+def test_prune_aux_tables_prunes_old_notes(tmp_path):
+    from datetime import timedelta
+
+    from bot.db import iso, utcnow
+
+    db = _db(tmp_path)
+    old = iso(utcnow() - timedelta(days=70))
+    nid = db.add_note("U1", "old note")
+    db._execute("UPDATE notes SET created_at = ? WHERE id = ?", (old, nid))
+    db.add_note("U1", "fresh note")
+
+    result = db.prune_aux_tables(5)
+    assert result["notes"] == 1
+    assert [n["text"] for n in db.user_notes("U1", limit=1000)] == ["fresh note"]
+    assert db.prune_aux_tables(0)["notes"] == 0
+
+
+def test_add_note_caps_stored_notes_per_user(tmp_path):
+    db = _db(tmp_path)
+    for i in range(205):
+        db.add_note("U1", f"note {i}")
+    db.add_note("U2", "other user note")
+
+    u1 = db.user_notes("U1", limit=1000)
+    assert len(u1) == 200
+    # oldest dropped: the five first notes are gone, the newest survive
+    texts = {n["text"] for n in u1}
+    assert "note 0" not in texts and "note 4" not in texts
+    assert "note 5" in texts and "note 204" in texts
+    # the cap is per user
+    assert [n["text"] for n in db.user_notes("U2")] == ["other user note"]

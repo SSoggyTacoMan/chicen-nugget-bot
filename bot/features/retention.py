@@ -102,6 +102,7 @@ def prune_now(db: Database, settings: Settings) -> dict[str, object]:
         "vectors": counts["vectors"],
         "usage_rows": counts["usage"],
         "recap_entries": counts["recap_entries"],
+        "feedback": counts["feedback"],
         "reminders": workflows["reminders"],
         "scheduled_tasks": workflows["scheduled_tasks"],
         "pending_actions": workflows["pending_actions"],
@@ -119,6 +120,7 @@ def prune_now(db: Database, settings: Settings) -> dict[str, object]:
         "bot_threads": aux["bot_threads"],
         "closed_polls": aux["closed_polls"],
         "emoji_uploads": aux["emoji_uploads"],
+        "notes": aux["notes"],
     }
 
 
