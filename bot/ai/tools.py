@@ -7417,8 +7417,10 @@ class Toolbox:
             if not _need_owner(ctx):
                 return _error("only the owner/admin can set the emoji log channel")
             raw = str(args.get("channel") or "").strip()
+            if not raw:
+                return _error("pass a channel id like C0123456789, or 'none' to clear it")
             match = re.search(r"\b([CG][A-Z0-9]{6,})\b", raw)
-            if raw.lower() in {"", "none", "off", "clear"}:
+            if raw.lower() in {"none", "off", "clear"}:
                 db.kv_set(emoji_upload.LOG_CHANNEL_KEY, "")
                 return "emoji uploads are still logged in the database, but no longer posted to a channel."
             if not match:
@@ -7443,10 +7445,25 @@ class Toolbox:
                 except emoji_upload.EmojiUploadError as exc:
                     return _error(str(exc))
             user = str(args.get("user") or "").strip().strip("<@>")
-            rows = db.emoji_uploads(name=name, user_id=user, limit=20)
+            if _need_owner(ctx):
+                # Successful adds first, so failed retries of a name can't push
+                # the row that says who added it out of the limit.
+                rows = db.emoji_uploads(name=name, user_id=user, limit=20, status="added")
+                rows += db.emoji_uploads(name=name, user_id=user, limit=20, not_status="added")
+                rows.sort(key=lambda row: row.get("id") or 0, reverse=True)
+                rows = rows[:20] if not name else rows
+                lines = [f"{row['created_at']} {emoji_upload.log_line(row)}" for row in rows]
+            else:
+                # Everyone else sees only emoji that really exist and who made
+                # them, never failed attempts or the conversations they came from.
+                rows = db.emoji_uploads(name=name, user_id=user, limit=20, status="added")
+                lines = [
+                    f"{row['created_at']} `:{row.get('name') or '?'}:` added by "
+                    + (f"<@{row['user_id']}>" if row.get("user_id") else "someone")
+                    for row in rows
+                ]
             if not rows:
                 return "no emoji uploads logged yet" + (f" for `:{name}:`" if name else "") + "."
-            lines = [f"{row['created_at']} {emoji_upload.log_line(row)}" for row in rows]
             return "recent emoji uploads, newest first:\n" + "\n".join(lines)
         if action != "add":
             return _error(f"unknown action: {action}")
@@ -7467,6 +7484,7 @@ class Toolbox:
             if image_url:
                 source = emoji_upload.source_label(image_url)
                 raw = await emoji_upload.download_url(image_url)
+                prepared = await asyncio.to_thread(emoji_upload.prepare_image, raw)
             else:
                 clients = [c for c in (ctx.client, ctx.bot_client, ctx.user_client) if c is not None]
                 files = await emoji_upload.find_source_files(
@@ -7477,12 +7495,23 @@ class Toolbox:
                         "attach an image (png, jpg or gif) to the message, reply to one in its "
                         "thread, or pass an image link"
                     )
-                file = files[0]
-                source = str(file.get("id") or file.get("name") or "slack file")
-                raw = await emoji_upload.download_slack_file(
-                    file, str(ctx.settings.slack_bot_token or ""), credentials.cookie
-                )
-            prepared = await asyncio.to_thread(emoji_upload.prepare_image, raw)
+                # Take the first attachment that downloads and decodes.
+                last_error: emoji_upload.EmojiUploadError | None = None
+                prepared = None
+                for file in files:
+                    source = str(file.get("id") or file.get("name") or "slack file")
+                    try:
+                        raw = await emoji_upload.download_slack_file(
+                            file, str(ctx.settings.slack_bot_token or ""), credentials.cookie
+                        )
+                        prepared = await asyncio.to_thread(emoji_upload.prepare_image, raw)
+                        break
+                    except emoji_upload.EmojiUploadError as exc:
+                        last_error = exc
+                if prepared is None:
+                    raise last_error or emoji_upload.EmojiUploadError(
+                        "couldn't use any of the attached images."
+                    )
         except emoji_upload.EmojiUploadError as exc:
             return await self._record_emoji_attempt(
                 ctx, name=name, source=source, status="failed", error=str(exc)

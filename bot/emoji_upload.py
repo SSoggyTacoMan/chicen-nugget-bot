@@ -20,6 +20,7 @@ import ipaddress
 import logging
 import re
 import socket
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -53,6 +54,11 @@ MAX_FRAMES = 300
 MAX_DECODED_PIXELS = 150_000_000
 # A still image is decoded in full before it is shrunk.
 MAX_STATIC_PIXELS = 25_000_000
+# At most this many images are decoded at once; each one can hold tens of MB.
+MAX_CONCURRENT_PREPARES = 2
+# Total time for a public download, DNS and redirects included.
+DOWNLOAD_DEADLINE = 45.0
+_PREPARE_SLOTS = threading.BoundedSemaphore(MAX_CONCURRENT_PREPARES)
 
 LOG_CHANNEL_KEY = "config:emoji_log_channel"
 ENABLED_KEY = "config:emoji_upload"
@@ -204,15 +210,23 @@ def _save_animated(
 
 def source_label(url: str) -> str:
     """A link as it may be stored: no login, query string or fragment."""
-    parsed = urlparse(str(url or ""))
-    host = parsed.hostname or ""
-    if parsed.port:
-        host = f"{host}:{parsed.port}"
+    try:
+        parsed = urlparse(str(url or ""))
+        host = parsed.hostname or ""
+        if parsed.port:
+            host = f"{host}:{parsed.port}"
+    except ValueError:  # a non-numeric or out-of-range port
+        return ""
     return f"{parsed.scheme}://{host}{parsed.path}" if parsed.scheme and host else ""
 
 
 def prepare_image(raw: bytes) -> PreparedImage:
     """Shrink an image to emoji size, keeping gif/webp animation."""
+    with _PREPARE_SLOTS:
+        return _prepare_image(raw)
+
+
+def _prepare_image(raw: bytes) -> PreparedImage:
     try:
         image = Image.open(io.BytesIO(raw))
         frame_count = int(getattr(image, "n_frames", 1) or 1)
@@ -290,7 +304,9 @@ def _prepare_animated(image: Image.Image, frame_count: int) -> PreparedImage:
         box = EMOJI_SIZE
     with Image.open(io.BytesIO(data)) as check:
         width, height = check.size
-    return PreparedImage(data, "image/gif", True, width, height)
+        # Frames that resize to identical pixels get merged by the encoder.
+        animated = int(getattr(check, "n_frames", 1) or 1) > 1
+    return PreparedImage(data, "image/gif", animated, width, height)
 
 
 # ------------------------------------------------------------------ source
@@ -436,23 +452,35 @@ def _check_peer(resp: httpx.Response, expected: str) -> None:
 
 
 async def download_url(url: str) -> bytes:
+    """Fetch a public image within DOWNLOAD_DEADLINE seconds in total."""
+    try:
+        return await asyncio.wait_for(_download_url(url), DOWNLOAD_DEADLINE)
+    except asyncio.TimeoutError as exc:
+        raise EmojiUploadError("that link took too long to download.") from exc
+
+
+async def _download_url(url: str) -> bytes:
     """Fetch a public image, pinning every hop to an address that was checked."""
     current = str(url or "").strip()
     # trust_env=False: no proxy from the environment may carry the request
     # somewhere other than the address that was checked.
     async with httpx.AsyncClient(timeout=20, follow_redirects=False, trust_env=False) as http:
         for _ in range(MAX_REDIRECTS + 1):
-            parsed = urlparse(current)
-            host = (parsed.hostname or "").lower()
+            try:
+                parsed = urlparse(current)
+                host = (parsed.hostname or "").lower()
+                link_port = parsed.port
+            except ValueError as exc:
+                raise EmojiUploadError("that image link isn't a valid link.") from exc
             if parsed.scheme not in {"http", "https"} or not host:
                 raise EmojiUploadError("the image link has to be a public http(s) link.")
             if parsed.username or parsed.password:
                 raise EmojiUploadError("the image link can't contain a login.")
             address = await _public_address(host)
-            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            port = link_port or (443 if parsed.scheme == "https" else 80)
             pinned_host = f"[{address}]" if ":" in address else address
             pinned = parsed._replace(netloc=f"{pinned_host}:{port}").geturl()
-            host_header = host if parsed.port is None else f"{host}:{parsed.port}"
+            host_header = host if link_port is None else f"{host}:{link_port}"
             extensions = {"sni_hostname": host} if parsed.scheme == "https" else {}
             try:
                 async with http.stream(
@@ -562,10 +590,21 @@ async def add_emoji(
                     wait = float(response.headers.get("retry-after") or 5)
                 except ValueError:
                     wait = 5.0
-                await sleep(min(max(wait, 1.0), MAX_RETRY_WAIT))
+                if wait > MAX_RETRY_WAIT:
+                    # Retrying early would burn an attempt Slack said to hold.
+                    raise EmojiUploadError(
+                        f"slack is rate limiting emoji uploads. try again in about {int(wait)} seconds."
+                    )
+                await sleep(max(wait, 1.0))
                 continue
             if limited:
                 raise EmojiUploadError("slack is rate limiting emoji uploads. try again in a minute.")
+            if response.status_code >= 500:
+                # A gateway error doesn't say whether the write went through.
+                raise EmojiUploadError(
+                    f"slack answered http {response.status_code}, so `:{name}:` may or may not have been added.",
+                    uncertain=True,
+                )
             if response.status_code != 200:
                 raise EmojiUploadError(f"slack answered http {response.status_code}.")
             if not payload.get("ok"):

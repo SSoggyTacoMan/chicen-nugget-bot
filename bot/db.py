@@ -2314,10 +2314,22 @@ class Database:
         )
 
     def emoji_uploads(
-        self, *, name: str = "", user_id: str = "", limit: int = 20
+        self,
+        *,
+        name: str = "",
+        user_id: str = "",
+        limit: int = 20,
+        status: str = "",
+        not_status: str = "",
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
         params: list[Any] = []
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        if not_status:
+            clauses.append("status != ?")
+            params.append(not_status)
         if name:
             clauses.append("name = ?")
             params.append(name)

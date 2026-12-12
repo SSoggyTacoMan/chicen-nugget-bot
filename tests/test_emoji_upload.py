@@ -517,6 +517,20 @@ def test_connection_to_an_unexpected_peer_is_refused(monkeypatch):
         asyncio.run(emoji_upload.download_url("https://images.example/a.png"))
 
 
+def test_connection_to_a_different_public_peer_is_refused(monkeypatch):
+    def handler(request):
+        return httpx.Response(
+            200,
+            content=_png(),
+            extensions={"network_stream": _FakeStream(("8.8.8.8", 443))},
+        )
+
+    _mock_http(monkeypatch, handler)
+    _fake_dns(monkeypatch, {"images.example": ["93.184.216.34"]})
+    with pytest.raises(emoji_upload.EmojiUploadError, match="private"):
+        asyncio.run(emoji_upload.download_url("https://images.example/a.png"))
+
+
 def test_connection_to_the_checked_peer_is_allowed(monkeypatch):
     def handler(request):
         return httpx.Response(
@@ -655,3 +669,174 @@ def test_log_channel_must_be_live_and_joined(tmp_path):
         box.execute("add_emoji", {"action": "set_log_channel", "channel": "C0123456789"}, _ctx(db, client, **owner))
     )
     assert emoji_upload.log_channel(db) == "C0123456789"
+
+
+def _db(tmp_path):
+    db = Database(str(tmp_path / "bot.db"))
+    db.init()
+    return db
+
+
+def test_malformed_port_is_a_clean_error_and_leaves_an_audit_row(tmp_path):
+    assert emoji_upload.source_label("https://cdn.example:notaport/a.png") == ""
+    with pytest.raises(emoji_upload.EmojiUploadError, match="valid link"):
+        asyncio.run(emoji_upload.download_url("https://cdn.example:notaport/a.png"))
+    db = _db(tmp_path)
+    box = Toolbox(_settings())
+    out = asyncio.run(
+        box.execute(
+            "add_emoji",
+            {"name": "nugget", "image_url": "https://cdn.example:notaport/a.png"},
+            _ctx(db, AsyncMock()),
+        )
+    )
+    assert "valid link" in out
+    assert db.emoji_uploads()[0]["status"] == "failed"
+
+
+def test_download_has_a_total_deadline(monkeypatch):
+    async def slow(url):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(emoji_upload, "_download_url", slow)
+    monkeypatch.setattr(emoji_upload, "DOWNLOAD_DEADLINE", 0.05)
+    with pytest.raises(emoji_upload.EmojiUploadError, match="too long"):
+        asyncio.run(emoji_upload.download_url("https://images.example/a.png"))
+
+
+def test_gateway_error_after_sending_is_unknown_not_failed(monkeypatch):
+    _mock_http(monkeypatch, lambda request: httpx.Response(502, text="bad gateway"))
+    image = emoji_upload.prepare_image(_png())
+    creds = emoji_upload.SessionCredentials("xoxc-boi", "boi-cookie")
+    with pytest.raises(emoji_upload.EmojiUploadError) as caught:
+        asyncio.run(
+            emoji_upload.add_emoji("nugget", image, creds, "https://hackclub.slack.com/api/")
+        )
+    assert caught.value.uncertain
+
+
+def test_long_retry_after_is_not_retried_early(monkeypatch):
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(429, headers={"retry-after": "120"}, json={"ok": False, "error": "ratelimited"})
+
+    _mock_http(monkeypatch, handler)
+    slept = []
+
+    async def fake_sleep(seconds):
+        slept.append(seconds)
+
+    image = emoji_upload.prepare_image(_png())
+    creds = emoji_upload.SessionCredentials("xoxc-boi", "boi-cookie")
+    with pytest.raises(emoji_upload.EmojiUploadError, match="120 seconds"):
+        asyncio.run(
+            emoji_upload.add_emoji(
+                "nugget", image, creds, "https://hackclub.slack.com/api/", sleep=fake_sleep
+            )
+        )
+    assert len(calls) == 1 and slept == []
+
+
+def test_gif_whose_frames_merge_is_reported_as_still():
+    frames = [Image.new("RGBA", (300, 300), (10, 10, 10, 255)) for _ in range(3)]
+    out = io.BytesIO()
+    frames[0].save(out, format="GIF", save_all=True, append_images=frames[1:], duration=80, loop=0)
+    # The flag follows the encoded frames, so a merged gif never claims animation it lost.
+    image = emoji_upload.prepare_image(out.getvalue())
+    with Image.open(io.BytesIO(image.data)) as check:
+        assert image.animated == (getattr(check, "n_frames", 1) > 1)
+
+
+def test_preparation_is_bounded_to_a_few_at_once():
+    assert emoji_upload.MAX_CONCURRENT_PREPARES >= 1
+    held = [emoji_upload._PREPARE_SLOTS.acquire(blocking=False) for _ in range(5)]
+    try:
+        assert held.count(True) == emoji_upload.MAX_CONCURRENT_PREPARES
+    finally:
+        for got in held:
+            if got:
+                emoji_upload._PREPARE_SLOTS.release()
+
+
+def test_second_attachment_is_used_when_the_first_is_unusable(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    client = AsyncMock()
+    client.conversations_history.return_value = {
+        "messages": [
+            {
+                "ts": "111.222",
+                "files": [
+                    {"id": "F_BAD", "mimetype": "image/png", "url_private_download": "https://files.slack.com/a"},
+                    {"id": "F_OK", "mimetype": "image/png", "url_private_download": "https://files.slack.com/b"},
+                ],
+            }
+        ]
+    }
+    sent = {}
+
+    async def fake_download(file, bot_token, cookie):
+        return b"not an image" if file["id"] == "F_BAD" else _png()
+
+    async def fake_add(name, image, creds, api_base, **kwargs):
+        sent["name"] = name
+
+    async def fake_base(user_client):
+        return "https://hackclub.slack.com/api/"
+
+    monkeypatch.setattr(emoji_upload, "download_slack_file", fake_download)
+    monkeypatch.setattr(emoji_upload, "add_emoji", fake_add)
+    monkeypatch.setattr(emoji_upload, "workspace_api_base", fake_base)
+    out = asyncio.run(Toolbox(_settings()).execute("add_emoji", {"name": "nugget"}, _ctx(db, client)))
+    assert sent == {"name": "nugget"} and "added" in out
+    assert db.emoji_uploads()[0]["status"] == "added"
+
+
+def test_guest_log_hides_failed_attempts_and_origins(tmp_path):
+    db = _db(tmp_path)
+    db.add_emoji_upload(
+        name="secret", user_id="U_A", channel_id="G_PRIVATE", message_ts="1.1",
+        source="F1", status="failed", error="boom",
+    )
+    db.add_emoji_upload(
+        name="nugget", user_id="U_B", channel_id="G_PRIVATE", message_ts="2.2",
+        source="F2", status="added",
+    )
+    box = Toolbox(_settings())
+    guest = asyncio.run(box.execute("add_emoji", {"action": "log"}, _ctx(db, AsyncMock())))
+    assert "nugget" in guest and "<@U_B>" in guest
+    assert "secret" not in guest and "G_PRIVATE" not in guest and "boom" not in guest
+    owner = asyncio.run(
+        box.execute("add_emoji", {"action": "log"}, _ctx(db, AsyncMock(), is_owner=True, is_admin=True))
+    )
+    assert "secret" in owner and "boom" in owner
+
+
+def test_name_lookup_finds_the_add_even_after_many_failed_retries(tmp_path):
+    db = _db(tmp_path)
+    db.add_emoji_upload(name="nugget", user_id="U_FIRST", channel_id="C1", message_ts="1.1", source="F", status="added")
+    for index in range(25):
+        db.add_emoji_upload(
+            name="nugget", user_id="U_X", channel_id="C1", message_ts=f"{index}.9",
+            source="F", status="failed", error="name taken",
+        )
+    box = Toolbox(_settings())
+    for flags in ({}, {"is_owner": True, "is_admin": True}):
+        out = asyncio.run(
+            box.execute("add_emoji", {"action": "log", "name": "nugget"}, _ctx(db, AsyncMock(), **flags))
+        )
+        assert "<@U_FIRST>" in out
+
+
+def test_clearing_the_log_channel_needs_an_explicit_value(tmp_path):
+    db = _db(tmp_path)
+    db.kv_set(emoji_upload.LOG_CHANNEL_KEY, "C_LOG")
+    box = Toolbox(_settings())
+    owner = {"is_owner": True, "is_admin": True, "approval_token": "approved"}
+    out = asyncio.run(box.execute("add_emoji", {"action": "set_log_channel"}, _ctx(db, AsyncMock(), **owner)))
+    assert "none" in out and emoji_upload.log_channel(db) == "C_LOG"
+    asyncio.run(
+        box.execute("add_emoji", {"action": "set_log_channel", "channel": "none"}, _ctx(db, AsyncMock(), **owner))
+    )
+    assert emoji_upload.log_channel(db) == ""
