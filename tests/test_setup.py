@@ -1055,3 +1055,26 @@ def test_setup_status_escapes_mrkdwn_in_config_values(tmp_path):
     assert "<@U999>" not in text and "&lt;@U999&gt;" in text
     assert "<!channel>" not in text and "&lt;!channel&gt;" in text
     assert "<@U111>" not in text and "<@U222>" not in text and "<@U333>" not in text
+
+
+def test_current_setting_never_reveals_a_secret_key(tmp_path, monkeypatch):
+    from bot.features import setup as setup_feature
+    from bot.runtime import runtime
+
+    db = Database(tmp_path / "s.db")
+    db.init()
+    db.kv_set("config:github_token", "xoxp-super-secret")
+    db.kv_set("config:welcome_public", "true")
+    monkeypatch.setattr(runtime, "db", db)
+    monkeypatch.setattr(
+        runtime, "settings", SimpleNamespace(welcome_public=True)
+    )
+    try:
+        out = setup_feature._current_setting("github_token")
+        assert "xoxp-super-secret" not in out
+        assert "secret" in out
+        assert setup_feature._current_setting("welcome_public") == "true"
+        script = setup_feature.chat_setup_script("welcomer")
+        assert script is not None and "xoxp-super-secret" not in script
+    finally:
+        monkeypatch.undo()

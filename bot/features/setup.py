@@ -418,6 +418,22 @@ def chat_setup_area(name: str) -> str | None:
 
 
 def _current_setting(key: str) -> str:
+    # Defense in depth: the guided-chat script is model-facing, so a secret
+    # key must never resolve to its value here even if one is added later.
+    if key in integrations.SECRET_CONFIG_KEYS or key in {
+        "google_client_id",
+        "google_client_secret",
+        "google_redirect_uri",
+        "github_username",
+        "imap_host",
+        "imap_user",
+        "imap_port",
+        "mac_bridge_url",
+        "repo_url",
+        "slack_owner_token",
+        "slack_owner_cookie",
+    }:
+        return "(secret - set it from the setup panel, never in chat)"
     if key == "ambient_ai":
         return "on" if ambient.enabled(runtime.db) else "off (ping-only)"
     if key == "ambient_channels":
