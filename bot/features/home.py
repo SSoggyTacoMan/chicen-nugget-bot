@@ -552,11 +552,12 @@ def _connection_states(
         google_state = "not set"
         google_ok = False
 
-    if github.get("token") and github.get("username"):
-        github_state = f"@{github['username']}"
+    github_user = escape_mrkdwn(str(github.get("username") or ""))
+    if github.get("token") and github_user:
+        github_state = f"@{github_user}"
         github_ok = True
-    elif github.get("username"):
-        github_state = f"@{github['username']} (public)"
+    elif github_user:
+        github_state = f"@{github_user} (public)"
         github_ok = False
     else:
         github_state = "not set"
@@ -577,7 +578,7 @@ def _connection_states(
 
     boi_ok = runtime.user_client is not None
     boi_state = (
-        f"connected as {assistant_name(settings, db)}" if boi_ok else "not set"
+        f"connected as {escape_mrkdwn(assistant_name(settings, db))}" if boi_ok else "not set"
     )
     ai_ok = bool(getattr(settings, "ai_enabled", False))
 
