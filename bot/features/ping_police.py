@@ -26,6 +26,8 @@ from __future__ import annotations
 import logging
 import re
 import time
+from contextlib import suppress
+from datetime import datetime, timezone
 from typing import Any
 
 from bot.features import mutes
@@ -163,6 +165,22 @@ def recently_warned(channel: str, thread_ts: str, user: str, within: float = REC
     return warned_at is not None and time.monotonic() - warned_at < within
 
 
+def _ts_datetime(ts: str) -> datetime | None:
+    try:
+        return datetime.fromtimestamp(float(ts), tz=timezone.utc)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _still_wanted(db: Any, channel: str, user: str, thread_ts: str | None) -> bool:
+    return not (
+        not enabled(db)
+        or is_banned(user)
+        or db.is_opted_out(user)
+        or mutes.is_muted(db, channel, thread_ts)
+    )
+
+
 def _prune(now: float) -> None:
     for key in [k for k, expiry in _cooldowns.items() if expiry <= now]:
         _cooldowns.pop(key, None)
@@ -220,19 +238,17 @@ def note_message(event: dict[str, Any]) -> None:
     subtype = event.get("subtype")
     if subtype and subtype not in {"bot_message", "thread_broadcast", "file_share"}:
         return
-    try:
-        rules = _rules_for(channel)
-    except Exception as exc:  # noqa: BLE001 - never break message handling
-        logger.warning("ping police: could not load rules: %s", exc)
-        return
-    if not rules:
-        return
     ts = str(event.get("ts") or "")
     thread_ts = str(event.get("thread_ts") or "")
     groups = mentioned_groups(event.get("text"))
     try:
+        # Stored in every channel, so a rule added later still covers
+        # threads that pinged the group before it existed.
         if groups and (thread_ts or ts):
             db.add_ping_thread_groups(channel, thread_ts or ts, groups)
+        rules = _rules_for(channel)
+        if not rules:
+            return
         user = event.get("user")
         if not user or event.get("bot_id"):
             return
@@ -244,8 +260,9 @@ def note_message(event: dict[str, Any]) -> None:
             rule["target"] == CHANNEL_TARGET for rule in rules
         ):
             places.append(TOP_LEVEL)
+        posted_at = _ts_datetime(ts)
         for place in places:
-            db.mark_ping_warnings_ignored(channel, place, str(user))
+            db.mark_ping_warnings_ignored(channel, place, str(user), posted_at)
     except Exception as exc:  # noqa: BLE001
         logger.warning("ping police: could not record message: %s", exc)
 
@@ -281,7 +298,7 @@ async def on_typing(event: dict[str, Any]) -> None:
         key, ttl = f"{channel}:{user}", CHANNEL_COOLDOWN
     if not applied:
         return
-    if is_banned(user) or db.is_opted_out(user) or mutes.is_muted(db, channel, thread_ts):
+    if not _still_wanted(db, channel, user, thread_ts):
         return
 
     now = time.monotonic()
@@ -302,6 +319,23 @@ async def on_typing(event: dict[str, Any]) -> None:
         )
         lines.append(render_warning(rule.get("message"), target, count))
 
+    # The count lookups awaited: the switch, a mute or an opt-out may have
+    # changed meanwhile.
+    if not _still_wanted(db, channel, user, thread_ts):
+        _cooldowns.pop(key, None)
+        return
+
+    # Record first, so a post that lands while the send is in flight still
+    # counts as "posted anyway". Undone below if the send fails.
+    place = thread_ts or TOP_LEVEL
+    recorded: str | None = None
+    try:
+        recorded = db.record_ping_warnings(
+            channel, place, user, [str(rule["target"]) for rule in applied]
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("ping police: could not record warning: %s", exc)
+
     kwargs: dict[str, Any] = {"thread_ts": thread_ts} if thread_ts else {}
     try:
         await client.chat_postEphemeral(
@@ -314,16 +348,13 @@ async def on_typing(event: dict[str, Any]) -> None:
     except Exception as exc:  # noqa: BLE001
         _cooldowns.pop(key, None)
         logger.info("ping police: ephemeral warning failed in %s: %s", channel, error_code(exc))
+        if recorded:
+            with suppress(Exception):
+                db.forget_ping_warnings(channel, place, user, recorded)
         return
 
     if thread_ts:
         _warned[(channel, thread_ts, user)] = now
-    try:
-        db.record_ping_warnings(
-            channel, thread_ts or TOP_LEVEL, user, [str(rule["target"]) for rule in applied]
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("ping police: could not record warning: %s", exc)
 
 
 def register(app) -> None:

@@ -65,6 +65,12 @@ def _typing(user="U1", channel="C1", thread_ts="1.0"):
     return event
 
 
+def _now_ts():
+    import time as _time
+
+    return f"{_time.time() + 5:.6f}"
+
+
 def _command(text, user="U_OWNER", channel="C1"):
     return {"text": text, "user_id": user, "channel_id": channel}
 
@@ -99,7 +105,7 @@ def test_typing_in_a_group_pinged_thread_warns_once(env):
     assert stats[0]["warned"] == 1 and stats[0]["ignored"] == 0
 
     # They post anyway: counted as ignored.
-    ping_police.note_message({"channel": "C1", "ts": "2.0", "thread_ts": "1.0", "user": "U1", "text": "ok"})
+    ping_police.note_message({"channel": "C1", "ts": _now_ts(), "thread_ts": "1.0", "user": "U1", "text": "ok"})
     assert env.db.ping_warning_stats("C1")[0]["ignored"] == 1
 
 
@@ -145,7 +151,7 @@ def test_channel_rule_warns_top_level_typing_with_channel_count(env):
     kwargs = env.client.chat_postEphemeral.await_args.kwargs
     assert "thread_ts" not in kwargs
     assert "1,234 members" in kwargs["text"]
-    ping_police.note_message({"channel": "C1", "ts": "5.0", "user": "U1", "text": "hello all"})
+    ping_police.note_message({"channel": "C1", "ts": _now_ts(), "user": "U1", "text": "hello all"})
     assert env.db.ping_warning_stats("C1")[0]["ignored"] == 1
 
 
@@ -249,3 +255,57 @@ def test_prune_ping_data_drops_old_rows(env):
     env.db._execute("UPDATE ping_threads SET created_at = '2000-01-01T00:00:00+00:00'")
     assert env.db.prune_ping_data(90) == 2
     assert env.db.ping_thread_groups("C1", "1.0") == []
+
+
+def test_thread_pinged_before_the_rule_existed_still_warns(env):
+    ping_police.note_message({"channel": "C1", "ts": "1.0", "user": "U9", "text": "<!subteam^S0GROUP01>"})
+    env.db.set_ping_rule("C1", "S0GROUP01", None)
+    ping_police.reset()
+    asyncio.run(ping_police.on_typing(_typing()))
+    assert env.client.chat_postEphemeral.await_count == 1
+
+
+def test_a_post_only_marks_warnings_from_before_it(env):
+    import time as _time
+
+    env.db.set_ping_rule("C1", "S0GROUP01", None)
+    env.db.add_ping_thread_groups("C1", "1.0", ["S0GROUP01"])
+    asyncio.run(ping_police.on_typing(_typing()))
+    # The same reply delivered again with an old timestamp can't mark the new warning.
+    ping_police.note_message({"channel": "C1", "ts": "1000.0", "thread_ts": "1.0", "user": "U1", "text": "x"})
+    assert env.db.ping_warning_stats("C1")[0]["ignored"] == 0
+    ping_police.note_message(
+        {"channel": "C1", "ts": f"{_time.time() + 5:.6f}", "thread_ts": "1.0", "user": "U1", "text": "x"}
+    )
+    assert env.db.ping_warning_stats("C1")[0]["ignored"] == 1
+
+
+def test_a_post_during_the_send_counts_as_posted_anyway(env):
+    import time as _time
+
+    env.db.set_ping_rule("C1", "S0GROUP01", None)
+    env.db.add_ping_thread_groups("C1", "1.0", ["S0GROUP01"])
+
+    async def send(**_kwargs):
+        ping_police.note_message(
+            {"channel": "C1", "ts": f"{_time.time() + 5:.6f}", "thread_ts": "1.0", "user": "U1", "text": "x"}
+        )
+        return {"ok": True}
+
+    env.client.chat_postEphemeral.side_effect = send
+    asyncio.run(ping_police.on_typing(_typing()))
+    assert env.db.ping_warning_stats("C1")[0]["ignored"] == 1
+
+
+def test_state_change_during_count_lookup_cancels_the_warning(env):
+    env.db.set_ping_rule("C1", "S0GROUP01", None)
+    env.db.add_ping_thread_groups("C1", "1.0", ["S0GROUP01"])
+
+    async def members(**_kwargs):
+        env.db.opt_out("U1")
+        return {"users": ["U1"]}
+
+    env.user_client.usergroups_users_list.side_effect = members
+    asyncio.run(ping_police.on_typing(_typing()))
+    assert env.client.chat_postEphemeral.await_count == 0
+    assert env.db.ping_warning_stats("C1") == []

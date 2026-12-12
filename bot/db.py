@@ -2207,7 +2207,8 @@ class Database:
 
     def record_ping_warnings(
         self, channel_id: str, thread_ts: str, user_id: str, targets: list[str]
-    ) -> None:
+    ) -> str:
+        """Record warnings and return their timestamp (to undo a failed send)."""
         now = iso()
         sql = (
             "INSERT INTO ping_warnings (channel_id, thread_ts, user_id, target, warned_at) "
@@ -2216,13 +2217,35 @@ class Database:
         self._execute_many(
             [(sql, (channel_id, thread_ts, user_id, target, now)) for target in targets]
         )
+        return now
 
-    def mark_ping_warnings_ignored(self, channel_id: str, thread_ts: str, user_id: str) -> int:
-        """The warned person posted anyway: mark their open warnings there."""
+    def forget_ping_warnings(
+        self, channel_id: str, thread_ts: str, user_id: str, warned_at: str
+    ) -> int:
+        return self._execute(
+            "DELETE FROM ping_warnings WHERE channel_id = ? AND thread_ts = ? "
+            "AND user_id = ? AND warned_at = ? AND ignored_at IS NULL",
+            (channel_id, thread_ts, user_id, warned_at),
+        )
+
+    def mark_ping_warnings_ignored(
+        self,
+        channel_id: str,
+        thread_ts: str,
+        user_id: str,
+        posted_at: datetime | None = None,
+    ) -> int:
+        """The warned person posted anyway: mark their open warnings there.
+
+        Only warnings from before the post count, so the same message seen a
+        second time (bot app and boi both deliver it) can't mark a newer one.
+        """
+        posted = iso(posted_at)
         return self._execute(
             "UPDATE ping_warnings SET ignored_at = ? WHERE channel_id = ? "
-            "AND thread_ts = ? AND user_id = ? AND ignored_at IS NULL",
-            (iso(), channel_id, thread_ts, user_id),
+            "AND thread_ts = ? AND user_id = ? AND ignored_at IS NULL "
+            "AND warned_at <= ?",
+            (posted, channel_id, thread_ts, user_id, posted),
         )
 
     def ping_warning_stats(
