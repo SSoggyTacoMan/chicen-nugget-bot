@@ -203,12 +203,6 @@ def _empty_from_length(response: Any) -> bool:
     return str(getattr(choice, "finish_reason", "") or "") == "length"
 
 
-def is_quota_error(exc: Exception) -> bool:
-    """Backward-compatible wrapper for the quota classifier."""
-
-    return bool(classify_quota_error(exc))
-
-
 # Backstop for the prompt's own self-veto: catches the bot describing *its own*
 # setup in a public channel. General tech words (anthropic, oauth, ssh, api key,
 # .env, token...) are normal coding-help vocabulary and only count when the bot

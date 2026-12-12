@@ -193,10 +193,6 @@ def has_owner_signature(text: str) -> bool:
     return "sent by <@" in (text or "").lower()
 
 
-def user_mention(user_id: str) -> str:
-    return f"<@{user_id}>"
-
-
 def channel_mention(channel_id: str) -> str:
     return f"<#{channel_id}>"
 

@@ -1556,15 +1556,6 @@ class Database:
             row["options"] = json.loads(row["options"])
         return row
 
-    def polls_for_channel(self, channel_id: str) -> list[dict[str, Any]]:
-        rows = self._all(
-            "SELECT * FROM polls WHERE channel_id = ? ORDER BY created_at DESC LIMIT 20",
-            (channel_id,),
-        )
-        for row in rows:
-            row["options"] = json.loads(row["options"])
-        return rows
-
     def close_poll(self, poll_id: str) -> None:
         self._write("UPDATE polls SET closed = 1 WHERE id = ?", (poll_id,))
 
@@ -1594,13 +1585,6 @@ class Database:
             if 0 <= idx < len(counts):
                 counts[idx] = row["n"]
         return counts, sum(counts)
-
-    def user_poll_vote(self, poll_id: str, user_id: str) -> int | None:
-        row = self._one(
-            "SELECT option_index FROM poll_votes WHERE poll_id = ? AND user_id = ?",
-            (poll_id, user_id),
-        )
-        return row["option_index"] if row else None
 
     # ---------------------------------------------------------------- ai usage
     def record_ai_usage(
@@ -1756,13 +1740,6 @@ class Database:
             (iso(), user_id, thread_ts),
         )
 
-    def count_dm_chats(self, user_id: str) -> int:
-        row = self._one(
-            "SELECT COUNT(*) AS n FROM dm_chats WHERE user_id = ? AND archived = 0",
-            (user_id,),
-        )
-        return int((row or {}).get("n") or 0)
-
     def prune_dm_chats(self, user_id: str, keep: int = 50) -> int:
         """Drop the oldest chats past the per-user cap."""
         keep = max(1, keep)
@@ -1866,9 +1843,6 @@ class Database:
         return self._all(
             "SELECT * FROM faq_entries ORDER BY id LIMIT ?", (max(1, limit),)
         )
-
-    def faq_entry(self, faq_id: int) -> dict[str, Any] | None:
-        return self._one("SELECT * FROM faq_entries WHERE id = ?", (faq_id,))
 
     def delete_faq(self, faq_id: int) -> bool:
         return self._execute("DELETE FROM faq_entries WHERE id = ?", (faq_id,)) > 0

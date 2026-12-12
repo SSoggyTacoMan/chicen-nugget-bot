@@ -286,22 +286,6 @@ class Settings:
         return bool(self.ai_api_key)
 
     @property
-    def ai_router_enabled(self) -> bool:
-        return bool(
-            self.ai_router_api_key
-            and self.ai_router_base_url
-            and self.ai_router_models
-        )
-
-    @property
-    def imagine_enabled(self) -> bool:
-        return bool(self.ai_api_key and self.imagine_model)
-
-    @property
-    def tts_enabled(self) -> bool:
-        return bool(self.ai_api_key and self.tts_model)
-
-    @property
     def welcomer_enabled(self) -> bool:
         return bool(self.watched_channel_ids)
 
@@ -370,12 +354,6 @@ class Settings:
         if not channel_id:
             return False
         return self.ai_everywhere or channel_id in self.ai_channels
-
-    def ambient_allowed(self, channel_id: str | None) -> bool:
-        """May the bot listen in this channel and decide on its own to reply?"""
-        if not channel_id or not self.ai_gate_enabled:
-            return False
-        return "*" in self.ai_ambient_channels or channel_id in self.ai_ambient_channels
 
     def thread_summary_allowed(self, channel_id: str | None) -> bool:
         """May non-owner members ask for a thread TLDR in this channel?"""
