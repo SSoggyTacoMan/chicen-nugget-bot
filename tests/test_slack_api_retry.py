@@ -152,3 +152,33 @@ def test_update_clamps_fallback_text_when_blocks_present():
     assert len(calls[0]["text"]) == MAX_SLACK_TEXT
     assert calls[0]["blocks"] == blocks
     assert calls[1]["text"] == "short"
+
+
+def test_post_notification_text_splits_block_body_under_block_cap():
+    from bot.slack_api import post
+
+    calls = []
+
+    class Resp:
+        def __init__(self, data):
+            self.data = data
+
+    class Client:
+        async def chat_postMessage(self, **kwargs):
+            calls.append(kwargs)
+            return Resp({"ok": True, "ts": "1.0"})
+
+    async def run():
+        # text over the plain-text limit but under it per chunk: the chunking
+        # path fires first, so use a size between the block cap and the text cap
+        body = "word " * 700  # ~3500 chars: one plain-text chunk, over 3000 block cap
+        await post(Client(), "C1", body, notification_text="secret reply")
+
+    asyncio.run(run())
+    assert len(calls) == 1
+    assert calls[0]["text"] == "secret reply"
+    blocks = calls[0]["blocks"]
+    assert len(blocks) == 2
+    assert all(len(b["text"]["text"]) <= 3000 for b in blocks)
+    joined = " ".join(b["text"]["text"] for b in blocks)
+    assert "word" in joined

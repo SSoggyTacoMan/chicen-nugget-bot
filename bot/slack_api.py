@@ -323,7 +323,12 @@ async def post(
         extra["icon_url"] = icon_url
     if notification_text:
         if not blocks:
-            blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]
+            # block section text caps at 3000 chars, so split the body into
+            # per-block sections instead of one oversized block
+            blocks = [
+                {"type": "section", "text": {"type": "mrkdwn", "text": part}}
+                for part in (chunk_text(text, 2900) or [text])
+            ]
         text = notification_text
     try:
         response = await client.chat_postMessage(
