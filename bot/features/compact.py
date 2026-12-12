@@ -7,6 +7,7 @@ import logging
 from bot.features import control as control_channel
 from bot.features import dm_chats
 from bot.runtime import runtime
+from bot.utils.text import escape_mrkdwn
 from bot.slack_api import post_ephemeral
 
 logger = logging.getLogger(__name__)
@@ -60,7 +61,7 @@ async def cmd_compact(ack, command, client) -> None:
         await post_ephemeral(client, channel_id, user_id, "the AI isn't available right now.")
         return
     transcript = "\n".join(
-        f"{row.get('role')}: {str(row.get('text') or '')[:1200]}"
+        f"{row.get('role')}: {escape_mrkdwn(str(row.get('text') or '')[:1200])}"
         for row in history
     )[:20000]
     try:

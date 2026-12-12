@@ -366,7 +366,7 @@ async def _should_continue(
             return True
     if getattr(runtime.settings, "dm_thread_classifier", False):
         recent = [
-            f"{'you' if row.get('role') == 'assistant' else 'them'}: {(row.get('text') or '')[:160]}"
+            f"{'you' if row.get('role') == 'assistant' else 'them'}: {escape_mrkdwn(str(row.get('text') or '')[:160])}"
             for row in db.history(f"dm:{user_id}:{thread_ts}", 6)
         ]
         return await _same_chat_with_jev(cleaned, recent)
