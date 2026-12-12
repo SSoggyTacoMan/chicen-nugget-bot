@@ -129,6 +129,7 @@ HELP = """*{bot}: everything lives under `/nugget`*
 • `/nugget faq [list|add|remove|clear|import]` - admin: the FAQ used for help-channel first passes
 • `/nugget helpchannel [list|add|remove]` - admin: enable the help first pass (`ask` or `suggest`)
 • `/nugget snippet [list|add|remove]` - staff: canned replies, triggered with `?name`
+• `/nugget pingpolice [list|add|off|on|remove|stats]` - staff: warn people while they type in a thread that pinged a user group
 • `/nugget anchor [status|propose|approve|deny|on|off|repost|remove]` - admin: pinned channel guide with approvals
 • `/nugget home` - refresh the App Home tab
 • `/nugget mcp [list|add|token|refresh|tools|enable|disable|remove]` - owner: connect MCP servers

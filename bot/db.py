@@ -337,6 +337,36 @@ CREATE TABLE IF NOT EXISTS help_channels (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS ping_rules (
+    channel_id TEXT NOT NULL,
+    target TEXT NOT NULL,
+    message TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (channel_id, target)
+);
+
+CREATE TABLE IF NOT EXISTS ping_threads (
+    channel_id TEXT NOT NULL,
+    thread_ts TEXT NOT NULL,
+    groups TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (channel_id, thread_ts)
+);
+
+CREATE TABLE IF NOT EXISTS ping_warnings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel_id TEXT NOT NULL,
+    thread_ts TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    target TEXT NOT NULL,
+    warned_at TEXT NOT NULL,
+    ignored_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_ping_warnings_place ON ping_warnings (channel_id, thread_ts, user_id);
+CREATE INDEX IF NOT EXISTS idx_ping_warnings_target ON ping_warnings (channel_id, target, warned_at);
+
 CREATE TABLE IF NOT EXISTS feedback (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     message_ts TEXT NOT NULL DEFAULT '',
@@ -2090,6 +2120,134 @@ class Database:
             "OR body LIKE ? ESCAPE '\\' ORDER BY uses DESC, name LIMIT ?",
             (like, like, max(1, limit)),
         )
+
+    # ----------------------------------------------------------- ping police
+    def set_ping_rule(
+        self,
+        channel_id: str,
+        target: str,
+        message: str | None = None,
+        created_by: str = "",
+    ) -> bool:
+        """Add or update a rule. Returns True when it was new."""
+        existing = self.ping_rule(channel_id, target)
+        self._write(
+            "INSERT INTO ping_rules (channel_id, target, message, enabled, created_by, created_at) "
+            "VALUES (?, ?, ?, 1, ?, ?) ON CONFLICT(channel_id, target) DO UPDATE SET "
+            "message = excluded.message",
+            (channel_id, target, message or None, created_by or "", iso()),
+        )
+        return existing is None
+
+    def ping_rule(self, channel_id: str, target: str) -> dict[str, Any] | None:
+        return self._one(
+            "SELECT * FROM ping_rules WHERE channel_id = ? AND target = ?",
+            (channel_id, target),
+        )
+
+    def ping_rules(self, channel_id: str | None = None) -> list[dict[str, Any]]:
+        if channel_id is None:
+            return self._all("SELECT * FROM ping_rules ORDER BY channel_id, target")
+        return self._all(
+            "SELECT * FROM ping_rules WHERE channel_id = ? ORDER BY target",
+            (channel_id,),
+        )
+
+    def set_ping_rule_enabled(self, channel_id: str, target: str, enabled: bool) -> bool:
+        return (
+            self._execute(
+                "UPDATE ping_rules SET enabled = ? WHERE channel_id = ? AND target = ?",
+                (1 if enabled else 0, channel_id, target),
+            )
+            > 0
+        )
+
+    def delete_ping_rule(self, channel_id: str, target: str) -> bool:
+        return (
+            self._execute(
+                "DELETE FROM ping_rules WHERE channel_id = ? AND target = ?",
+                (channel_id, target),
+            )
+            > 0
+        )
+
+    def add_ping_thread_groups(self, channel_id: str, thread_ts: str, groups: list[str]) -> None:
+        """Remember which user groups a thread has pinged (parent or replies)."""
+        if not groups:
+            return
+        row = self._one(
+            "SELECT groups FROM ping_threads WHERE channel_id = ? AND thread_ts = ?",
+            (channel_id, thread_ts),
+        )
+        known: list[str] = []
+        if row:
+            try:
+                known = [str(g) for g in json.loads(row["groups"] or "[]")]
+            except (TypeError, ValueError):
+                known = []
+        merged = list(dict.fromkeys(known + list(groups)))
+        self._write(
+            "INSERT INTO ping_threads (channel_id, thread_ts, groups, created_at) "
+            "VALUES (?, ?, ?, ?) ON CONFLICT(channel_id, thread_ts) DO UPDATE SET "
+            "groups = excluded.groups",
+            (channel_id, thread_ts, json.dumps(merged), iso()),
+        )
+
+    def ping_thread_groups(self, channel_id: str, thread_ts: str) -> list[str]:
+        row = self._one(
+            "SELECT groups FROM ping_threads WHERE channel_id = ? AND thread_ts = ?",
+            (channel_id, thread_ts),
+        )
+        if not row:
+            return []
+        try:
+            return [str(g) for g in json.loads(row["groups"] or "[]")]
+        except (TypeError, ValueError):
+            return []
+
+    def record_ping_warnings(
+        self, channel_id: str, thread_ts: str, user_id: str, targets: list[str]
+    ) -> None:
+        now = iso()
+        sql = (
+            "INSERT INTO ping_warnings (channel_id, thread_ts, user_id, target, warned_at) "
+            "VALUES (?, ?, ?, ?, ?)"
+        )
+        self._execute_many(
+            [(sql, (channel_id, thread_ts, user_id, target, now)) for target in targets]
+        )
+
+    def mark_ping_warnings_ignored(self, channel_id: str, thread_ts: str, user_id: str) -> int:
+        """The warned person posted anyway: mark their open warnings there."""
+        return self._execute(
+            "UPDATE ping_warnings SET ignored_at = ? WHERE channel_id = ? "
+            "AND thread_ts = ? AND user_id = ? AND ignored_at IS NULL",
+            (iso(), channel_id, thread_ts, user_id),
+        )
+
+    def ping_warning_stats(
+        self, channel_id: str | None = None, days: int = 30
+    ) -> list[dict[str, Any]]:
+        since = iso(datetime.now(timezone.utc) - timedelta(days=max(1, days)))
+        where = "warned_at >= ?"
+        params: list[Any] = [since]
+        if channel_id:
+            where += " AND channel_id = ?"
+            params.append(channel_id)
+        return self._all(
+            "SELECT channel_id, target, COUNT(*) AS warned, "
+            "SUM(CASE WHEN ignored_at IS NULL THEN 0 ELSE 1 END) AS ignored "
+            f"FROM ping_warnings WHERE {where} GROUP BY channel_id, target "
+            "ORDER BY warned DESC",
+            params,
+        )
+
+    def prune_ping_data(self, days: int = 90) -> int:
+        """Drop old warnings and threads so the tables don't grow forever."""
+        cutoff = iso(datetime.now(timezone.utc) - timedelta(days=max(1, days)))
+        removed = self._execute("DELETE FROM ping_warnings WHERE warned_at < ?", (cutoff,))
+        removed += self._execute("DELETE FROM ping_threads WHERE created_at < ?", (cutoff,))
+        return removed
 
     # --------------------------------------------------------- help channels
     def add_help_channel(
