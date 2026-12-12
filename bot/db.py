@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS member_events (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_member_events ON member_events (kind, created_at);
+CREATE INDEX IF NOT EXISTS idx_member_events_created ON member_events (created_at);
 
 CREATE TABLE IF NOT EXISTS access_requests (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -59,6 +60,7 @@ CREATE TABLE IF NOT EXISTS access_requests (
     admin_ts TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_access_status ON access_requests (status, created_at);
+CREATE INDEX IF NOT EXISTS idx_access_user ON access_requests (user_id, status);
 
 CREATE TABLE IF NOT EXISTS reminders (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -84,6 +86,7 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages (conversation, id);
+CREATE INDEX IF NOT EXISTS idx_messages_created ON messages (created_at);
 
 CREATE TABLE IF NOT EXISTS memory_vectors (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -99,6 +102,8 @@ CREATE TABLE IF NOT EXISTS memory_vectors (
     UNIQUE (message_id, model)
 );
 CREATE INDEX IF NOT EXISTS idx_memory_model ON memory_vectors (model, id);
+CREATE INDEX IF NOT EXISTS idx_memory_conv ON memory_vectors (conversation, id);
+CREATE INDEX IF NOT EXISTS idx_memory_created ON memory_vectors (created_at);
 
 CREATE TABLE IF NOT EXISTS notes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -106,6 +111,8 @@ CREATE TABLE IF NOT EXISTS notes (
     text TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_notes_user ON notes (user_id, id);
+CREATE INDEX IF NOT EXISTS idx_notes_created ON notes (created_at);
 
 CREATE TABLE IF NOT EXISTS polls (
     id TEXT PRIMARY KEY,
@@ -117,6 +124,7 @@ CREATE TABLE IF NOT EXISTS polls (
     created_at TEXT NOT NULL,
     closed INTEGER NOT NULL DEFAULT 0
 );
+CREATE INDEX IF NOT EXISTS idx_polls_closed ON polls (closed, created_at);
 
 CREATE TABLE IF NOT EXISTS poll_votes (
     poll_id TEXT NOT NULL,
@@ -133,6 +141,7 @@ CREATE TABLE IF NOT EXISTS bot_threads (
     owner TEXT NOT NULL DEFAULT 'bot',
     PRIMARY KEY (channel_id, thread_ts)
 );
+CREATE INDEX IF NOT EXISTS idx_bot_threads_created ON bot_threads (created_at);
 
 CREATE TABLE IF NOT EXISTS dm_chats (
     user_id TEXT NOT NULL,
@@ -166,6 +175,7 @@ CREATE TABLE IF NOT EXISTS ai_usage (
     cost_usd REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_ai_usage_day ON ai_usage (day, kind);
+CREATE INDEX IF NOT EXISTS idx_ai_usage_created ON ai_usage (created_at);
 
 CREATE TABLE IF NOT EXISTS kv (
     key TEXT PRIMARY KEY,
@@ -267,6 +277,7 @@ CREATE TABLE IF NOT EXISTS recap_entries (
     UNIQUE (channel_id, message_ts)
 );
 CREATE INDEX IF NOT EXISTS idx_recap_entries_day ON recap_entries (user_id, day);
+CREATE INDEX IF NOT EXISTS idx_recap_created ON recap_entries (created_at);
 
 CREATE TABLE IF NOT EXISTS message_counts (
     user_id TEXT NOT NULL,
@@ -275,6 +286,7 @@ CREATE TABLE IF NOT EXISTS message_counts (
     checked_at TEXT NOT NULL,
     PRIMARY KEY (user_id, day)
 );
+CREATE INDEX IF NOT EXISTS idx_message_counts_day ON message_counts (day);
 
 CREATE TABLE IF NOT EXISTS mcp_servers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -386,6 +398,7 @@ CREATE TABLE IF NOT EXISTS feedback (
 );
 CREATE INDEX IF NOT EXISTS idx_feedback_created ON feedback (created_at);
 CREATE INDEX IF NOT EXISTS idx_feedback_kind ON feedback (kind, created_at);
+CREATE INDEX IF NOT EXISTS idx_feedback_ts ON feedback (message_ts);
 
 CREATE TABLE IF NOT EXISTS emoji_uploads (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
