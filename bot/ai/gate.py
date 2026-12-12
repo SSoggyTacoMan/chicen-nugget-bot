@@ -404,8 +404,8 @@ def _state(
     lines.append(f"the bot spoke last: {'yes' if bot_last else 'no'}")
     if recent:
         lines.append("recent messages:")
-        lines.extend(f"- {line}" for line in recent[-6:])
-    lines.append(f"latest message: {text.strip()}")
+        lines.extend(f"- {line[:500]}" for line in recent[-6:])
+    lines.append(f"latest message: {text.strip()[:2000]}")
     return "\n".join(lines)
 
 
