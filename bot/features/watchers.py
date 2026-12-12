@@ -212,7 +212,7 @@ async def _github_notifications() -> None:
         url = repo_obj.get("html_url") or item.get("url") or ""
         lines.append(
             f"- *{escape_mrkdwn(str(repo))}*: {escape_mrkdwn(str(subject))} "
-            f"({escape_mrkdwn(str(reason))})\n  {url}"
+            f"({escape_mrkdwn(str(reason))})\n  {escape_mrkdwn(str(url))}"
         )
     if await _notify(":github: *new github notifications*\n" + "\n".join(lines)):
         _save_seen(NOTIFY_SEEN_KEY, ids, seen)
@@ -293,7 +293,7 @@ async def _urls() -> None:
         was_up = bool(state[url])
         if was_up == up:
             continue
-        label = url
+        label = escape_mrkdwn(str(url))
         text = (
             f":warning: *down*: {label}"
             if not up
