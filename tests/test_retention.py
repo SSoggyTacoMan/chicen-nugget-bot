@@ -279,3 +279,23 @@ def test_prune_aux_tables_clamps_stats_window(tmp_path):
         "closed_polls": 0,
         "emoji_uploads": 0,
     }
+
+
+def test_prune_history_also_prunes_old_recap_entries(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    from bot.db import iso, utcnow
+
+    db = _db(tmp_path)
+    old = iso(utcnow() - timedelta(days=400))
+    db.add_recap_entry(user_id="U1", day="2020-01-01", text="old entry", kind="public", channel_id="C1", message_ts="1.0")
+    db._execute("UPDATE recap_entries SET created_at = ?", (old,))
+    db.add_recap_entry(user_id="U1", day=datetime.now(timezone.utc).date().isoformat(), text="new entry", channel_id="C1", message_ts="2.0")
+
+    counts = db.prune_history(180)
+    assert counts["recap_entries"] == 1
+    assert counts["messages"] == 0
+    remaining = db.recap_entries("U1")
+    assert len(remaining) == 1 and remaining[0]["text"] == "new entry"
+    # disabled when days<=0
+    assert db.prune_history(0)["recap_entries"] == 0

@@ -1109,7 +1109,7 @@ class Database:
 
     def prune_history(self, days: int) -> dict[str, int]:
         if days <= 0:
-            return {"messages": 0, "vectors": 0, "usage": 0}
+            return {"messages": 0, "vectors": 0, "usage": 0, "recap_entries": 0}
         cutoff = iso(utcnow() - timedelta(days=days))
         messages = self._execute("DELETE FROM messages WHERE created_at < ?", (cutoff,))
         vectors = self._execute(
@@ -1118,7 +1118,15 @@ class Database:
             (cutoff,),
         )
         usage = self._execute("DELETE FROM ai_usage WHERE created_at < ?", (cutoff,))
-        return {"messages": messages, "vectors": vectors, "usage": usage}
+        # the journal is stored memory too; text is capped at insert, and old
+        # entries go with the same retention window as chat history
+        recaps = self._execute("DELETE FROM recap_entries WHERE created_at < ?", (cutoff,))
+        return {
+            "messages": messages,
+            "vectors": vectors,
+            "usage": usage,
+            "recap_entries": recaps,
+        }
 
     def prune_aux_tables(self, days: int) -> dict[str, int]:
         """Drop old rows from the small usage tables that grow forever.
