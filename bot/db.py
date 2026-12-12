@@ -1218,6 +1218,7 @@ class Database:
             "anchor_approvals",
             "anchor_proposals",
             "access_requests",
+            "bans",
         )
         if days <= 0:
             return {key: 0 for key in keys}
@@ -1255,6 +1256,12 @@ class Database:
                 (
                     "DELETE FROM access_requests WHERE status != 'pending' "
                     "AND COALESCE(decided_at, created_at) < ?",
+                    (cutoff_iso,),
+                ),
+                (
+                    # expired bans are inert (ban_for/bans filter them), but the
+                    # rows would otherwise accumulate forever
+                    "DELETE FROM bans WHERE expires_at IS NOT NULL AND expires_at < ?",
                     (cutoff_iso,),
                 ),
             ]

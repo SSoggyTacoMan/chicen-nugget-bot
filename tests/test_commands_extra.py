@@ -222,6 +222,7 @@ def test_cmd_storage_reports_and_prunes(tmp_path, monkeypatch):
                 "pending_actions": 9,
                 "anchor_proposals": 10,
                 "kv_keys": 11,
+                "expired_bans": 12,
             },
         )
 

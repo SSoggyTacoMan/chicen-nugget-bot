@@ -279,6 +279,9 @@ def test_prune_workflows_removes_only_old_terminal_rows(tmp_path):
     )
     live_req = db.create_access_request("U2", "still pending")
 
+    db.add_ban("U9", reason="old temp ban", created_by="U_ADMIN", expires_at=old_iso)
+    db.add_ban("U8", reason="perm", created_by="U_ADMIN")
+
     counts = db.prune_workflows(30)
     assert counts == {
         "reminders": 1,
@@ -287,6 +290,7 @@ def test_prune_workflows_removes_only_old_terminal_rows(tmp_path):
         "anchor_approvals": 1,
         "anchor_proposals": 1,
         "access_requests": 1,
+        "bans": 1,
     }
     assert db.reminder(done_reminder) is None
     assert db.reminder(live_reminder) is not None
@@ -295,6 +299,8 @@ def test_prune_workflows_removes_only_old_terminal_rows(tmp_path):
     assert db.anchor_proposal(proposal_id) is None
     assert db.access_request(req_id) is None
     assert db.access_request(live_req) is not None
+    assert db.ban_for("U9") is None  # expired ban pruned
+    assert db.ban_for("U8") is not None  # permanent ban kept
 
 
 def test_optouts_are_durable(tmp_path):

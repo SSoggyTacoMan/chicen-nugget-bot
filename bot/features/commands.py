@@ -1796,6 +1796,7 @@ async def cmd_storage(ack, command, client) -> None:
             f"{result['scheduled_tasks']} scheduled tasks, "
             f"{result['pending_actions']} approvals, "
             f"{result['anchor_proposals']} anchor proposals, "
+            f"{result['expired_bans']} expired bans, "
             f"{result['kv_keys']} old kv keys"
         )
     else:
