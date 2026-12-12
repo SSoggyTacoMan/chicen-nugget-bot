@@ -21,7 +21,7 @@ from bot.slack_api import (
     post_ephemeral,
     update,
 )
-from bot.utils.text import channel_mention, escape_mrkdwn
+from bot.utils.text import channel_mention, escape_mrkdwn, inline_code
 from bot.utils.timeparse import format_when
 from bot.utils.tz import tzinfo
 
@@ -257,7 +257,7 @@ async def on_request_submit(ack, body, view, client) -> None:
         await post(
             client,
             user_id,
-            f"auto-invite failed (`{error}`). i forwarded request *#{request_id}* to the admins.",
+            f"auto-invite failed (`{inline_code(str(error))}`). i forwarded request *#{request_id}* to the admins.",
         )
     else:
         await post(
@@ -415,7 +415,7 @@ async def on_approve(ack, body, client) -> None:
             "missing_scope": "i need the groups:write scope to invite people.",
             "channel_not_found": "ACCESS_CHANNEL_ID doesn't point at a channel i can see.",
         }.get(error or "", "check my scopes and channel membership.")
-        await _ephemeral_to(body, client, f"couldn't invite <@{request['user_id']}>: `{error}`. {hint}")
+        await _ephemeral_to(body, client, f"couldn't invite <@{request['user_id']}>: `{inline_code(str(error))}`. {hint}")
         return
 
     runtime.db.decide_access(request_id, "approved", admin_id)
@@ -516,7 +516,7 @@ async def on_deny_submit(ack, body, view, client) -> None:
         client,
         request["user_id"],
         f"your tier 2 request *#{request['id']}* wasn't approved this time."
-        + (f"\nreason: {note}" if note else ""),
+        + (f"\nreason: {escape_mrkdwn(note)}" if note else ""),
     )
     await _log(f"tier 2 request *#{request['id']}* denied by <@{admin_id}> for <@{request['user_id']}>.")
 
