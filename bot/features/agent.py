@@ -275,8 +275,15 @@ async def on_message(event: dict[str, Any], client) -> None:
             return
         if await _handle_named_mention(event, client):
             return
-        await _handle_thread_continuation(event, client)
-        await _maybe_ambient(event, client)
+        # Each follow-up path is independent: one failing must not starve the
+        # others (the outer gather only isolates whole listeners).
+        for step in (_handle_thread_continuation, _maybe_ambient):
+            try:
+                await step(event, client)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                logger.exception("%s failed", step.__name__)
 
 
 async def on_app_mention(event: dict[str, Any], client) -> None:
