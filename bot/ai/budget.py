@@ -197,6 +197,11 @@ class Budget:
             if cost_usd is not None
             else estimate_cost(model, prompt_tokens, completion_tokens)
         )
+        # a provider-reported NaN would poison the spend sum and silently
+        # disable the budget (NaN >= limit is always False)
+        if cost != cost or cost in (float("inf"), float("-inf")):
+            cost = estimate_cost(model, prompt_tokens, completion_tokens)
+        cost = max(0.0, cost)
         day = utc_day()
         self.db.record_ai_usage(
             day=day,
