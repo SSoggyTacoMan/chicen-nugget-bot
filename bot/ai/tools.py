@@ -750,6 +750,32 @@ def _inspect_search_sync(repo_root: Path, pattern: str, is_forbidden: Any) -> st
     return "\n".join(matches)[:MAX_TOOL_RESULT]
 
 
+async def _get_json_capped(
+    http: httpx.AsyncClient, url: str, *, params: dict[str, Any] | None = None
+) -> tuple[int, Any]:
+    """GET a JSON document, streaming and stopping past MAX_API_RESPONSE_BYTES.
+
+    Returns (status, parsed-json-or-None). None on non-200 or oversized body,
+    so a huge doc/sheet/mail never gets buffered whole.
+    """
+    async with http.stream("GET", url, params=params) as resp:
+        status = resp.status_code
+        if status != 200:
+            return status, None
+        declared = resp.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > MAX_API_RESPONSE_BYTES:
+            return status, None
+        buf = bytearray()
+        async for chunk in resp.aiter_bytes():
+            buf.extend(chunk)
+            if len(buf) > MAX_API_RESPONSE_BYTES:
+                return status, None
+    try:
+        return status, json.loads(bytes(buf))
+    except ValueError:
+        return status, None
+
+
 def _google_api_error(service: str, response: Any) -> str:
     """A short Google API error with the fix for the two setup failures."""
     body = str(getattr(response, "text", "") or "")
@@ -5529,13 +5555,13 @@ class Toolbox:
             if not msg_id:
                 return _error("message_id is required")
             async with httpx.AsyncClient(timeout=15, headers=headers) as http:
-                resp = await http.get(
-                    f"{base}/messages/{quote(msg_id)}",
-                    params={"format": "full"},
+                status, data = await _get_json_capped(
+                    http, f"{base}/messages/{quote(msg_id)}", params={"format": "full"}
                 )
-            if resp.status_code != 200:
-                return _google_api_error("Gmail", resp)
-            data = resp.json()
+            if status != 200:
+                return _error(f"gmail read failed (HTTP {status})")
+            if data is None:
+                return _error("that email is too large to read whole; search for a snippet instead")
             payload = data.get("payload") or {}
             hdrs = header_map(data)
 
@@ -6214,10 +6240,12 @@ class Toolbox:
             except (TypeError, ValueError):
                 max_chars = 6000
             async with httpx.AsyncClient(timeout=20, headers=headers) as http:
-                doc = await http.get(f"{base}/{quote(doc_id)}")
-            if doc.status_code != 200:
-                return _google_api_error("Google Docs", doc)
-            data = doc.json() or {}
+                status, data = await _get_json_capped(http, f"{base}/{quote(doc_id)}")
+            if status != 200:
+                return _error(f"google docs read failed (HTTP {status})")
+            if data is None:
+                return _error("that document is too large to read whole")
+            data = data or {}
             text = _docs_text((data.get("body") or {}).get("content") or [])
             return _json(
                 {
@@ -6280,10 +6308,13 @@ class Toolbox:
             target = rng or "A1:Z1000"
             url = f"{base}/{quote(sheet_id)}/values/{quote(target, safe='!:')}"
             async with httpx.AsyncClient(timeout=20, headers=headers) as http:
-                resp = await http.get(url, params={"majorDimension": "ROWS"})
-            if resp.status_code != 200:
-                return _google_api_error("Google Sheets", resp)
-            data = resp.json() or {}
+                status, data = await _get_json_capped(
+                    http, url, params={"majorDimension": "ROWS"}
+                )
+            if status != 200:
+                return _error(f"google sheets read failed (HTTP {status})")
+            if data is None:
+                return _error("that range response is too large; narrow the range")
             values = data.get("values") or []
             return _json(
                 {
