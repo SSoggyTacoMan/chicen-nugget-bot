@@ -1,4 +1,5 @@
 import asyncio
+import json
 from datetime import datetime
 from types import SimpleNamespace
 from typing import ClassVar
@@ -26,9 +27,13 @@ def _settings(**overrides):
 
 
 class Response:
-    def __init__(self, status=200, payload=None):
+    def __init__(self, status=200, payload=None, body: bytes | None = None):
         self.status_code = status
         self.payload = payload
+        self._body = body if body is not None else (
+            json.dumps(payload).encode() if payload is not None else b""
+        )
+        self.headers = {"content-length": str(len(self._body))}
 
     def raise_for_status(self):
         if self.status_code >= 400:
@@ -36,6 +41,16 @@ class Response:
 
     def json(self):
         return self.payload
+
+    async def aiter_bytes(self, chunk_size=65536):
+        for i in range(0, len(self._body), chunk_size):
+            yield self._body[i : i + chunk_size]
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
 
 
 class FakeHttp:
@@ -51,6 +66,12 @@ class FakeHttp:
         return False
 
     async def get(self, url, **kwargs):
+        response = FakeHttp.responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    def stream(self, method, url, **kwargs):
         response = FakeHttp.responses.pop(0)
         if isinstance(response, Exception):
             raise response
@@ -84,6 +105,12 @@ def test_hackatime_total_seconds_reads_the_username_and_api(tmp_path, monkeypatc
         assert asyncio.run(hackatime_watch.total_seconds()) is None
 
         FakeHttp.responses = [Response(payload={"data": {"total_seconds": "bad"}})]
+        assert asyncio.run(hackatime_watch.total_seconds()) is None
+
+        # an oversized body is refused before it is parsed
+        FakeHttp.responses = [
+            Response(body=b"x" * (hackatime_watch.MAX_RESPONSE_BYTES + 1))
+        ]
         assert asyncio.run(hackatime_watch.total_seconds()) is None
     finally:
         runtime.db, runtime.settings = old
