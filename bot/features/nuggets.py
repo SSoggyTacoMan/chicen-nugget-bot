@@ -44,6 +44,13 @@ FACTS = (
     "a nugget dropped in sauce is no longer a nugget; it is a dumpling with ambition.",
     "the record for most nuggets eaten in one sitting belongs to competitive eating, where nobody wins.",
     "nuggets were reportedly a favorite of several US presidents, which says something about the office.",
+    "the word 'nugget' shows up in mining, computing, and cooking; only one of them is edible.",
+    "a nugget reheated in an air fryer at 200°C for four minutes is the closest thing to resurrection we have.",
+    "the space between the breading and the meat is where the steam goes, and that is why the crust stays crisp.",
+    "nuggets are proof that ground meat, seasoning, and hot oil can build something greater than the sum of its parts.",
+    "the optimal nugget bite is one where crust, meat, and sauce all arrive in the same mouthful.",
+    "dinosaur-shaped nuggets taste better because of science. probably.",
+    "a nugget box left open overnight is a sad nugget box; seal it or weep.",
 )
 
 
