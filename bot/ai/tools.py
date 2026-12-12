@@ -61,7 +61,7 @@ from bot.boi_delivery import boi_customization
 from bot.config import Settings
 from bot.identity import assistant_name
 from bot.db import Database
-from bot.features.nuggets import random_fact
+from bot.features.nuggets import EIGHT_BALL_ANSWERS, random_fact
 from bot.features.stats import (
     collect_system_diagnostics,
     format_stats,
@@ -1077,6 +1077,7 @@ class Toolbox:
             "lookup_user",
             "lookup_channel",
             "nugget_fact",
+            "magic_8ball",
             "generate_image",
             "flaron",
             "export_emoji",
@@ -1094,7 +1095,7 @@ class Toolbox:
     # Read-only tools for an unsaved secret chat. Nothing that stores, posts,
     # uploads, schedules or reaches into private integrations.
     SECRET_TOOLS: frozenset[str] = frozenset(
-        {"search_web", "fetch_url", "get_weather", "roll_dice", "nugget_fact"}
+        {"search_web", "fetch_url", "get_weather", "roll_dice", "nugget_fact", "magic_8ball"}
     )
 
     # Deferred tools a non-owner may run when a per-channel policy grants them.
@@ -1773,6 +1774,12 @@ class Toolbox:
                 "Return a random chicken nugget fact. Use for fun nugget trivia.",
                 {},
                 [],
+            ),
+            tool(
+                "magic_8ball",
+                "Consult the magic 8-ball and return its answer to a yes/no question. Use when someone asks you to ask the 8-ball.",
+                {"question": {"type": "string", "description": "The yes/no question."}},
+                ["question"],
             ),
             tool(
                 "remember",
@@ -4496,6 +4503,13 @@ class Toolbox:
 
     async def _tool_nugget_fact(self, args: dict[str, Any], ctx: ToolContext) -> str:
         return random_fact()
+
+    async def _tool_magic_8ball(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        question = str(args.get("question") or "").strip()[:200]
+        answer = random.choice(EIGHT_BALL_ANSWERS)
+        if question:
+            return f"{question} -> *{answer}*"
+        return f"*{answer}*"
 
     async def _find_user(self, ctx: ToolContext, query: str) -> dict[str, Any] | None:
         client = ctx.bot_client or ctx.client

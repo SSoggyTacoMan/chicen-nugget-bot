@@ -60,7 +60,7 @@ def test_guest_and_secret_surfaces_do_not_gain_find_tools():
         item["function"]["name"]
         for item in box.definitions_for(is_owner=False, ephemeral=True)
     }
-    assert secret == {"search_web", "fetch_url", "get_weather", "roll_dice", "nugget_fact"}
+    assert secret == {"search_web", "fetch_url", "get_weather", "roll_dice", "nugget_fact", "magic_8ball"}
 
 
 def test_find_tools_loads_matches_and_schemas():
