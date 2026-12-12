@@ -252,7 +252,7 @@ async def cmd_huddle(ack, command, client) -> None:
             lines = await fetch_transcript(http, token, cookie, huddle)
     except HuddleError as exc:
         await post_ephemeral(
-            client, channel, user, f"couldn't read the huddle: {exc}"
+            client, channel, user, f"couldn't read the huddle: {escape_mrkdwn(str(exc))}"
         )
         return
     except Exception:

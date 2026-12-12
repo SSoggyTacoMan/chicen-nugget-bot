@@ -503,7 +503,7 @@ async def cmd_emoji(ack, command, client) -> None:
                 reaction_client=runtime.client if not is_dm else None,
             )
         except emoji_export.EmojiExportError as exc:
-            await _say(client, command, f":x: {exc}", ephemeral=not is_dm)
+            await _say(client, command, f":x: {escape_mrkdwn(str(exc))}", ephemeral=not is_dm)
         except Exception:
             logger.exception("emoji export failed for %s", name)
             await _say(

@@ -932,7 +932,7 @@ async def _google_health_text() -> str:
     try:
         checks = await check_apis(token)
     except GoogleOAuthError as exc:
-        return f"google check failed: {exc}"
+        return f"google check failed: {escape_mrkdwn(str(exc))}"
 
     email = escape_mrkdwn(integrations.google_email(runtime.db) or "")
     lines = [f"*google health*{f' ({email})' if email else ''}"]
@@ -1223,7 +1223,7 @@ async def _complete_google_code(client, user_id: str, raw: str) -> str:
                 f"`{inline_code(str(redirect))}`: a Desktop app client needs no console entry, and a Web "
                 "application client needs that exact URL under Authorized redirect URIs."
             )
-        return f"google setup failed: {exc}"
+        return f"google setup failed: {escape_mrkdwn(str(exc))}"
 
     _set("google_access_token", tokens["access_token"])
     if tokens["refresh_token"]:
@@ -1241,7 +1241,7 @@ async def _complete_google_code(client, user_id: str, raw: str) -> str:
     except GoogleOAuthError as exc:
         return (
             "google tokens are saved, but the API check failed: "
-            f"{exc} try `/nugget setup status` or reconnect."
+            f"{escape_mrkdwn(str(exc))} try `/nugget setup status` or reconnect."
         )
 
     email = identity.get("email") or ""
@@ -1951,7 +1951,7 @@ async def on_github_submit(ack, body, view, client) -> None:
             if resp.status_code == 200 and not username:
                 username = str((resp.json() or {}).get("login") or "")
         except Exception as exc:  # noqa: BLE001
-            warning = f" saved, but token check failed: {exc}"
+            warning = f" saved, but token check failed: {escape_mrkdwn(str(exc))}"
 
     _set("github_username", username)
     _set("github_token", token)
@@ -2348,7 +2348,7 @@ async def on_mac_submit(ack, body, view, client) -> None:
         else:
             await _dm(client, user_id or "", f"mac companion saved, but health returned {resp.status_code}.")
     except Exception as exc:  # noqa: BLE001
-        await _dm(client, user_id or "", f"mac companion saved, but i couldn't reach it: {exc}")
+        await _dm(client, user_id or "", f"mac companion saved, but i couldn't reach it: {escape_mrkdwn(str(exc))}")
 
 
 async def on_slack_submit(ack, body, view, client) -> None:
@@ -2377,7 +2377,7 @@ async def on_slack_submit(ack, body, view, client) -> None:
         token=token, cookie=cookie, settings=runtime.settings, quiet=True
     )
     if result.error:
-        await _dm(client, user_id or "", f"owner token not saved: {result.error}")
+        await _dm(client, user_id or "", f"owner token not saved: {escape_mrkdwn(str(result.error))}")
         return
 
     save_owner_credentials(runtime.db, token=token, cookie=cookie)

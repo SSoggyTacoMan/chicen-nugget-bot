@@ -13,7 +13,7 @@ import httpx
 from bot import integrations
 from bot.features import control as control_channel
 from bot.identity import read_profile_names
-from bot.utils.text import inline_code
+from bot.utils.text import inline_code, escape_mrkdwn
 from bot.runtime import runtime
 from bot.slack_api import channel_info, granted_scopes, post_ephemeral
 
@@ -36,7 +36,7 @@ async def cmd_doctor(ack, command, client) -> None:
     try:
         lines.append(f"{ok} sqlite: {runtime.db.integrity_check()}")
     except Exception as exc:  # noqa: BLE001
-        lines.append(f"{warn} sqlite: {exc}")
+        lines.append(f"{warn} sqlite: {escape_mrkdwn(str(exc))}")
 
     try:
         manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
@@ -54,7 +54,7 @@ async def cmd_doctor(ack, command, client) -> None:
             else:
                 lines.append(f"{ok} bot scopes match the manifest")
     except Exception as exc:  # noqa: BLE001
-        lines.append(f"{warn} bot scopes: {exc}")
+        lines.append(f"{warn} bot scopes: {escape_mrkdwn(str(exc))}")
 
     if runtime.user_client is None:
         lines.append(f"{warn} boi: not configured")
@@ -67,7 +67,7 @@ async def cmd_doctor(ack, command, client) -> None:
             suffix = f" as `{inline_code(name)}`" if name else ""
             lines.append(f"{ok} boi: <@{user_id}>{suffix}")
         except Exception as exc:  # noqa: BLE001
-            lines.append(f"{warn} boi: {exc}")
+            lines.append(f"{warn} boi: {escape_mrkdwn(str(exc))}")
 
     control_id = control_channel.control_channel_id()
     if not control_id:
@@ -111,7 +111,7 @@ async def cmd_doctor(ack, command, client) -> None:
         else:
             lines.append(f"{warn} voice: off")
     except Exception as exc:  # noqa: BLE001
-        lines.append(f"{warn} voice: {exc}")
+        lines.append(f"{warn} voice: {escape_mrkdwn(str(exc))}")
 
     try:
         from bot.ai.providers import describe_provider, fallback_provider
@@ -152,7 +152,7 @@ async def cmd_doctor(ack, command, client) -> None:
                     "and `ai_jev_fallback_models` not `skip`)"
                 )
     except Exception as exc:  # noqa: BLE001
-        lines.append(f"{warn} fallback ai: {exc}")
+        lines.append(f"{warn} fallback ai: {escape_mrkdwn(str(exc))}")
 
     memory = runtime.agent.memory if runtime.agent is not None else None
     if memory is None or not memory.enabled:
@@ -165,7 +165,7 @@ async def cmd_doctor(ack, command, client) -> None:
             else:
                 lines.append(f"{warn} memory: embedding endpoint returned nothing")
         except Exception as exc:  # noqa: BLE001
-            lines.append(f"{warn} memory: {exc}")
+            lines.append(f"{warn} memory: {escape_mrkdwn(str(exc))}")
 
     if importlib.util.find_spec("playwright") is None:
         lines.append(f"{warn} browser: playwright is not installed")
@@ -184,7 +184,7 @@ async def cmd_doctor(ack, command, client) -> None:
         report = await asyncio.to_thread(retention.storage_report, settings, runtime.db)
         lines.append(f"{ok} storage: {report.splitlines()[1]}")
     except Exception as exc:  # noqa: BLE001
-        lines.append(f"{warn} storage: {exc}")
+        lines.append(f"{warn} storage: {escape_mrkdwn(str(exc))}")
 
     github = integrations.github_config(runtime.db, settings)
     token = (github.get("token") or "").strip()
@@ -223,7 +223,7 @@ async def cmd_doctor(ack, command, client) -> None:
                     else:
                         lines.append(f"{ok} github: @{login}, no repo set")
         except Exception as exc:  # noqa: BLE001
-            lines.append(f"{warn} github: {exc}")
+            lines.append(f"{warn} github: {escape_mrkdwn(str(exc))}")
 
     lines.append(f"{ok} gateway: {'on' if runtime.user_gateway else 'off'}")
     try:

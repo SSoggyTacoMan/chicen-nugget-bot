@@ -120,7 +120,7 @@ async def cmd_mcp(ack, command, client) -> None:
         try:
             server_id = db.add_mcp_server(name, url, created_by=user_id)
         except Exception as exc:  # noqa: BLE001
-            await post_ephemeral(client, channel_id, user_id, f"could not add it: {exc}")
+            await post_ephemeral(client, channel_id, user_id, f"could not add it: {escape_mrkdwn(str(exc))}")
             return
         if len(parts) > 2:
             db.kv_set(token_key(server_id), parts[2])
