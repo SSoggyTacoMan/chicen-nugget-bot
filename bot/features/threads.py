@@ -10,6 +10,7 @@ import logging
 import re
 from typing import Any
 
+from bot import channel_rules
 from bot.runtime import runtime
 from bot.slack_api import post, post_ephemeral
 
@@ -43,10 +44,22 @@ async def on_message(event: dict[str, Any], client) -> None:
     user_id = event.get("user")
     if not user_id or user_id == runtime.bot_user_id:
         return
+    # Public and private channels only: never DMs or group DMs (mpim).
     if event.get("channel_type") not in {"channel", "group"}:
         return
     channel = event.get("channel")
     if not channel:
+        return
+    # Each helper has its own switch and blocklist, on top of the env flag;
+    # by default both follow the ambient whitelist (see bot/channel_rules.py).
+    db = runtime.db
+    guard_here = settings.usergroup_guard and channel_rules.allowed(
+        settings, db, "usergroup_guard", channel
+    )
+    helper_here = settings.thread_helper and channel_rules.allowed(
+        settings, db, "thread_helper", channel
+    )
+    if not guard_here and not helper_here:
         return
 
     ts = event.get("ts")
@@ -54,7 +67,7 @@ async def on_message(event: dict[str, Any], client) -> None:
     is_reply = bool(thread_ts and ts and thread_ts != ts)
 
     if is_reply:
-        if settings.usergroup_guard:
+        if guard_here:
             parent = await _parent_message(client, channel, thread_ts)
             if parent and has_usergroup_mention(parent.get("text") or ""):
                 await post(
@@ -65,7 +78,7 @@ async def on_message(event: dict[str, Any], client) -> None:
                 )
         return
 
-    if not settings.thread_helper:
+    if not helper_here:
         return
     text = event.get("text") or ""
     if not has_usergroup_mention(text):

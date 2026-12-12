@@ -897,6 +897,11 @@ async def cmd_config(ack, command, client) -> None:
         "news_interval": "news_interval",
         "hackatime_interval": "hackatime_interval",
         "welcomer": "welcomer",
+        "ping_guard": "usergroup_guard",
+        "pingguard": "usergroup_guard",
+        "usergroup_guard_blacklist": "usergroup_guard_blocked",
+        "ping_guard_blocked": "usergroup_guard_blocked",
+        "thread_helper_blacklist": "thread_helper_blocked",
     }
     known_keys = [
         "recaps",
@@ -925,6 +930,10 @@ async def cmd_config(ack, command, client) -> None:
         "admin_channel_id",
         "ambient_ai",
         "ambient_channels",
+        "usergroup_guard",
+        "usergroup_guard_blocked",
+        "thread_helper",
+        "thread_helper_blocked",
         "thread_followups",
         "weather_location",
         "github_username",
@@ -1096,7 +1105,11 @@ async def cmd_config(ack, command, client) -> None:
         raw_key, raw_val = parts[0].lower(), parts[1]
 
     key = key_aliases.get(raw_key, raw_key)
-    if key in FREE_TEXT_CONFIG_KEYS or key == "ai_router_model_tools":
+    if key in FREE_TEXT_CONFIG_KEYS or key in {
+        "ai_router_model_tools",
+        "usergroup_guard_blocked",
+        "thread_helper_blocked",
+    }:
         # These values can contain spaces; keep the whole tail, not one token.
         tail = parts[2:] if action == "set" else parts[1:]
         raw_val = " ".join(tail).strip()
@@ -1234,7 +1247,23 @@ async def cmd_config(ack, command, client) -> None:
         else:
             m = re.search(r"[CG][A-Z0-9]{8,}", raw_val, re.IGNORECASE)
             norm = m.group(0).upper() if m else raw_val.strip("#")
-    elif key == "auto_join_channels":
+    elif key in {"usergroup_guard", "thread_helper"}:
+        if val_lower in {"follow", "ambient", "whitelist", "default"}:
+            norm = "follow"
+        elif val_lower in {"off", "false", "no", "disable", "disabled", "0"}:
+            norm = "false"
+        elif val_lower in {"on", "true", "yes", "enable", "enabled", "1", "all", "*", "everywhere"}:
+            norm = "true"
+        else:
+            await _say(
+                client,
+                command,
+                f"`{key}` is `follow` (only ambient channels), `on` (every channel) or `off`. "
+                f"block channels with `/nugget config {key}_blocked #channel`.",
+                ephemeral=True,
+            )
+            return
+    elif key in {"auto_join_channels", "usergroup_guard_blocked", "thread_helper_blocked"}:
         if val_lower in {"none", "off", "false", "no", "disable", "disabled", "0", "clear"}:
             norm = ""
         else:
@@ -1333,6 +1362,14 @@ async def cmd_config(ack, command, client) -> None:
             mentions = ", ".join(f"<#{cid}>" for cid in norm.split(",") if cid)
             msg = f":white_check_mark: welcomer now watches: {mentions}."
         await _say(client, command, msg, ephemeral=True)
+        return
+
+    if key in {"usergroup_guard", "thread_helper", "usergroup_guard_blocked", "thread_helper_blocked"}:
+        from bot import channel_rules
+
+        feature = key.removesuffix("_blocked")
+        where = channel_rules.describe(runtime.settings, runtime.db, feature)
+        await _say(client, command, f":white_check_mark: `{feature}` now acts in: {where}.", ephemeral=True)
         return
 
     if key == "auto_join_channels":
