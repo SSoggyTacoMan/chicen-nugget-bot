@@ -193,7 +193,9 @@ class Jev:
         seconds = _cooldown_for(status, retry_after)
         if seconds <= 0:
             return
-        reason = f"jev {target.model} returned {status}: {detail[:160]}"
+        # detail is the provider's raw response body; it can echo request
+        # content, so redact key-shaped strings before it is stored or shown
+        reason = f"jev {target.model} returned {status}: {redact_error(str(detail), 160)}"
         self._paused[target] = (self._clock() + seconds, reason)
         self._tripped.add(target)
         logger.warning("%s; skipping it for %.0fs", reason, seconds)
@@ -256,7 +258,7 @@ class Jev:
                         "jev %s returned %s: %s",
                         target.model,
                         response.status_code,
-                        response.text[:200],
+                        redact_error(response.text, 200),
                     )
                 return None
             payload = response.json()
