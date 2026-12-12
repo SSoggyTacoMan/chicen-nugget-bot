@@ -44,7 +44,6 @@ def test_parse_faq_ignores_incomplete_pairs():
 
 def test_create_canvas_clamps_oversized_markdown_and_title():
     import asyncio
-    from unittest.mock import AsyncMock
 
     from bot import slack_canvas
 

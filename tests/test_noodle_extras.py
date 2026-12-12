@@ -310,7 +310,7 @@ def test_morning_escapes_external_facts(monkeypatch):
 
 
 def test_lastfm_track_lines_escape_api_text():
-    from bot.lastfm import _track_line, top
+    from bot.lastfm import _track_line
 
     line = _track_line(
         {
