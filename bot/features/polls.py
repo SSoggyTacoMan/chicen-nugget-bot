@@ -10,7 +10,6 @@ from typing import Any
 from bot.features.bans import is_banned
 from bot.runtime import runtime
 from bot.slack_api import post, post_ephemeral, update
-from bot.utils.text import escape_mrkdwn
 from bot.utils.text import escape_mrkdwn, inline_code
 
 logger = logging.getLogger(__name__)
