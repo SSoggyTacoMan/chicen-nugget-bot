@@ -701,7 +701,7 @@ async def _rename_chat(client, channel: str, user: str, title: str) -> None:
         await post_ephemeral(client, channel, user, "usage: `/nugget chat rename <title>`")
         return
     db.rename_dm_chat(user, thread_ts, _title(title))
-    await post_ephemeral(client, channel, user, f"renamed it to *{_title(title)}*.")
+    await post_ephemeral(client, channel, user, f"renamed it to *{escape_mrkdwn(_title(title))}*.")
 
 
 async def _close_chat(client, channel: str, user: str) -> None:
@@ -796,7 +796,7 @@ async def start_secret_chat(
         )
         return
 
-    label = f" *{_title(title)}*" if title else ""
+    label = f" *{escape_mrkdwn(_title(title))}*" if title else ""
     opener = f"{SECRET_ROOT}{label}\n\nwhat's up?"
     await post(
         client,
