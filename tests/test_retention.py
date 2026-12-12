@@ -215,3 +215,47 @@ def test_prune_ephemeral_kv_drops_old_dated_keys(tmp_path):
     assert db.kv_get("cache:google_access_token") == "x"
     # days<=0 disables pruning entirely
     assert db.prune_ephemeral_kv(0) == 0
+
+
+def test_prune_aux_tables_clamps_stats_window(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    db = _db(tmp_path)
+    now = datetime.now(timezone.utc)
+    ancient = (now - timedelta(days=70)).isoformat(timespec="seconds")
+    old = (now - timedelta(days=10)).isoformat(timespec="seconds")
+    recent = now.isoformat(timespec="seconds")
+    ancient_day = (now - timedelta(days=70)).date().isoformat()
+    old_day = (now - timedelta(days=10)).date().isoformat()
+    recent_day = now.date().isoformat()
+
+    def add_event(ts):
+        db._write(
+            "INSERT INTO member_events (user_id, kind, channel_id, created_at) VALUES ('U1', 'join', 'C1', ?)",
+            (ts,),
+        )
+
+    for ts in (ancient, old, recent):
+        add_event(ts)
+    for ts, thread in ((ancient, "1.0"), (old, "2.0"), (recent, "3.0")):
+        db._write(
+            "INSERT INTO bot_threads (channel_id, thread_ts, created_at, owner) VALUES ('C1', ?, ?, 'bot')",
+            (thread, ts),
+        )
+    for day, ts in ((ancient_day, ancient), (old_day, old), (recent_day, recent)):
+        db._write(
+            "INSERT INTO message_counts (user_id, day, count, checked_at) VALUES ('U1', ?, 5, ?)",
+            (day, ts),
+        )
+
+    # retention of 5 days: the stats tables clamp to a 30-day window, so only
+    # the 70-day-old rows go there, while bot_threads uses the 5-day cutoff
+    result = db.prune_aux_tables(5)
+    assert result == {"member_events": 1, "message_counts": 1, "bot_threads": 2}
+
+    # days<=0 disables pruning entirely
+    assert db.prune_aux_tables(0) == {
+        "member_events": 0,
+        "message_counts": 0,
+        "bot_threads": 0,
+    }

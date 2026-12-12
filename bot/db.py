@@ -1120,6 +1120,36 @@ class Database:
         usage = self._execute("DELETE FROM ai_usage WHERE created_at < ?", (cutoff,))
         return {"messages": messages, "vectors": vectors, "usage": usage}
 
+    def prune_aux_tables(self, days: int) -> dict[str, int]:
+        """Drop old rows from the small usage tables that grow forever.
+
+        `member_events` feeds the 24h/7d join-leave stats and
+        `message_counts` feeds the 14-day average, so their cutoff is clamped
+        to at least 30 days to keep those windows meaningful. `bot_threads`
+        only answers "is this our thread" lookups, so the retention cutoff is
+        fine there: ancient threads simply stop auto-continuing.
+        """
+        if days <= 0:
+            return {"member_events": 0, "message_counts": 0, "bot_threads": 0}
+        stats_days = max(days, 30)
+        events_cutoff = iso(utcnow() - timedelta(days=stats_days))
+        counts_cutoff = (utcnow() - timedelta(days=stats_days)).date().isoformat()
+        threads_cutoff = iso(utcnow() - timedelta(days=days))
+        member_events = self._execute(
+            "DELETE FROM member_events WHERE created_at < ?", (events_cutoff,)
+        )
+        message_counts = self._execute(
+            "DELETE FROM message_counts WHERE day < ?", (counts_cutoff,)
+        )
+        bot_threads = self._execute(
+            "DELETE FROM bot_threads WHERE created_at < ?", (threads_cutoff,)
+        )
+        return {
+            "member_events": member_events,
+            "message_counts": message_counts,
+            "bot_threads": bot_threads,
+        }
+
     def prune_ephemeral_kv(self, days: int) -> int:
         """Drop dated one-shot kv keys so they cannot accumulate forever.
 
