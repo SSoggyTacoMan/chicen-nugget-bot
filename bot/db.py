@@ -501,6 +501,12 @@ class Database:
         self._connections: list[sqlite3.Connection] = []
         self._connections_lock = threading.Lock()
         self._fernet: Fernet | None = None
+        # Single-process bot, single writer: kv values are only changed through
+        # kv_set/kv_del, so an in-memory cache is coherent and saves a SQLite
+        # round-trip (plus a Fernet decrypt for secret keys) on hot per-message
+        # config reads. None means "known absent".
+        self._kv_cache: dict[str, str | None] = {}
+        self._kv_cache_lock = threading.Lock()
 
     # ------------------------------------------------------------ encryption
     def _cipher(self) -> Fernet:
@@ -679,22 +685,34 @@ class Database:
 
     # ------------------------------------------------------------------- kv
     def kv_get(self, key: str) -> str | None:
+        with self._kv_cache_lock:
+            if key in self._kv_cache:
+                return self._kv_cache[key]
         row = self._one("SELECT value FROM kv WHERE key = ?", (key,))
-        return self._unseal(key, row["value"]) if row else None
+        value = self._unseal(key, row["value"]) if row else None
+        with self._kv_cache_lock:
+            self._kv_cache[key] = value
+        return value
 
     def integrity_check(self) -> str:
         row = self._one("PRAGMA integrity_check")
         return str((row or {}).get("integrity_check") or "unknown")
 
     def kv_set(self, key: str, value: str) -> None:
+        capped_key = key[:200]
+        capped_value = str(value)[:100000]
         self._write(
             "INSERT INTO kv (key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (key[:200], self._seal(key, str(value)[:100000])),
+            (capped_key, self._seal(key, capped_value)),
         )
+        with self._kv_cache_lock:
+            self._kv_cache[capped_key] = capped_value
 
     def kv_del(self, key: str) -> None:
         self._write("DELETE FROM kv WHERE key = ?", (key,))
+        with self._kv_cache_lock:
+            self._kv_cache[key] = None
 
     def kv_prefix(self, prefix: str) -> list[tuple[str, str]]:
         rows = self._all(
@@ -1233,7 +1251,7 @@ class Database:
                 except (TypeError, ValueError):
                     keep = True  # unreadable value: one row, keep it
             if not keep:
-                self._write("DELETE FROM kv WHERE key = ?", (key,))
+                self.kv_del(key)
                 removed += 1
         return removed
 

@@ -438,3 +438,21 @@ def test_more_user_content_columns_are_capped(tmp_path):
     assert len(row["tool_name"]) == 100
     assert len(row["args"]) == 8000
     assert len(row["summary"]) == 500
+
+
+def test_kv_cache_is_coherent_across_writes(tmp_path):
+    db = make_db(tmp_path)
+    assert db.kv_get("config:x") is None  # caches the miss
+    db.kv_set("config:x", "1")
+    assert db.kv_get("config:x") == "1"  # served from cache, not the db
+    db.kv_set("config:x", "2")
+    assert db.kv_get("config:x") == "2"
+    db.kv_del("config:x")
+    assert db.kv_get("config:x") is None
+    db.kv_set("config:secret_token", "s3cr3t-value")
+    assert db.kv_get("config:secret_token") == "s3cr3t-value"
+    # a fresh read from disk agrees (cache did not corrupt the stored value)
+    db2 = Database(tmp_path / "test.db")
+    db2.init()
+    assert db2.kv_get("config:secret_token") == "s3cr3t-value"
+    assert db2.kv_get("config:x") is None
