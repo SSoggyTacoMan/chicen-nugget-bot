@@ -137,7 +137,7 @@ HELP = """*{bot}: everything lives under `/nugget`*
 • `/nugget whois @someone`
 
 *fun*
-• `/nugget roll 2d6+3` - dice (`d20`, `4d8-1`) · `/nugget flip` - coin flip · `/nugget 8ball <question>`
+• `/nugget roll 2d6+3` - dice (`d20`, `4d8-1`) · `/nugget flip` - coin flip
 • `/nugget choose pizza | tacos | sushi` - pick one for you
 • `/nugget poll "lunch?" "pizza" "tacos"` - run a quick poll (`/nugget pollclose <id>` to close)
 
@@ -207,7 +207,6 @@ HELP = """*{bot}: everything lives under `/nugget`*
 • `/nugget config` - view or change runtime settings (recaps, tier2, admin_channel, welcomer, etc.)
 • `/nugget stats` - admin workspace stats
 • `/nugget digest` - admin: daily digest now
-• `/nugget budget` - admin: today's ai spend and limits
 
 or just DM me / mention me and talk to my AI brain."""
 
