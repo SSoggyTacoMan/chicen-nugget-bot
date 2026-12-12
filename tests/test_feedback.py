@@ -269,3 +269,28 @@ def test_format_quality_escapes_report_bodies(tmp_path):
     assert "<@U999>" not in out
     assert "&lt;@U999&gt;" in out
     assert "<!channel>" not in out
+
+
+def test_rating_context_escapes_user_body_and_model(tmp_path):
+    from bot.db import Database
+    from bot.features.feedback import format_quality
+
+    db = Database(str(tmp_path / "fb2.db"))
+    db.init()
+    db.add_feedback(
+        message_ts="2.0", channel_id="C1", thread_ts=None, user_id="U1",
+        author_id="U1", rating=-1, kind="rating",
+        body="ugh <@U999> <!here>", model="evil<model>", tools='["sandbox"]',
+    )
+    db.add_feedback(
+        message_ts="2.1", channel_id="C1", thread_ts=None, user_id="U2",
+        author_id="U2", rating=-1, kind="rating", body="", model="evil<model>", tools='["sandbox"]',
+    )
+    out = format_quality(db, days=30)
+    assert "recent 👎" in out
+    assert "<@U999>" not in out
+    assert "<!here>" not in out
+    assert "&lt;@U999&gt;" in out
+    assert "@here" in out  # broadcast disarmed
+    assert "evil<model>" not in out
+    assert "&lt;model&gt;" in out
