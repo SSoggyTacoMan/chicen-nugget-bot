@@ -148,7 +148,7 @@ def format_system_diagnostics(info: dict[str, Any]) -> str:
 def build_digest(db: Database, settings: Settings, tz: ZoneInfo) -> str:
     stats = collect_stats(db)
     lines = [
-        f"*good morning - {settings.bot_name} daily digest*",
+        f"*good morning - {escape_mrkdwn(settings.bot_name)} daily digest*",
         f"_{datetime.now(tz).strftime('%A %d %B %Y, %H:%M %Z')}_",
         "",
         f"*joins:* {stats['joins_24h']} in the last 24h · {stats['joins_7d']} this week",
