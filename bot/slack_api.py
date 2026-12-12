@@ -17,7 +17,7 @@ import httpx
 from slack_sdk.errors import SlackApiError
 from slack_sdk.web.async_client import AsyncWebClient
 
-from bot.utils.text import MAX_SLACK_TEXT, chunk_text
+from bot.utils.text import MAX_SLACK_TEXT, chunk_text, escape_mrkdwn
 
 logger = logging.getLogger(__name__)
 
@@ -423,7 +423,8 @@ async def user_label(client: AsyncWebClient, user_id: str) -> str:
         return f"<@{user_id}>"
     profile = user.get("profile") or {}
     name = profile.get("display_name") or user.get("real_name") or user.get("name") or user_id
-    return f"{name} (<@{user_id}>)"
+    # the profile name is external text; escape it in case the label lands in mrkdwn
+    return f"{escape_mrkdwn(str(name))} (<@{user_id}>)"
 
 
 _display_cache: dict[str, tuple[float, dict[str, str]]] = {}
