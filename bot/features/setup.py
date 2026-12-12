@@ -934,15 +934,16 @@ async def _google_health_text() -> str:
     except GoogleOAuthError as exc:
         return f"google check failed: {exc}"
 
-    email = integrations.google_email(runtime.db)
+    email = escape_mrkdwn(integrations.google_email(runtime.db) or "")
     lines = [f"*google health*{f' ({email})' if email else ''}"]
     for name, check in checks.items():
         label = API_LABELS.get(name, name)
         if check.get("ok"):
             lines.append(f"• {label}: :white_check_mark: working")
             continue
-        lines.append(f"• {label}: :x: {check.get('hint')}")
+        lines.append(f"• {escape_mrkdwn(str(label))}: :x: {escape_mrkdwn(str(check.get('hint') or ''))}")
         if check.get("url"):
+            # bot-generated console URL, safe as-is
             lines.append(f"   <{check['url']}|enable it>")
     failed = [check for check in checks.values() if not check.get("ok")]
     if failed:
