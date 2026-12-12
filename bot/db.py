@@ -763,7 +763,7 @@ class Database:
                 left_at = NULL,
                 joins = members.joins + 1
             """,
-            (user_id, username, now),
+            (user_id, (username or "")[:200], now),
         )
         self._write(
             "INSERT INTO member_events (user_id, kind, channel_id, created_at) VALUES (?, 'join', ?, ?)",
@@ -1201,8 +1201,8 @@ class Database:
                 conversation,
                 role,
                 user_id,
-                text,
-                model,
+                (text or "")[:20000],
+                model[:200],
                 len(vector),
                 sqlite3.Binary(blob),
                 iso(),
@@ -1790,7 +1790,7 @@ class Database:
             "VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET "
             "reason = excluded.reason, created_by = excluded.created_by, "
             "created_at = excluded.created_at, expires_at = excluded.expires_at",
-            (user_id, reason, created_by or "", iso(), expires_at),
+            (user_id, (reason or "")[:2000], (created_by or "")[:100], iso(), expires_at),
         )
 
     def ban_for(self, user_id: str) -> dict[str, Any] | None:
@@ -1889,7 +1889,7 @@ class Database:
             "INSERT INTO games (user_id, game, state, updated_at) VALUES (?, ?, ?, ?) "
             "ON CONFLICT(user_id) DO UPDATE SET game = excluded.game, "
             "state = excluded.state, updated_at = excluded.updated_at",
-            (user_id, game, state, iso()),
+            (user_id, (game or "")[:50], (state or "")[:20000], iso()),
         )
 
     def game(self, user_id: str) -> dict[str, Any] | None:
@@ -1958,7 +1958,7 @@ class Database:
         return self._write(
             "INSERT INTO mcp_servers (name, url, enabled, created_by, created_at, updated_at) "
             "VALUES (?, ?, 1, ?, ?, ?)",
-            (name, url, created_by or "", iso(), iso()),
+            ((name or "")[:100], (url or "")[:2000], (created_by or "")[:100], iso(), iso()),
         )
 
     def mcp_server(self, name: str) -> dict[str, Any] | None:
@@ -2230,7 +2230,7 @@ class Database:
             "INSERT INTO ping_threads (channel_id, thread_ts, groups, created_at) "
             "VALUES (?, ?, ?, ?) ON CONFLICT(channel_id, thread_ts) DO UPDATE SET "
             "groups = excluded.groups",
-            (channel_id, thread_ts, json.dumps(merged), iso()),
+            (channel_id, thread_ts, json.dumps(merged)[:4000], iso()),
         )
 
     def ping_thread_groups(self, channel_id: str, thread_ts: str) -> list[str]:
@@ -2364,9 +2364,9 @@ class Database:
                 user_id,
                 channel_id,
                 thread_ts,
-                tool_name,
-                args,
-                summary,
+                tool_name[:100],
+                (args or "")[:8000],
+                (summary or "")[:500],
                 iso(),
                 expires_at,
             ),

@@ -392,3 +392,32 @@ def test_add_message_caps_row_fields(tmp_path):
     assert len(row["conversation"]) == 200
     assert len(row["role"]) == 20
     assert len(row["text"]) == 20000
+
+
+def test_more_user_content_columns_are_capped(tmp_path):
+    db = Database(str(tmp_path / "caps2.db"))
+    db.init()
+    db.add_ban("U1", reason="r" * 9000, created_by="c" * 9000)
+    row = db._one("SELECT reason, created_by FROM bans WHERE user_id = 'U1'")
+    assert len(row["reason"]) == 2000
+    assert len(row["created_by"]) == 100
+
+    db.set_game("U1", "g" * 500, "s" * 50000)
+    row = db._one("SELECT game, state FROM games WHERE user_id = 'U1'")
+    assert len(row["game"]) == 50
+    assert len(row["state"]) == 20000
+
+    db.add_mcp_server("n" * 500, "u" * 9000, created_by="c" * 9000)
+    row = db._one("SELECT name, url, created_by FROM mcp_servers WHERE name = ?", ("n" * 100,))
+    assert len(row["name"]) == 100
+    assert len(row["url"]) == 2000
+    assert len(row["created_by"]) == 100
+
+    token = db.create_pending_action(
+        token="t", user_id="U1", channel_id="C1", thread_ts=None,
+        tool_name="n" * 500, args="a" * 20000, summary="s" * 5000, expires_at="x",
+    )
+    row = db._one("SELECT tool_name, args, summary FROM pending_actions WHERE id = ?", (token,))
+    assert len(row["tool_name"]) == 100
+    assert len(row["args"]) == 8000
+    assert len(row["summary"]) == 500
