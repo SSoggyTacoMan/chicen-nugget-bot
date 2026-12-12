@@ -88,3 +88,41 @@ def test_failed_one_shot_reminder_is_recorded_not_called_delivered(tmp_path):
     finally:
         runtime.db = old_db
         runtime.settings = old_settings
+
+
+def test_reminder_delivery_disarms_broadcasts(tmp_path, monkeypatch):
+    import asyncio
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from bot.db import Database
+    from bot.features import scheduler
+    from bot.runtime import runtime
+
+    db = Database(str(tmp_path / "sched.db"))
+    db.init()
+    old = (runtime.db, runtime.settings, runtime.client)
+    runtime.db, runtime.settings = db, SimpleNamespace(
+        owner_user_id="U_OWNER", ai_enabled=False, recap_time="", personal_updates=False,
+    )
+    runtime.client = AsyncMock()
+    posted = []
+
+    async def fake_post(client, channel, text, **kw):
+        posted.append((channel, text))
+        return {"ok": True, "ts": "1.0"}
+
+    try:
+        monkeypatch.setattr(scheduler, "post", fake_post)
+        rid = db.add_reminder(
+            "U_OWNER", "C1", "standup <!channel> <@U999>", datetime(2030, 1, 1, tzinfo=timezone.utc), None
+        )
+        reminder = db.reminder(rid)
+        assert asyncio.run(scheduler._deliver(reminder))
+        channel, text = posted[-1]
+        assert channel == "C1"
+        assert "<!channel>" not in text
+        assert "@channel" in text
+    finally:
+        runtime.db, runtime.settings, runtime.client = old
