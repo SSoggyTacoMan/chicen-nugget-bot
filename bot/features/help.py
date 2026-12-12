@@ -25,7 +25,7 @@ from bot.slack_api import (
     react,
 )
 from bot.slack_canvas import CanvasError, parse_faq_html, read_canvas
-from bot.utils.text import inline_code, disarm_broadcasts, extract_id, is_ignored_message
+from bot.utils.text import disarm_broadcasts, escape_mrkdwn, extract_id, inline_code, is_ignored_message
 
 logger = logging.getLogger(__name__)
 
@@ -368,9 +368,9 @@ async def on_help_message(event: dict[str, Any], client) -> None:
                             "type": "section",
                             "text": {
                                 "type": "mrkdwn",
-                                "text": (
+                                "text": disarm_broadcasts(
                                     f"*FAQ suggestion* · this might help, but a human should confirm.\n"
-                                    f"*{_short(entry.get('question') or '', 300)}*\n{answer}"
+                                    f"*{escape_mrkdwn(_short(entry.get('question') or '', 300))}*\n{escape_mrkdwn(answer)}"
                                 ),
                             },
                         }
