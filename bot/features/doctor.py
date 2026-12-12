@@ -13,6 +13,7 @@ import httpx
 from bot import integrations
 from bot.features import control as control_channel
 from bot.identity import read_profile_names
+from bot.utils.text import inline_code
 from bot.runtime import runtime
 from bot.slack_api import channel_info, granted_scopes, post_ephemeral
 
@@ -49,7 +50,7 @@ async def cmd_doctor(ack, command, client) -> None:
         else:
             missing = sorted(expected - actual)
             if missing:
-                lines.append(f"{warn} bot scopes missing: `{', '.join(missing)}`")
+                lines.append(f"{warn} bot scopes missing: `{inline_code(', '.join(missing))}`")
             else:
                 lines.append(f"{ok} bot scopes match the manifest")
     except Exception as exc:  # noqa: BLE001
@@ -63,7 +64,7 @@ async def cmd_doctor(ack, command, client) -> None:
             user_id = str(auth.get("user_id") or runtime.user_id or "")
             display, real = await read_profile_names(runtime.user_client, user_id)
             name = display or real
-            suffix = f" as `{name}`" if name else ""
+            suffix = f" as `{inline_code(name)}`" if name else ""
             lines.append(f"{ok} boi: <@{user_id}>{suffix}")
         except Exception as exc:  # noqa: BLE001
             lines.append(f"{warn} boi: {exc}")
@@ -94,7 +95,7 @@ async def cmd_doctor(ack, command, client) -> None:
 
         style = describe_provider(main_provider(settings, runtime.db))
         lines.append(
-            f"{ok} ai: `{settings.ai_model}` -> `{settings.ai_base_url}` ({style})"
+            f"{ok} ai: `{inline_code(settings.ai_model)}` -> `{inline_code(settings.ai_base_url)}` ({style})"
         )
     else:
         lines.append(f"{warn} ai: disabled or missing AI_API_KEY")
@@ -105,7 +106,7 @@ async def cmd_doctor(ack, command, client) -> None:
         voice = tts.voice_config(settings, runtime.db)
         if settings.ai_enabled and voice.model:
             lines.append(
-                f"{ok} voice: `{voice.model}` · {voice.voice}/{voice.language}"
+                f"{ok} voice: `{inline_code(voice.model)}` · {inline_code(str(voice.voice))}/{inline_code(str(voice.language))}"
             )
         else:
             lines.append(f"{warn} voice: off")
@@ -118,18 +119,18 @@ async def cmd_doctor(ack, command, client) -> None:
 
         router = fallback_provider(settings, runtime.db)
         if router:
-            models = ", ".join(f"`{model}`" for model in router.models)
+            models = ", ".join(f"`{inline_code(str(model))}`" for model in router.models)
             style = describe_provider(router.provider)
             tool_models = [
                 model for model in router.models if router.supports_tools_for(model)
             ]
             mode = (
-                "tools on: " + ", ".join(f"`{model}`" for model in tool_models)
+                "tools on: " + ", ".join(f"`{inline_code(str(model))}`" for model in tool_models)
                 if tool_models
                 else "text-only"
             )
             lines.append(
-                f"{ok} fallback ai: {models} at `{router.base_url}` ({style}, {mode})"
+                f"{ok} fallback ai: {models} at `{inline_code(router.base_url)}` ({style}, {mode})"
             )
         else:
             lines.append(f"{warn} fallback ai: not configured")
@@ -143,7 +144,7 @@ async def cmd_doctor(ack, command, client) -> None:
             if jev_models:
                 lines.append(
                     f"{ok} jev fallback: "
-                    + ", ".join(f"`{m}`" for m in jev_models)
+                    + ", ".join(f"`{inline_code(str(m))}`" for m in jev_models)
                 )
             else:
                 lines.append(
@@ -160,7 +161,7 @@ async def cmd_doctor(ack, command, client) -> None:
         try:
             vector = await asyncio.wait_for(memory.embed("doctor check"), timeout=8)
             if vector:
-                lines.append(f"{ok} memory: `{memory.model}` ({len(vector)}d)")
+                lines.append(f"{ok} memory: `{inline_code(memory.model)}` ({len(vector)}d)")
             else:
                 lines.append(f"{warn} memory: embedding endpoint returned nothing")
         except Exception as exc:  # noqa: BLE001
@@ -175,7 +176,7 @@ async def cmd_doctor(ack, command, client) -> None:
 
     sandbox = Path(getattr(settings, "sandbox_dir", settings.data_dir / "sandboxes"))
     lines.append(
-        f"{ok if sandbox.exists() else warn} sandbox: host path `{sandbox}`"
+        f"{ok if sandbox.exists() else warn} sandbox: host path `{inline_code(str(sandbox))}`"
     )
     try:
         from bot.features import retention

@@ -185,3 +185,18 @@ def test_doctor_keeps_going_when_checks_fail(tmp_path, monkeypatch):
             runtime.agent,
             runtime.user_gateway,
         ) = old
+
+
+def test_doctor_backticked_values_are_injection_safe():
+    import inspect
+
+    from bot.features import doctor
+
+    src = inspect.getsource(doctor)
+    # every `...` span in the report must go through inline_code, so a model
+    # name or display name from a provider API can't close the code span
+    import re
+
+    spans = re.findall(r"`([^`\n]+)`", src)
+    raw = [s for s in spans if "{" in s and "inline_code" not in s]
+    assert raw == [], raw
