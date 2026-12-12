@@ -8,7 +8,7 @@ import re
 import time
 from typing import Any
 
-from bot import ambient
+from bot import ambient, nonai
 from bot.ai.limits import user_retry_after
 from bot.ai.turns import run_turn
 from bot.boi_delivery import boi_customization, boi_typing
@@ -997,7 +997,12 @@ async def _handle_named_mention(event: dict[str, Any], client) -> bool:
 
 
 async def _handle_unsubscribe(event: dict[str, Any], client) -> bool:
-    """Do the gleeb-glorb bit: a bare UNSUBSCRIBE in a thread gets RESUBSCRIBE."""
+    """Do the gleeb-glorb bit: a bare UNSUBSCRIBE in a thread gets RESUBSCRIBE.
+
+    By default it follows the ambient whitelist so it never nags channels that
+    didn't opt in; `config:unsubscribe_gag` switches it on or off on its own.
+    It posts under `config:nonai_identity` (the bot app unless set to Boi).
+    """
     channel = event.get("channel")
     thread_ts = event.get("thread_ts")
     ts = event.get("ts")
@@ -1006,16 +1011,19 @@ async def _handle_unsubscribe(event: dict[str, Any], client) -> bool:
         return False
     if not _is_unsubscribe(event.get("text")):
         return False
+    if not nonai.gag_allowed(runtime.settings, runtime.db, channel):
+        return False
 
     key = (channel, thread_ts)
     now = time.monotonic()
     if now - _last_unsubscribe.get(key, _NEVER) < _UNSUBSCRIBE_COOLDOWN:
         return True
     _last_unsubscribe[key] = now
-    await post(
+    await nonai.post_canned(
         client,
         channel,
-        f'<@{user_id}> RESUBSCRIBE\n(use "turn off notifications for replies" instead)\nSee how',
+        f'<@{user_id}> RESUBSCRIBE _(use "turn off notifications for replies" instead)_ '
+        "<https://unsub.hack.club/|See how>",
         thread_ts=thread_ts,
     )
     return True

@@ -22,6 +22,7 @@ from bot.google_oauth import google_access_token
 from bot.identity import assistant_name
 from bot.reminders import confirmation_text, create_reminder, dm_target
 from bot.runtime import runtime
+from bot import nonai
 from bot.slack_api import post, post_ephemeral
 from bot.utils.timeparse import describe_recurrence, format_when, parse_when
 from bot.utils.tz import tzinfo
@@ -46,6 +47,8 @@ REMIND_ADD_ACTION = "nugget_home_remind_add"
 REMINDER_NEW_ACTION = "nugget_home_reminder_new"
 REMINDER_MODAL_CALLBACK = "nugget_home_reminder_modal"
 STATUS_ACTION = "nugget_home_status"
+GAG_ACTION = "nugget_home_gag"
+IDENTITY_ACTION = "nugget_home_identity"
 REMINDER_MODAL_TEXT = "nugget_home_reminder_modal_text"
 REMINDER_MODAL_WHEN = "nugget_home_reminder_modal_when"
 TASK_UNDO_ACTION = "nugget_home_task_undo"
@@ -613,6 +616,77 @@ def _connection_states(
             "label": "Boi",
             "state": boi_state,
             "connected": boi_ok,
+        },
+    ]
+
+
+def _behavior_enabled(db: Any, key: str) -> bool:
+    """Same default as the setup modal: on unless explicitly set to false."""
+    value = db.kv_get(f"config:{key}") if db is not None else None
+    return not (isinstance(value, str) and value.strip().lower() == "false")
+
+
+def _select_option(value: str, label: str) -> dict[str, Any]:
+    return {"text": {"type": "plain_text", "text": label}, "value": value}
+
+
+def _behavior_blocks(db: Any) -> list[dict[str, Any]]:
+    """Admin-only behaviour toggles plus the UNSUBSCRIBE gag and post identity."""
+    options = [_select_option(key, label) for key, label in BEHAVIOR_TOGGLES]
+    checked = [
+        option
+        for option, (key, _) in zip(options, BEHAVIOR_TOGGLES)
+        if _behavior_enabled(db, key)
+    ]
+    checkboxes: dict[str, Any] = {
+        "type": "checkboxes",
+        "action_id": "nugget_home_behavior",
+        "options": options,
+    }
+    if checked:
+        checkboxes["initial_options"] = checked
+
+    def _select(
+        action_id: str,
+        choices: tuple[tuple[str, str], ...],
+        current: str,
+        placeholder: str,
+    ) -> dict[str, Any]:
+        built = [_select_option(value, label) for value, label in choices]
+        initial = next((o for o in built if o["value"] == current), built[0])
+        return {
+            "type": "static_select",
+            "action_id": action_id,
+            "placeholder": {"type": "plain_text", "text": placeholder},
+            "options": built,
+            "initial_option": initial,
+        }
+
+    return [
+        {
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": "*behavior* · admins only"},
+        },
+        {"type": "actions", "elements": [checkboxes]},
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": "*UNSUBSCRIBE gag*\nanswers a bare UNSUBSCRIBE in a thread with RESUBSCRIBE",
+            },
+            "accessory": _select(
+                GAG_ACTION, nonai.GAG_MODES, nonai.gag_mode(db), "UNSUBSCRIBE gag"
+            ),
+        },
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": "*canned post identity*\nwho non-AI posts like the gag appear as",
+            },
+            "accessory": _select(
+                IDENTITY_ACTION, nonai.IDENTITIES, nonai.identity(db), "identity"
+            ),
         },
     ]
 
@@ -1307,6 +1381,11 @@ def build_home(
         [
             {"type": "divider"},
             *_admin_blocks(db, settings, can_configure=can_configure),
+            *(
+                [{"type": "divider"}, *_behavior_blocks(db)]
+                if can_configure
+                else []
+            ),
             {"type": "divider"},
             *_controls_blocks(settings),
             _footer(
@@ -1538,6 +1617,40 @@ async def on_home_behavior(ack, body, client) -> None:
     if runtime.db is not None:
         for key, _ in BEHAVIOR_TOGGLES:
             runtime.db.kv_set(f"config:{key}", "true" if key in selected else "false")
+    await publish_home(client, user_id)
+
+
+def _selected_value(body: dict[str, Any]) -> str:
+    actions = body.get("actions") or []
+    option = (actions[0].get("selected_option") if actions else None) or {}
+    return str(option.get("value") or "")
+
+
+async def on_home_gag(ack, body, client) -> None:
+    await ack()
+    user_id = str((body.get("user") or {}).get("id") or "")
+    if not _can_configure(user_id):
+        return
+    actions = body.get("actions") or []
+    if not actions or actions[0].get("action_id") != GAG_ACTION:
+        return
+    mode = nonai.normalize_gag(_selected_value(body))
+    if mode and runtime.db is not None:
+        runtime.db.kv_set(nonai.GAG_KEY, mode)
+    await publish_home(client, user_id)
+
+
+async def on_home_identity(ack, body, client) -> None:
+    await ack()
+    user_id = str((body.get("user") or {}).get("id") or "")
+    if not _can_configure(user_id):
+        return
+    actions = body.get("actions") or []
+    if not actions or actions[0].get("action_id") != IDENTITY_ACTION:
+        return
+    who = nonai.normalize_identity(_selected_value(body))
+    if who and runtime.db is not None:
+        runtime.db.kv_set(nonai.IDENTITY_KEY, who)
     await publish_home(client, user_id)
 
 
@@ -1830,6 +1943,8 @@ def register(app) -> None:
     app.action("nugget_home_refresh")(on_home_refresh)
     app.action("nugget_home_stop")(on_home_stop)
     app.action("nugget_home_behavior")(on_home_behavior)
+    app.action(GAG_ACTION)(on_home_gag)
+    app.action(IDENTITY_ACTION)(on_home_identity)
     app.action("nugget_home_tasks")(on_home_tasks)
     app.action(TASK_UNDO_ACTION)(on_home_task_undo)
     app.action(TASK_ADD_ACTION)(on_home_task_add)
@@ -1851,6 +1966,8 @@ __all__ = [
     "cmd_home",
     "on_app_home_opened",
     "on_home_behavior",
+    "on_home_gag",
+    "on_home_identity",
     "on_home_mute",
     "on_home_refresh",
     "on_home_remind_add",

@@ -3078,10 +3078,11 @@ def test_unsubscribe_gag():
     import asyncio
     from unittest.mock import AsyncMock, patch
 
+    from bot.db import Database
     from bot.features.agent import _last_unsubscribe, on_message
     from bot.runtime import runtime
 
-    old_bot_user_id = runtime.bot_user_id
+    old_bot_user_id, old_db = runtime.bot_user_id, runtime.db
     runtime.bot_user_id = "UBOT"
     _last_unsubscribe.clear()
     client = AsyncMock()
@@ -3094,37 +3095,80 @@ def test_unsubscribe_gag():
         "user": "U_ALICE",
     }
 
-    async def run():
-        with patch("bot.features.agent.post", AsyncMock()) as mock_post, \
+    async def send(text="UNSUBSCRIBE", **extra):
+        await on_message({**base, "text": text, **extra}, client)
+
+    async def run(tmp):
+        runtime.db = Database(str(tmp / "gag.db"))
+        runtime.db.init()
+        with patch("bot.nonai.post", AsyncMock()) as mock_post, \
+             patch("bot.nonai.post_as_boi", AsyncMock()) as mock_boi, \
              patch("bot.features.agent._handle_thread_continuation", AsyncMock()) as mock_thread, \
-             patch("bot.features.agent._maybe_ambient", AsyncMock()):
-            await on_message({**base, "text": "UNSUBSCRIBE"}, client)
+             patch("bot.features.agent._maybe_ambient", AsyncMock()), \
+             patch("bot.nonai.ambient.allowed", return_value=False):
+            # Default `follow`: not an ambient channel, stays quiet.
+            await send()
+            mock_post.assert_not_called()
+
+            mock_thread.reset_mock()  # a quiet gag hands the message on, as before
+
+            # `on` answers without ambient.
+            runtime.db.kv_set("config:unsubscribe_gag", "on")
+            await send()
             mock_post.assert_called_once()
             args, kwargs = mock_post.call_args
             assert args[1] == "C_THREAD"
             assert "<@U_ALICE> RESUBSCRIBE" in args[2]
             assert "(use \"turn off notifications for replies\" instead)" in args[2]
-            assert "See how" in args[2]
+            assert "<https://unsub.hack.club/|See how>" in args[2]
             assert kwargs["thread_ts"] == "100.000"
+            mock_boi.assert_not_called()
             mock_thread.assert_not_called()
 
             # Cooldown keeps a spammer from turning it into a loop.
-            await on_message({**base, "text": "unsubscribe"}, client)
+            await send("unsubscribe")
             assert mock_post.call_count == 1
 
             # Not a thread reply, or not a bare unsubscribe, is left to the AI.
-            await on_message({**base, "ts": "100.000", "text": "unsubscribe"}, client)
-            await on_message({**base, "ts": "102.000", "text": "unsubscribe from this"}, client)
+            await send("unsubscribe", ts="100.000")
+            await send("unsubscribe from this", ts="102.000")
             assert mock_post.call_count == 1
 
             # Bot messages never trigger it.
-            await on_message({**base, "text": "unsubscribe", "bot_id": "B1"}, client)
+            await send("unsubscribe", bot_id="B1")
             assert mock_post.call_count == 1
 
+            # `off` wins even in an ambient channel.
+            _last_unsubscribe.clear()
+            runtime.db.kv_set("config:unsubscribe_gag", "off")
+            with patch("bot.nonai.ambient.allowed", return_value=True):
+                await send()
+            assert mock_post.call_count == 1
+
+            # `follow` posts where ambient is allowed.
+            runtime.db.kv_set("config:unsubscribe_gag", "follow")
+            with patch("bot.nonai.ambient.allowed", return_value=True):
+                await send()
+            assert mock_post.call_count == 2
+
+            # Identity `boi` routes through Boi's name instead of the bare app.
+            _last_unsubscribe.clear()
+            runtime.db.kv_set("config:unsubscribe_gag", "on")
+            runtime.db.kv_set("config:nonai_identity", "boi")
+            await send()
+            assert mock_post.call_count == 2
+            mock_boi.assert_called_once()
+            assert mock_boi.call_args.kwargs["thread_ts"] == "100.000"
+
+    import tempfile
+    from pathlib import Path
+
     try:
-        asyncio.run(run())
+        with tempfile.TemporaryDirectory() as tmp:
+            asyncio.run(run(Path(tmp)))
     finally:
         runtime.bot_user_id = old_bot_user_id
+        runtime.db = old_db
         _last_unsubscribe.clear()
 
 

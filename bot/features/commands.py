@@ -9,7 +9,7 @@ import re
 import time
 from typing import Any
 
-from bot import ambient, emoji_export, image_access, integrations
+from bot import ambient, emoji_export, image_access, integrations, nonai
 from bot.ai.providers import fallback_provider
 from bot.ai.quota import describe as quota_description
 from bot.features import retention
@@ -832,6 +832,10 @@ async def cmd_config(ack, command, client) -> None:
         "admin_chan": "admin_channel_id",
         "admin_channel_id": "admin_channel_id",
         "ambient": "ambient_ai",
+        "gag": "unsubscribe_gag",
+        "unsubscribe": "unsubscribe_gag",
+        "post_identity": "nonai_identity",
+        "canned_identity": "nonai_identity",
         "ambient_channels": "ambient_channels",
         "ambient_channel": "ambient_channels",
         "ambient_whitelist": "ambient_channels",
@@ -926,6 +930,8 @@ async def cmd_config(ack, command, client) -> None:
         "admin_channel_id",
         "ambient_ai",
         "ambient_channels",
+        "unsubscribe_gag",
+        "nonai_identity",
         "thread_followups",
         "weather_location",
         "github_username",
@@ -1226,6 +1232,26 @@ async def cmd_config(ack, command, client) -> None:
                 command,
                 "ambient is `on` or `off`. to allow only certain channels, use "
                 "`/nugget config ambient_channels #general,#random`.",
+                ephemeral=True,
+            )
+            return
+    elif key == "unsubscribe_gag":
+        norm = nonai.normalize_gag(raw_val) or ""
+        if not norm:
+            await _say(
+                client,
+                command,
+                "the gag is `follow` (only where ambient is allowed), `on` or `off`.",
+                ephemeral=True,
+            )
+            return
+    elif key == "nonai_identity":
+        norm = nonai.normalize_identity(raw_val) or ""
+        if not norm:
+            await _say(
+                client,
+                command,
+                "canned posts appear as `bot` (the app) or `boi`.",
                 ephemeral=True,
             )
             return
