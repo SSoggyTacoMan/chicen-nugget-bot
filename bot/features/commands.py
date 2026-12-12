@@ -136,6 +136,11 @@ HELP = """*{bot}: everything lives under `/nugget`*
 • `/nugget id` - show channel/user ids
 • `/nugget whois @someone`
 
+*fun*
+• `/nugget roll 2d6+3` - dice (`d20`, `4d8-1`, `coin`)
+• `/nugget choose pizza | tacos | sushi` - pick one for you
+• `/nugget poll "lunch?" "pizza" "tacos"` - run a quick poll (`/nugget pollclose <id>` to close)
+
 *welcoming / access*
 • `/nugget access` - request tier 2 access
 • `/nugget pending` - admin: list pending requests

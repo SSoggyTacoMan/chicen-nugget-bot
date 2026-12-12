@@ -7,11 +7,14 @@ from bot.utils.text import (
     asks_to_come_back,
     chat_chunks,
     chunk_text,
+    disarm_broadcasts,
+    display_name,
     extract_id,
     format_mrkdwn,
     has_owner_signature,
     incoming_text,
     is_ignored_message,
+    strip_mentions,
 )
 
 
@@ -53,6 +56,56 @@ def test_chunk_long():
     assert len(chunks) > 1
     assert all(len(chunk) <= 100 for chunk in chunks)
     assert " ".join(chunks).split() == text.split()
+
+
+def test_chunk_text_hard_cuts_a_giant_word():
+    # No spaces anywhere: the splitter must fall back to a hard cut at the
+    # limit instead of looping forever, and must not lose any characters.
+    text = "x" * 250
+    chunks = chunk_text(text, limit=100)
+    assert [len(c) for c in chunks] == [100, 100, 50]
+    assert "".join(chunks) == text
+
+
+def test_chunk_text_empty_and_whitespace():
+    assert chunk_text("") == []
+    assert chunk_text("   \n  ") == []
+    assert chat_chunks("") == []
+    assert chat_chunks(None) == []
+
+
+def test_strip_mentions_and_disarm_broadcasts():
+    assert strip_mentions("hey <@U123> and <@U456|bob>") == "hey  and"
+    assert strip_mentions("<@U123> hi") == "hi"
+    assert strip_mentions(None) == ""
+    assert disarm_broadcasts("hey <!channel> and <!here> <!subteam^S123>") == (
+        "hey @channel and @here @subteam^S123"
+    )
+    assert disarm_broadcasts("<!everyone|all>") == "@everyone"
+
+
+def test_display_name_fallbacks():
+    assert display_name(None) == "someone"
+    assert display_name({}) == "someone"
+    assert display_name({"profile": {"display_name": "boi"}}) == "boi"
+    assert display_name({"profile": {}, "real_name": "Boi Bot"}) == "Boi Bot"
+    assert display_name({"profile": {}, "real_name": "", "name": "boi"}) == "boi"
+    assert display_name({"profile": {}, "id": "U1"}) == "U1"
+
+
+def test_extract_id_other_prefixes_and_junk():
+    assert extract_id("<#C123>", "#") == "C123"
+    assert extract_id("<T123>", "T") == "T123"
+    assert extract_id("T123", "T") == "T123"
+    assert extract_id("<S123>", "S") == "S123"
+    assert extract_id("", "@") is None
+    assert extract_id(None, "@") is None
+    assert extract_id("<@U123>", "T") is None
+
+
+def test_format_mrkdwn_empty():
+    assert format_mrkdwn("") == ""
+    assert format_mrkdwn(None) == ""
 
 
 def test_format_mrkdwn():

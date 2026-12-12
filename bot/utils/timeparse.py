@@ -266,12 +266,12 @@ def next_occurrence(
         except ValueError:
             return None
         interval = timedelta(minutes=minutes)
-        candidate = after + interval
-        # Catch up cheaply if the process was asleep for a long time.
         now = after.astimezone(tz)
-        while candidate <= now:
-            candidate += interval
-        return candidate
+        # Jump straight to the first run strictly after `now` instead of
+        # stepping one interval at a time; after a long sleep the loop was
+        # millions of iterations for a one-minute recurrence.
+        skips = max(0, (now - after) // interval)
+        return after + interval * (skips + 1)
 
     if kind == "daily":
         try:

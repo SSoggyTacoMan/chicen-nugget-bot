@@ -233,10 +233,10 @@ def extract_id(value: str, prefix: str) -> str | None:
         if m and re.search(r"\d", m.group(1)):
             return m.group(1).upper()
         return None
-    match = re.match(rf"^<[{prefix}]([A-Z0-9]+)(?:\|[^>]+)?>$", value, re.IGNORECASE)
+    match = re.match(rf"^<({prefix}[A-Z0-9]+)(?:\|[^>]+)?>$", value, re.IGNORECASE)
     if match:
         return match.group(1).upper()
-    match = re.match(rf"^([{prefix}][A-Z0-9]+)$", value, re.IGNORECASE)
+    match = re.match(rf"^({prefix}[A-Z0-9]+)$", value, re.IGNORECASE)
     return match.group(1).upper() if match else None
 
 

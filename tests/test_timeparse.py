@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from bot.utils.timeparse import next_occurrence, parse_when
@@ -104,6 +104,28 @@ def test_next_occurrence_every():
     after = datetime(2026, 11, 9, 12, 0, tzinfo=timezone.utc)
     assert next_occurrence("every:10", after, UTC) == datetime(
         2026, 11, 9, 12, 10, tzinfo=timezone.utc
+    )
+
+
+def test_next_occurrence_every_is_relative_and_o1():
+    # `after` is the reference point (the scheduler passes wall-clock now), so
+    # the answer is exactly one interval later no matter how far apart the
+    # dates are — no per-minute stepping regardless of the gap.
+    after = datetime(2025, 1, 1, 0, 0, tzinfo=timezone.utc)
+    far = datetime(2125, 6, 15, 8, 30, tzinfo=timezone.utc)
+    assert next_occurrence("every:1", after, UTC) == after + timedelta(minutes=1)
+    assert next_occurrence("every:1", far, UTC) == far + timedelta(minutes=1)
+    assert next_occurrence("every:1440", far, UTC) == far + timedelta(days=1)
+
+
+def test_next_occurrence_every_exact_boundary():
+    after = datetime(2026, 11, 9, 12, 0, tzinfo=timezone.utc)
+    # `now` lands exactly on a tick: the next run is the following tick.
+    got = next_occurrence("every:10", after, timezone.utc)
+    assert got == datetime(2026, 11, 9, 12, 10, tzinfo=timezone.utc)
+    later = datetime(2026, 11, 9, 12, 20, tzinfo=timezone.utc)
+    assert next_occurrence("every:10", later, UTC) == datetime(
+        2026, 11, 9, 12, 30, tzinfo=timezone.utc
     )
 
 
