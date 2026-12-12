@@ -729,7 +729,6 @@ def _free_slots(
 # still contribute.
 _TOOL_ALIASES: dict[str, tuple[str, ...]] = {
     "image": ("generate_image", "make_chart", "export_emoji"),
-    "upload": ("add_emoji",),
     "gif": ("add_emoji",),
     "draw": ("generate_image",),
     "picture": ("generate_image",),
@@ -753,7 +752,7 @@ _TOOL_ALIASES: dict[str, tuple[str, ...]] = {
     "draft": ("gmail",),
     "attachment": ("gmail", "google_drive", "ocr_document"),
     "drive": ("google_drive",),
-    "upload": ("google_drive",),
+    "upload": ("google_drive", "add_emoji"),
     "share": ("google_drive",),
     "document": ("google_docs", "google_drive", "ocr_document", "canvas_read"),
     "docs": ("google_docs", "google_drive"),
@@ -7453,7 +7452,6 @@ class Toolbox:
             return _error(str(exc))
 
         source = ""
-        raw: bytes | None = None
         try:
             image_url = str(args.get("image_url") or "").strip()
             if image_url:
@@ -7475,31 +7473,14 @@ class Toolbox:
                     file, str(ctx.settings.slack_bot_token or ""), credentials.cookie
                 )
             prepared = await asyncio.to_thread(emoji_upload.prepare_image, raw)
-            api_base = await emoji_upload.workspace_api_base(
-                ctx.user_client or runtime.user_client
-            )
-            await emoji_upload.add_emoji(name, prepared, credentials, api_base)
         except emoji_upload.EmojiUploadError as exc:
-            row = {
-                "name": name,
-                "user_id": ctx.user_id,
-                "channel_id": ctx.channel_id or "",
-                "status": "failed",
-                "error": str(exc),
-            }
-            db.add_emoji_upload(
-                name=name,
-                user_id=ctx.user_id,
-                channel_id=ctx.channel_id or "",
-                message_ts=ctx.message_ts or "",
-                source=source,
-                status="failed",
-                error=str(exc),
+            return await self._record_emoji_attempt(
+                ctx, name=name, source=source, status="failed", error=str(exc)
             )
-            await self._post_emoji_log(ctx, row)
-            return _error(str(exc))
 
-        db.add_emoji_upload(
+        # Write who asked before Slack changes, so an emoji can never exist
+        # without its requester on record.
+        row_id = ctx.db.add_emoji_upload(
             name=name,
             user_id=ctx.user_id,
             channel_id=ctx.channel_id or "",
@@ -7507,7 +7488,23 @@ class Toolbox:
             source=source,
             animated=prepared.animated,
             size_bytes=len(prepared.data),
+            status="pending",
         )
+        try:
+            api_base = await emoji_upload.workspace_api_base(
+                ctx.user_client or runtime.user_client
+            )
+            await emoji_upload.add_emoji(name, prepared, credentials, api_base)
+        except emoji_upload.EmojiUploadError as exc:
+            status = "unknown" if exc.uncertain else "failed"
+            return await self._record_emoji_attempt(
+                ctx, name=name, source=source, status=status, error=str(exc), row_id=row_id
+            )
+
+        try:
+            ctx.db.update_emoji_upload(row_id, status="added")
+        except Exception:  # noqa: BLE001 - the pending row still names the requester
+            logger.exception("couldn't mark emoji upload %s as added", row_id)
         await self._post_emoji_log(
             ctx,
             {
@@ -7527,6 +7524,43 @@ class Toolbox:
             f"{len(prepared.data) // 1024}KB) to the workspace as boi, logged as added by "
             f"<@{ctx.user_id}>. reply with one short line that uses :{name}:."
         )
+
+    async def _record_emoji_attempt(
+        self,
+        ctx: ToolContext,
+        *,
+        name: str,
+        source: str,
+        status: str,
+        error: str,
+        row_id: int | None = None,
+    ) -> str:
+        try:
+            if row_id:
+                ctx.db.update_emoji_upload(row_id, status=status, error=error)
+            else:
+                ctx.db.add_emoji_upload(
+                    name=name,
+                    user_id=ctx.user_id,
+                    channel_id=ctx.channel_id or "",
+                    message_ts=ctx.message_ts or "",
+                    source=source,
+                    status=status,
+                    error=error,
+                )
+        except Exception:  # noqa: BLE001
+            logger.exception("couldn't record the emoji upload attempt")
+        await self._post_emoji_log(
+            ctx,
+            {
+                "name": name,
+                "user_id": ctx.user_id,
+                "channel_id": ctx.channel_id or "",
+                "status": status,
+                "error": error,
+            },
+        )
+        return _error(error)
 
     async def _post_emoji_log(self, ctx: ToolContext, row: dict[str, Any]) -> None:
         channel = emoji_upload.log_channel(ctx.db)

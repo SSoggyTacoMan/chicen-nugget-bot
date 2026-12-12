@@ -45,6 +45,10 @@ MAX_SOURCE_BYTES = 15 * 1024 * 1024
 MAX_NAME_LENGTH = 100
 MAX_RATE_LIMIT_RETRIES = 3
 MAX_RETRY_WAIT = 30.0
+# Animated sources are decoded frame by frame. Bound the work so a small gif
+# with many huge frames can't eat the bot's memory or CPU.
+MAX_FRAMES = 300
+MAX_DECODED_PIXELS = 150_000_000
 
 LOG_CHANNEL_KEY = "config:emoji_log_channel"
 ENABLED_KEY = "config:emoji_upload"
@@ -71,7 +75,15 @@ _ERRORS = {
 
 
 class EmojiUploadError(Exception):
-    """A user-facing reason the emoji was not added."""
+    """A user-facing reason the emoji was not added.
+
+    ``uncertain`` means the request may have reached Slack (it timed out after
+    sending), so the emoji might exist after all.
+    """
+
+    def __init__(self, message: str, *, uncertain: bool = False) -> None:
+        super().__init__(message)
+        self.uncertain = uncertain
 
 
 @dataclass(frozen=True)
@@ -122,12 +134,14 @@ def session_credentials(settings: Any) -> SessionCredentials | None:
 
 
 def enabled(db: Any) -> bool:
+    """On unless the owner switched it off. A failed read counts as off."""
     if db is None:
-        return True
+        return False
     try:
         value = str(db.kv_get(ENABLED_KEY) or "").strip().lower()
     except Exception:  # noqa: BLE001
-        return True
+        logger.warning("couldn't read the emoji upload switch; treating it as off")
+        return False
     return value not in {"off", "false", "0", "no", "disabled"}
 
 
@@ -202,11 +216,19 @@ def prepare_image(raw: bytes) -> PreparedImage:
             width, height = check.size
         return PreparedImage(data, "image/png", False, width, height)
 
+    if frame_count > MAX_FRAMES:
+        raise EmojiUploadError(f"that gif has {frame_count} frames; emoji can have at most {MAX_FRAMES}.")
+    width, height = image.size
+    if width * height * frame_count > MAX_DECODED_PIXELS:
+        raise EmojiUploadError("that gif is too large to turn into an emoji. try a smaller one.")
+
+    # Shrink each frame as it is decoded, so only emoji-sized frames are kept.
     frames: list[Image.Image] = []
     durations: list[int] = []
     default_duration = int(image.info.get("duration") or 100)
+    target = _fit(image.size, EMOJI_SIZE)
     for frame in ImageSequence.Iterator(image):
-        frames.append(frame.copy())
+        frames.append(frame.convert("RGBA").resize(target, Image.LANCZOS))
         durations.append(int(frame.info.get("duration") or default_duration) or 100)
     loop = int(image.info.get("loop", 0) or 0)
 
@@ -329,10 +351,13 @@ async def download_url(url: str) -> bytes:
         raise EmojiUploadError("the image link has to be a public http(s) link.")
     if await is_private_host(host):
         raise EmojiUploadError("that link points at a private address.")
-    async with httpx.AsyncClient(
-        timeout=20, follow_redirects=True, event_hooks={"request": [ssrf_filter]}
-    ) as http:
-        status, content, _ = await _download_capped(http, url, MAX_SOURCE_BYTES)
+    try:
+        async with httpx.AsyncClient(
+            timeout=20, follow_redirects=True, event_hooks={"request": [ssrf_filter]}
+        ) as http:
+            status, content, _ = await _download_capped(http, url, MAX_SOURCE_BYTES)
+    except httpx.HTTPError as exc:
+        raise EmojiUploadError(f"couldn't download that image ({type(exc).__name__}).") from exc
     if status != 200 or not content:
         raise EmojiUploadError(f"couldn't download that image (http {status}).")
     if not _sniff_image_mime(content):
@@ -381,12 +406,20 @@ async def add_emoji(
     attempt = 0
     async with httpx.AsyncClient(timeout=30, follow_redirects=False) as http:
         while True:
-            response = await http.post(
-                url,
-                headers={"Cookie": f"d={credentials.cookie}"},
-                data={"token": credentials.token, "mode": "data", "name": name},
-                files={"image": (f"{name}.{ext}", image.data, image.mime)},
-            )
+            try:
+                response = await http.post(
+                    url,
+                    headers={"Cookie": f"d={credentials.cookie}"},
+                    data={"token": credentials.token, "mode": "data", "name": name},
+                    files={"image": (f"{name}.{ext}", image.data, image.mime)},
+                )
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                raise EmojiUploadError("couldn't reach slack to add the emoji.") from exc
+            except httpx.HTTPError as exc:
+                raise EmojiUploadError(
+                    f"slack didn't answer in time, so `:{name}:` may or may not have been added.",
+                    uncertain=True,
+                ) from exc
             try:
                 payload = response.json()
             except ValueError:
@@ -416,7 +449,12 @@ def log_line(row: Mapping[str, Any]) -> str:
     name = row.get("name") or "?"
     kind = "animated emoji" if row.get("animated") else "emoji"
     where = f" in <#{row['channel_id']}>" if row.get("channel_id") else ""
-    if row.get("status") == "added":
+    status = row.get("status")
+    if status == "added":
         return f":{name}: `:{name}:` {kind} added by {who}{where}"
+    if status == "pending":
+        return f"`:{name}:` {kind} was being added for {who}{where} (no answer from slack recorded)"
+    if status == "unknown":
+        return f"`:{name}:` may have been added for {who}{where}: {row.get('error') or 'no answer from slack'}"
     reason = str(row.get("error") or "").strip()
     return f"`:{name}:` was not added for {who}{where}: {reason}"

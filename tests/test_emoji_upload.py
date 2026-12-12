@@ -290,3 +290,113 @@ def test_workspace_api_base_uses_boi_workspace_url():
     assert asyncio.run(emoji_upload.workspace_api_base(user_client)) == "https://hackclub.slack.com/api/"
     bad = SimpleNamespace(auth_test=AsyncMock(return_value={"url": "https://evil.example/"}))
     assert asyncio.run(emoji_upload.workspace_api_base(bad)) == "https://slack.com/api/"
+
+
+def test_upload_alias_loads_both_drive_and_emoji_tools():
+    from bot.ai import tools as tools_module
+
+    assert set(tools_module._TOOL_ALIASES["upload"]) >= {"google_drive", "add_emoji"}
+
+
+def test_switch_read_failure_counts_as_off():
+    class BrokenDb:
+        def kv_get(self, key):
+            raise RuntimeError("db locked")
+
+    assert emoji_upload.enabled(BrokenDb()) is False
+
+
+def test_gif_with_too_many_frames_is_refused(monkeypatch):
+    monkeypatch.setattr(emoji_upload, "MAX_FRAMES", 3)
+    with pytest.raises(emoji_upload.EmojiUploadError, match="frames"):
+        emoji_upload.prepare_image(_gif(frames=5, size=(16, 16)))
+
+
+def test_gif_frames_are_shrunk_while_decoding():
+    prepared = emoji_upload.prepare_image(_gif(frames=6, size=(600, 400)))
+    assert prepared.animated
+    assert max(prepared.width, prepared.height) <= emoji_upload.EMOJI_SIZE
+
+
+def test_timeout_after_sending_is_recorded_as_unknown(tmp_path, monkeypatch):
+    db = Database(str(tmp_path / "bot.db"))
+    db.init()
+
+    def handler(request):
+        raise httpx.ReadTimeout("slow", request=request)
+
+    async def fake_url(url):
+        return _png()
+
+    async def fake_base(user_client):
+        return "https://hackclub.slack.com/api/"
+
+    _mock_http(monkeypatch, handler)
+    monkeypatch.setattr(emoji_upload, "download_url", fake_url)
+    monkeypatch.setattr(emoji_upload, "workspace_api_base", fake_base)
+    box = Toolbox(_settings())
+    out = asyncio.run(
+        box.execute(
+            "add_emoji",
+            {"name": "nugget", "image_url": "https://example.com/n.png"},
+            _ctx(db, AsyncMock()),
+        )
+    )
+    assert "may or may not" in out
+    rows = db.emoji_uploads()
+    assert len(rows) == 1
+    assert rows[0]["status"] == "unknown" and rows[0]["user_id"] == "U_GUEST"
+
+
+def test_download_transport_error_is_recorded(tmp_path, monkeypatch):
+    db = Database(str(tmp_path / "bot.db"))
+    db.init()
+
+    async def fake_private(host):
+        return False
+
+    def handler(request):
+        raise httpx.ConnectError("down", request=request)
+
+    _mock_http(monkeypatch, handler)
+    monkeypatch.setattr(emoji_upload, "is_private_host", fake_private)
+    box = Toolbox(_settings())
+    out = asyncio.run(
+        box.execute(
+            "add_emoji",
+            {"name": "nugget", "image_url": "https://example.com/n.png"},
+            _ctx(db, AsyncMock()),
+        )
+    )
+    assert "couldn't download" in out
+    assert db.emoji_uploads()[0]["status"] == "failed"
+
+
+def test_requester_is_written_before_slack_is_called(tmp_path, monkeypatch):
+    db = Database(str(tmp_path / "bot.db"))
+    db.init()
+    seen = {}
+
+    async def fake_url(url):
+        return _png()
+
+    async def fake_base(user_client):
+        return "https://hackclub.slack.com/api/"
+
+    async def fake_add(name, image, creds, api_base, **kwargs):
+        seen["rows"] = db.emoji_uploads()
+
+    monkeypatch.setattr(emoji_upload, "download_url", fake_url)
+    monkeypatch.setattr(emoji_upload, "workspace_api_base", fake_base)
+    monkeypatch.setattr(emoji_upload, "add_emoji", fake_add)
+    box = Toolbox(_settings())
+    asyncio.run(
+        box.execute(
+            "add_emoji",
+            {"name": "nugget", "image_url": "https://example.com/n.png"},
+            _ctx(db, AsyncMock()),
+        )
+    )
+    assert seen["rows"][0]["status"] == "pending"
+    assert seen["rows"][0]["user_id"] == "U_GUEST"
+    assert db.emoji_uploads()[0]["status"] == "added"

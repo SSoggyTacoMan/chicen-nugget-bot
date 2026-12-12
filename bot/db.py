@@ -2307,6 +2307,12 @@ class Database:
             ),
         )
 
+    def update_emoji_upload(self, row_id: int, *, status: str, error: str = "") -> None:
+        self._execute(
+            "UPDATE emoji_uploads SET status = ?, error = ? WHERE id = ?",
+            (status or "", error or "", int(row_id)),
+        )
+
     def emoji_uploads(
         self, *, name: str = "", user_id: str = "", limit: int = 20
     ) -> list[dict[str, Any]]:
