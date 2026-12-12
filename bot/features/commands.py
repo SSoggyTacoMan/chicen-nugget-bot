@@ -137,7 +137,7 @@ HELP = """*{bot}: everything lives under `/nugget`*
 • `/nugget whois @someone`
 
 *fun*
-• `/nugget roll 2d6+3` - dice (`d20`, `4d8-1`) · `/nugget flip` - coin flip
+• `/nugget roll 2d6+3` - dice (`d20`, `4d8-1`) · `/nugget flip` - coin flip · `/nugget 8ball <question>`
 • `/nugget choose pizza | tacos | sushi` - pick one for you
 • `/nugget poll "lunch?" "pizza" "tacos"` - run a quick poll (`/nugget pollclose <id>` to close)
 
@@ -170,7 +170,7 @@ HELP = """*{bot}: everything lives under `/nugget`*
 • `/nugget emoji export :peak:` - download a custom emoji as a png (private)
 • `/nugget emoji :peak: --bg white --size 512` - flatten a transparent png
 • `/nugget chats` - your DM chats, one thread each
-• `/nugget chat new [title]` - start a new DM chat
+• `/nugget chat new [title]` (or `/nugget newchat`) - start a new DM chat
 • `/nugget chat use <n>` - switch to an earlier chat
 • `/nugget secret [title]` - unsaved, in-memory chat (web only)
 • `/nugget end [--burn]` - end a secret chat, optionally delete my replies

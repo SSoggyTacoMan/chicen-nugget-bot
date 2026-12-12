@@ -815,3 +815,32 @@ def test_whois_escapes_profile_fields(monkeypatch):
     assert "<@U999>" not in out and "<!channel>" not in out and "<!here>" not in out
     assert "&lt;@U999&gt;" in out and "&lt;!channel&gt;" in out and "&lt;!here&gt;" in out
     assert "<@U1>" in out  # the intentional mention stays
+
+
+def test_every_command_handler_is_documented_in_readme_and_help():
+    import re
+    from pathlib import Path
+
+    from bot.features import router
+    from bot.features.commands import HELP
+
+    readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(
+        encoding="utf-8"
+    ).lower()
+    help_l = HELP.lower()
+
+    # SUBCOMMANDS maps canonical names and aliases to handlers; a handler is
+    # documented when at least one of its names appears as a word.
+    by_handler: dict = {}
+    for name, handler in router.SUBCOMMANDS.items():
+        by_handler.setdefault(handler, []).append(name.lower())
+
+    def undocumented(doc: str) -> list[str]:
+        missing = []
+        for handler, names in by_handler.items():
+            if not any(re.search(rf"\b{re.escape(n)}\b", doc) for n in names):
+                missing.append(names[0])
+        return missing
+
+    assert undocumented(readme) == [], undocumented(readme)
+    assert undocumented(help_l) == [], undocumented(help_l)

@@ -413,7 +413,7 @@ endpoint-affecting settings are owner-only even when the caller is an admin: `ai
 
 DMs used to be one endless conversation. Now each DM chat is its own thread, rooted at the message that started it, and `/nugget chats` keeps a small index.
 
-- `/nugget chat new [title]` always starts a new thread. So does saying "new chat ...".
+- `/nugget chat new [title]` (or `/nugget newchat [title]`) always starts a new thread. So does saying "new chat ...".
 - otherwise a main-DM message continues the active chat if it lands within `DM_THREAD_MINUTES` (default 5) and looks like a follow-up ("and...", "what about...", a short reply to a bot question). A cold or unrelated message starts a new thread. `DM_THREAD_CLASSIFIER=true` lets Jev decide the borderline ones.
 - replying inside a thread always stays in it.
 - `/nugget forget` wipes the active chat; `/nugget forget 10` wipes just its last 10 stored turns (DMs — Slack does not run developer slash commands inside threads); `/nugget forget everything about <topic>` wipes matching notes and turns (for the owner: across every saved chat); `/nugget forget all` wipes every DM chat. The AI can do the same by calling `forget` with `count`, `query` (and `scope: "all"` for every saved chat), `note_id` or `topic`. These also clear Boi's parallel memory for the same chat.
@@ -827,6 +827,7 @@ everything lives under `/nugget`. `/nugget help` is the full list.
 | `/nugget unban @user` / `/nugget bans` | manage the ban list | admin |
 | `/nugget mcp [list|add|token|refresh|tools|enable|disable|remove]` | connect MCP servers | owner |
 | `/nugget id` | ids and flags for this channel | anyone |
+| `/nugget whois @someone` | profile card for a user | anyone |
 | `/nugget access` | open the tier-2 request modal | anyone |
 | `/nugget reminder <when> <text>` | create a reminder | anyone |
 | `/nugget timer <duration> [label]` | countdown timer | anyone |
