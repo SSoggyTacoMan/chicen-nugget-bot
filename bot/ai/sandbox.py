@@ -131,8 +131,10 @@ class SandboxManager:
         max_workspaces: int = 20,
         exec_timeout: int = 120,
         max_exec_timeout: int = 600,
+        min_free_bytes: int = 1 * 1024**3,
     ) -> None:
         self.root = Path(root).expanduser()
+        self.min_free_bytes = max(0, int(min_free_bytes))
         self.meta_root = self.root / ".meta"
         self.max_workspaces = max(1, max_workspaces)
         self.exec_timeout = max(5, exec_timeout)
@@ -713,6 +715,7 @@ class SandboxManager:
         size = len(data.encode("utf-8"))
         if size > MAX_WRITE_BYTES:
             raise SandboxError(f"content is too large (max {MAX_WRITE_BYTES} bytes)")
+        self._ensure_disk_room()
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("a" if append else "w", encoding="utf-8") as handle:
             handle.write(data)
@@ -735,6 +738,7 @@ class SandboxManager:
             raise SandboxError("path must point at a file")
         if len(data) > max_bytes:
             raise SandboxError(f"file is too large (max {max_bytes} bytes)")
+        self._ensure_disk_room()
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
         self._touch(name)
@@ -863,3 +867,10 @@ class SandboxManager:
     def disk_free(self) -> int:
         self._ensure()
         return shutil.disk_usage(self.root).free
+
+    def _ensure_disk_room(self) -> None:
+        """Refuse writes when the disk is nearly full (statfs is cheap)."""
+        if self.min_free_bytes and self.disk_free() < self.min_free_bytes:
+            raise SandboxError(
+                "the disk is almost full; free some space before writing into the sandbox"
+            )

@@ -310,3 +310,25 @@ def test_fallback_cancel_kills_and_reraises():
         assert proc.returncode == -9
 
     asyncio.run(run())
+
+
+def test_sandbox_write_refuses_when_disk_is_full(tmp_path, monkeypatch):
+    from bot.ai.sandbox import SandboxError, SandboxManager
+
+    mgr = SandboxManager(tmp_path / "sb", min_free_bytes=10 * 1024**3)
+    mgr.create("ws")
+    # pretend the disk has almost nothing left
+    monkeypatch.setattr(mgr, "disk_free", lambda: 1024)
+    try:
+        mgr.write("ws", "a.txt", "hello")
+        assert False, "expected SandboxError"
+    except SandboxError as exc:
+        assert "disk is almost full" in str(exc)
+    try:
+        mgr.write_bytes("ws", "b.bin", b"x" * 10)
+        assert False, "expected SandboxError"
+    except SandboxError as exc:
+        assert "disk is almost full" in str(exc)
+    # with room again, writes work
+    monkeypatch.setattr(mgr, "disk_free", lambda: 100 * 1024**3)
+    assert "wrote 5 bytes" in mgr.write("ws", "a.txt", "hello")

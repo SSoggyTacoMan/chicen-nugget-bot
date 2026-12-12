@@ -8886,6 +8886,9 @@ class Toolbox:
             max_workspaces=int(getattr(settings, "sandbox_max_workspaces", 20) or 20),
             exec_timeout=int(getattr(settings, "sandbox_exec_timeout", 120) or 120),
             max_exec_timeout=int(getattr(settings, "sandbox_max_exec_timeout", 600) or 600),
+            min_free_bytes=int(
+                max(0.0, float(getattr(settings, "storage_min_free_gb", 1.0) or 1.0)) * 1024**3
+            ),
         )
 
     @staticmethod
