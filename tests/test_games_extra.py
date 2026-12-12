@@ -100,6 +100,21 @@ def test_corrupt_board_is_reported_not_crashing(tmp_path):
         runtime.db = old
 
 
+def test_unknown_saved_game_is_reported_not_crashing(tmp_path):
+    db = _db(tmp_path)
+    old = runtime.db
+    runtime.db = db
+    try:
+        db.set_game(
+            "U1", "checkers",
+            json.dumps({"board": [], "data": {}, "done": False}),
+        )
+        assert "broken" in games.status("U1")
+        assert "broken" in games.move("U1", "e4")
+    finally:
+        runtime.db = old
+
+
 def test_no_game_hint_points_at_the_real_command(tmp_path):
     db = _db(tmp_path)
     old = runtime.db

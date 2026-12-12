@@ -342,6 +342,8 @@ def status(user_id: str) -> str:
     if not state:
         return "no game running. start one with `/nugget game new <game>`."
     game = state.get("game") or "tictactoe"
+    if game not in GAMES:
+        return "saved game is broken. start a new one."
     if game == "tictactoe":
         board = list(state.get("board") or [])
         return f"tictactoe: {_duel_result(board, _ttt_winner(board))}\n{_ttt_render(board)}"
@@ -358,6 +360,8 @@ def move(user_id: str, raw_move: str) -> str:
     if state.get("done"):
         return "that game is over. start a new one."
     game = state.get("game") or "tictactoe"
+    if game not in GAMES:
+        return "saved game is broken. start a new one."
     raw = str(raw_move or "").strip()
     if game == "tictactoe":
         try:
