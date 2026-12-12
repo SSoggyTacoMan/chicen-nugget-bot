@@ -1276,6 +1276,7 @@ async def cmd_config(ack, command, client) -> None:
                     if channel.get("id") and channel.get("name")
                 }
             resolved_auto: list[str] = []
+            unknown: list[str] = []
             for part in tokens:
                 match = re.search(r"[CG][A-Z0-9]{8,}", part, re.IGNORECASE)
                 channel_id = (
@@ -1283,8 +1284,22 @@ async def cmd_config(ack, command, client) -> None:
                     if match
                     else by_name.get(part.lstrip("#").lower())
                 )
-                if channel_id and channel_id not in resolved_auto:
+                if not channel_id:
+                    unknown.append(part)
+                elif channel_id not in resolved_auto:
                     resolved_auto.append(channel_id)
+            if unknown or not resolved_auto:
+                # Never replace the list because of a typo: that would quietly
+                # drop every channel already on it.
+                missing = ", ".join(f"`{part}`" for part in unknown) or "nothing"
+                await _say(
+                    client,
+                    command,
+                    f"couldn't find {missing}, so `{key}` is unchanged. "
+                    f"use `/nugget config {key} clear` to empty it.",
+                    ephemeral=True,
+                )
+                return
             norm = ",".join(resolved_auto)
     elif key in {"ai_provider", "ai_router_provider"}:
         from bot.ai.llm import PROVIDER_AUTO, normalize_provider

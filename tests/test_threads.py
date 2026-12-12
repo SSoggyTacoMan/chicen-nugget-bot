@@ -341,3 +341,50 @@ def test_group_dms_are_never_touched(monkeypatch):
         assert post.await_count == 0 and ephemeral.await_count == 0
     finally:
         runtime.settings, runtime.bot_user_id = old
+
+
+def test_helpers_respect_opt_out_ignore_prefix_and_mutes(tmp_path, monkeypatch):
+    from bot.db import Database
+
+    post = AsyncMock()
+    ephemeral = AsyncMock()
+    monkeypatch.setattr(threads, "post", post)
+    monkeypatch.setattr(threads, "post_ephemeral", ephemeral)
+    db = Database(str(tmp_path / "quiet.db"))
+    db.init()
+    old = runtime.settings, runtime.bot_user_id, runtime.db
+    client = SimpleNamespace(
+        conversations_history=AsyncMock(return_value={"messages": [{"text": "<!subteam^S1|team> hi"}]})
+    )
+    reply = {"user": "U1", "channel": "C1", "channel_type": "channel", "ts": "2.0", "thread_ts": "1.0", "text": "ok"}
+    top = {"user": "U1", "channel": "C1", "channel_type": "channel", "ts": "3.0", "text": "<!subteam^S1> :thread:"}
+    try:
+        runtime.settings = _settings(usergroup_guard=True, thread_helper=True)
+        runtime.bot_user_id = "U_BOT"
+        runtime.db = db
+
+        db.opt_out("U1")
+        asyncio.run(threads.on_message(reply, client))
+        asyncio.run(threads.on_message(top, client))
+        assert post.await_count == 0
+        db.opt_in("U1")
+
+        asyncio.run(threads.on_message({**top, "text": "# <!subteam^S1> :thread:"}, client))
+        assert post.await_count == 0
+
+        db.mute_place("1.0", kind="thread")
+        asyncio.run(threads.on_message(reply, client))
+        assert post.await_count == 0
+        db.unmute_place("1.0")
+
+        db.mute_place("C1")
+        asyncio.run(threads.on_message(reply, client))
+        asyncio.run(threads.on_message(top, client))
+        assert post.await_count == 0
+        assert ephemeral.await_count == 0
+        db.unmute_place("C1")
+
+        asyncio.run(threads.on_message(top, client))
+        assert post.await_args.args[2] == ":thread: thread here!"
+    finally:
+        runtime.settings, runtime.bot_user_id, runtime.db = old

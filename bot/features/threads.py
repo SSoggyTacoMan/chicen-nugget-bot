@@ -11,8 +11,10 @@ import re
 from typing import Any
 
 from bot import channel_rules
+from bot.features import mutes
 from bot.runtime import runtime
 from bot.slack_api import post, post_ephemeral
+from bot.utils.text import is_ignored_message
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +67,15 @@ async def on_message(event: dict[str, Any], client) -> None:
     ts = event.get("ts")
     thread_ts = event.get("thread_ts")
     is_reply = bool(thread_ts and ts and thread_ts != ts)
+
+    # The same quiet rules as the agent: opted-out people, `# ` messages and
+    # muted channels or threads get nothing from these helpers either.
+    if db is not None and db.is_opted_out(user_id):
+        return
+    if is_ignored_message(event.get("text") or ""):
+        return
+    if mutes.is_muted(db, channel) or (is_reply and mutes.is_muted(db, channel, thread_ts)):
+        return
 
     if is_reply:
         if guard_here:

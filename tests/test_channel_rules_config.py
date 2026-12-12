@@ -38,6 +38,11 @@ def test_config_sets_guard_modes_and_blocklists(tmp_path):
         assert "off" in asyncio.run(run("ping_guard off"))
         assert db.kv_get("config:usergroup_guard") == "false"
         assert "is `follow`" in asyncio.run(run("thread_helper sometimes"))
+        all_channels = AsyncMock(return_value=[{"id": "C99999999", "name": "random"}])
+        with patch("bot.features.commands.all_channels", new=all_channels):
+            reply = asyncio.run(run("usergroup_guard_blocked #random, #misspeled"))
+        assert "unchanged" in reply and "misspeled" in reply
+        assert db.kv_get("config:usergroup_guard_blocked") == "C12345678,C87654321"
         asyncio.run(run("usergroup_guard_blocked clear"))
         assert db.kv_get("config:usergroup_guard_blocked") == ""
     finally:
