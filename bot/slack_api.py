@@ -253,6 +253,8 @@ def public_http(**kwargs: Any) -> httpx.AsyncClient:
     transport = kwargs.pop("transport", None) or PinnedTransport()
     if not isinstance(transport, PinnedTransport):
         raise TypeError("public_http only takes a PinnedTransport")
+    # a caller that forgets a timeout must not hang the event loop forever
+    kwargs.setdefault("timeout", 30)
     return httpx.AsyncClient(
         transport=transport,
         trust_env=False,
