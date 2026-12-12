@@ -151,8 +151,6 @@ def test_allowlists_only_name_defined_tools():
     for name in box.GUEST_TOOLS | box.SECRET_TOOLS | box.GUEST_EXTRA_TOOLS | box.DEFERRED_TOOLS:
         assert name in defined, name
     # every defined tool has a handler
-    import inspect
-
     for name in defined:
         assert hasattr(box, f"_tool_{name}"), name
         assert callable(getattr(box, f"_tool_{name}")), name
