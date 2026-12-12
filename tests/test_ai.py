@@ -3660,3 +3660,37 @@ def test_transcribe_slack_audio_retries_with_session_cookie():
         ]
 
     asyncio.run(run())
+
+
+def test_8ball_command_answers_and_escapes_question():
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+
+    from bot.features.nuggets import EIGHT_BALL_ANSWERS, cmd_8ball
+
+    posted = []
+
+    async def fake_post(client, channel, text, **kw):
+        posted.append(text)
+        return {"ok": True, "ts": "1.0"}
+
+    with patch("bot.features.nuggets.post", new=fake_post):
+        asyncio.run(
+            cmd_8ball(
+                AsyncMock(),
+                {"channel_id": "C1", "user_id": "U1", "text": "will it rain <@U999>?"},
+                AsyncMock(),
+            )
+        )
+    assert ":8ball:" in posted[-1]
+    assert any(f"*{a}*" in posted[-1] for a in EIGHT_BALL_ANSWERS)
+    assert "<@U999>" not in posted[-1]
+    assert "&lt;@U999&gt;" in posted[-1]
+
+
+def test_router_has_8ball_aliases():
+    from bot.features import router
+
+    for alias in ("8ball", "eightball", "magic8ball"):
+        handler, _ = router.resolve(alias)
+        assert handler is not None

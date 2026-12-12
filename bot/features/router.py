@@ -75,7 +75,7 @@ from bot.features.wrapup import cmd_wrapup
 from bot.features.snippets import cmd_snippet
 from bot.features.ping_police import cmd_pingpolice
 from bot.features.huddles import cmd_huddle
-from bot.features.nuggets import cmd_nugget
+from bot.features.nuggets import cmd_8ball, cmd_nugget
 from bot.features.polls import cmd_poll, cmd_pollclose
 from bot.features.recaps import cmd_journal, cmd_recap
 from bot.features.setup import cmd_setup
@@ -213,6 +213,9 @@ SUBCOMMANDS: dict[str, Handler] = {
     "fact": cmd_nugget,
     "facts": cmd_nugget,
     "nugget": cmd_nugget,
+    "8ball": cmd_8ball,
+    "eightball": cmd_8ball,
+    "magic8ball": cmd_8ball,
 }
 
 

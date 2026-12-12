@@ -108,7 +108,7 @@ def _private_access(user: str) -> bool:
 HELP = """*{bot}: everything lives under `/nugget`*
 
 *basics*
-• `/nugget` - a random nugget fact
+• `/nugget` - a random nugget fact · `/nugget 8ball <question>` - magic 8-ball
 • `/nugget help` - this message
 • `/nugget accounts` - explain the bot, Boi, your profile, and Jev
 • `/nugget boi [name <new name>]` - owner: show or rename the Boi Slack account

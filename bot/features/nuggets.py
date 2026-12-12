@@ -5,6 +5,7 @@ from __future__ import annotations
 import random
 
 from bot.slack_api import post
+from bot.utils.text import escape_mrkdwn
 
 FACTS = (
     "the chicken nugget was popularised in the 1950s by Robert C. Baker, a Cornell food scientist.",
@@ -58,6 +59,22 @@ def random_fact() -> str:
     return random.choice(FACTS)
 
 
+EIGHT_BALL_ANSWERS = (
+    "it is certain.",
+    "without a doubt.",
+    "you may rely on it.",
+    "most likely.",
+    "outlook good.",
+    "yes.",
+    "signs point to yes.",
+    "ask again later.",
+    "cannot predict now.",
+    "don't count on it.",
+    "my reply is no.",
+    "very doubtful.",
+)
+
+
 async def cmd_nugget(ack, command, client) -> None:
     await ack()
     await post(
@@ -67,4 +84,14 @@ async def cmd_nugget(ack, command, client) -> None:
     )
 
 
-__all__ = ["FACTS", "random_fact"]
+async def cmd_8ball(ack, command, client) -> None:
+    await ack()
+    question = (command.get("text") or "").strip()
+    answer = random.choice(EIGHT_BALL_ANSWERS)
+    head = f":8ball: *{answer}*"
+    if question:
+        head = f"<@{command['user_id']}> asked: {escape_mrkdwn(question[:200])}\n:8ball: *{answer}*"
+    await post(client, command["channel_id"], head)
+
+
+__all__ = ["EIGHT_BALL_ANSWERS", "FACTS", "cmd_8ball", "random_fact"]
