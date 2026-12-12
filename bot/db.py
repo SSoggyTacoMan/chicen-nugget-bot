@@ -1563,7 +1563,15 @@ class Database:
         self._write(
             "INSERT INTO polls (id, channel_id, question, options, creator, created_at) "
             "VALUES (?, ?, ?, ?, ?, ?)",
-            (poll_id, channel_id, question, json.dumps(options), creator, iso()),
+            (
+                poll_id,
+                channel_id,
+                question[:200],
+                # cap items, not the encoded string, so the JSON stays valid
+                json.dumps([str(option)[:200] for option in list(options)[:10]]),
+                creator[:100],
+                iso(),
+            ),
         )
 
     def set_poll_message(self, poll_id: str, ts: str) -> None:
@@ -1739,7 +1747,7 @@ class Database:
         return (
             self._execute(
                 "UPDATE dm_chats SET title = ? WHERE user_id = ? AND thread_ts = ?",
-                (title, user_id, thread_ts),
+                (title[:300], user_id, thread_ts),
             )
             > 0
         )
