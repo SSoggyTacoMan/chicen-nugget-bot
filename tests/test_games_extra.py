@@ -121,6 +121,7 @@ def test_no_game_hint_points_at_the_real_command(tmp_path):
     runtime.db = db
     try:
         assert "/nugget game new" in games.status("U1")
+        assert "wordle" in games.status("U1")
         assert "/nugget game new" in games.move("U1", "5")
     finally:
         runtime.db = old

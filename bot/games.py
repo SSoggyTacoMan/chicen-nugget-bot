@@ -340,7 +340,7 @@ def new_game(user_id: str, game: str | None = None) -> str:
 def status(user_id: str) -> str:
     state = _load(user_id)
     if not state:
-        return "no game running. start one with `/nugget game new <game>`."
+        return "no game running. start one: `/nugget game new <tictactoe|connect4|hangman|wordle|mastermind>`."
     game = state.get("game") or "tictactoe"
     if game not in GAMES:
         return "saved game is broken. start a new one."
@@ -356,7 +356,7 @@ def status(user_id: str) -> str:
 def move(user_id: str, raw_move: str) -> str:
     state = _load(user_id)
     if not state:
-        return "no game running. start one with `/nugget game new <game>`."
+        return "no game running. start one: `/nugget game new <tictactoe|connect4|hangman|wordle|mastermind>`."
     if state.get("done"):
         return "that game is over. start a new one."
     game = state.get("game") or "tictactoe"

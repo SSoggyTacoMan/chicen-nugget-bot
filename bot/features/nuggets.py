@@ -32,6 +32,18 @@ FACTS = (
     "nuggets pair well with pickles, hot honey, ranch, and chaos.",
     "if you drop a nugget, the five-second rule applies only to the brave.",
     "the best nugget is the one someone else ordered and you get to steal.",
+    "the world's largest chicken nugget weighed over 700 pounds, which is less impressive than it sounds.",
+    "nuggets are served in more than 100 countries, usually with a local dipping sauce.",
+    "the Maillard reaction that browns a nugget starts around 140°C, well before deep-frying temperatures.",
+    "a nugget's breading is often seasoned separately from the meat, so the crust carries the flavor.",
+    "some nuggets are made with whole muscle meat instead of ground meat, and you can usually tell by the texture.",
+    "the chicken nugget predates the Chicken McNugget by decades; Baker published his recipe in 1963.",
+    "nuggets travel well because the crust seals the inside; that is also why they reheat unevenly.",
+    "air-frying a nugget gets most of the crunch with a fraction of the oil.",
+    "the sauce-to-nugget ratio is measured in dips per bite, and experts agree more is better.",
+    "a nugget dropped in sauce is no longer a nugget; it is a dumpling with ambition.",
+    "the record for most nuggets eaten in one sitting belongs to competitive eating, where nobody wins.",
+    "nuggets were reportedly a favorite of several US presidents, which says something about the office.",
 )
 
 
