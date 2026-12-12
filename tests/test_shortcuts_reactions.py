@@ -33,6 +33,7 @@ def test_reaction_research_routes_to_agent():
     async def run():
         with patch("bot.features.agent._reaction_message", AsyncMock(return_value=("why is this failing", "9.0"))), \
              patch("bot.features.agent.user_retry_after", return_value=None), \
+             patch("bot.features.agent.dm_chats.conversation_for_channel", AsyncMock(return_value="ch:C1:9.0")), \
              patch("bot.features.agent.post", AsyncMock()) as mock_post:
             await on_reaction_added(event, client)
         runtime.agent.reply.assert_called_once()
@@ -100,6 +101,7 @@ def test_message_shortcut_runs_agent():
 
     async def run():
         with patch("bot.features.shortcuts.user_retry_after", return_value=None), \
+             patch("bot.features.shortcuts.dm_chats.conversation_for_channel", AsyncMock(return_value="ch:C1:19.0")), \
              patch("bot.features.shortcuts.post", AsyncMock()) as mock_post:
             await _run_shortcut(shortcut, client, "explain this:\n\n")
         runtime.agent.reply.assert_called_once()
