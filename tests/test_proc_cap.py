@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -252,8 +253,13 @@ class _FakeProc:
         self.returncode = -9
 
 
-def test_fallback_times_out_and_kills():
+def test_fallback_times_out_and_kills(monkeypatch):
+    import bot.utils.proc as proc_mod
     from bot.utils.proc import _communicate_fallback
+
+    # keep the post-kill drain bound short so the test is fast; the bound is
+    # what keeps a hung communicate() from stalling the caller after the kill
+    monkeypatch.setattr(proc_mod, "_KILL_GRACE_SECONDS", 0.2)
 
     async def hang(proc):
         await asyncio.sleep(60)
@@ -261,9 +267,13 @@ def test_fallback_times_out_and_kills():
 
     async def run():
         proc = _FakeProc(hang)
+        started = time.monotonic()
         out = await _communicate_fallback(proc, timeout=0.2, kill_group=True)
+        elapsed = time.monotonic() - started
         assert out.timed_out is True
         assert proc.returncode == -9
+        # 0.2s timeout + 0.2s grace, with slack for slow CI; never the 60s hang
+        assert elapsed < 5.0
 
     asyncio.run(run())
 
