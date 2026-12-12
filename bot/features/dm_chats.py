@@ -687,7 +687,7 @@ async def _use_chat(client, channel: str, user: str, text: str) -> None:
         client,
         channel,
         user,
-        f"now using *{row.get('title') or 'that chat'}*. reply in its thread, or just DM me.",
+        f"now using *{escape_mrkdwn(str(row.get('title') or 'that chat'))}*. reply in its thread, or just DM me.",
     )
 
 

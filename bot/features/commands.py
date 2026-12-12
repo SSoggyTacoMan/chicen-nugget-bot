@@ -1608,7 +1608,8 @@ async def cmd_todo(ack, command, client) -> None:
         lines = [f"*your tasks ({'all' if show_all else 'pending'}):*"]
         for t in tasks:
             box = ":white_check_mark:" if t["done"] else ":white_square:"
-            title = f"~{t['title']}~" if t["done"] else t["title"]
+            title = escape_mrkdwn(str(t["title"]))
+            title = f"~{title}~" if t["done"] else title
             lines.append(f"{box} `#{t['id']}` {title}")
         lines.append("\n_use `/nugget todo add <text>`, `/nugget todo done <id>`, `/nugget todo rm <id>`_")
         await _say(client, command, "\n".join(lines), ephemeral=True)

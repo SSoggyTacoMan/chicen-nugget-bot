@@ -9953,7 +9953,8 @@ class Toolbox:
             lines = [f"*your tasks ({'all' if show_all else 'pending'}):*"]
             for t in tasks:
                 box = ":white_check_mark:" if t["done"] else ":white_square:"
-                title = f"~{t['title']}~" if t["done"] else t["title"]
+                title = escape_mrkdwn(str(t["title"]))
+                title = f"~{title}~" if t["done"] else title
                 lines.append(f"{box} `#{t['id']}` {title}")
             return "\n".join(lines)
 

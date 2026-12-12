@@ -347,3 +347,26 @@ def test_router_new_commands():
 
     h_diag, _ = resolve("diagnostics")
     assert h_diag is not None
+
+
+def test_cmd_todo_list_escapes_task_titles(tmp_path):
+    db = Database(str(tmp_path / "test_todo_escape.db"))
+    db.init()
+    old = runtime.db
+    runtime.db = db
+    try:
+        db.add_task("U123", "ping <@U999> and <!channel>")
+        captured = []
+
+        async def mock_say(client, command, text, ephemeral=True):
+            captured.append(text)
+
+        with patch("bot.features.commands._say", new=mock_say):
+            asyncio.run(
+                cmd_todo(AsyncMock(), {"user_id": "U123", "channel_id": "C1", "text": ""}, AsyncMock())
+            )
+        out = captured[-1]
+        assert "<@U999>" not in out and "<!channel>" not in out
+        assert "&lt;@U999&gt;" in out and "&lt;!channel&gt;" in out
+    finally:
+        runtime.db = old
