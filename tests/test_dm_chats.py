@@ -515,3 +515,15 @@ def test_agent_secret_turn_skips_sqlite(tmp_path):
         if message.get("role") == "system"
     )
     db.close()
+
+
+def test_should_nudge_set_is_bounded():
+    from bot.features import dm_chats
+
+    dm_chats._nudged.clear()
+    for i in range(1500):
+        assert dm_chats.should_nudge("U1", f"t{i}") is True
+    assert len(dm_chats._nudged) <= 1000
+    # still functional after the sweep: the current key was re-added
+    assert dm_chats.should_nudge("U1", "t1499") is False
+    dm_chats._nudged.clear()

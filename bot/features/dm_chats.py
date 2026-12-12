@@ -216,6 +216,11 @@ def should_nudge(user_id: str, thread_ts: str) -> bool:
     if key in _nudged:
         return False
     _nudged.add(key)
+    if len(_nudged) > 1000:
+        # bounded so a long-running process doesn't accumulate one entry per
+        # user/thread it has ever nudged; worst case a nudge repeats
+        _nudged.clear()
+        _nudged.add(key)
     return True
 
 
