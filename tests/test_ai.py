@@ -3798,3 +3798,33 @@ def test_remember_caps_note_file_size(tmp_path, monkeypatch):
     # newest bullets survive, oldest were dropped
     assert "bullet number 49" in content
     assert "bullet number 0 " not in content
+
+
+def test_fetch_message_skips_oversized_bodies():
+    from bot.ai.tools import MAX_EMAIL_BYTES, _fetch_message
+
+    class FakeImap:
+        def __init__(self, size: int):
+            self.size = size
+            self.fetches: list[str] = []
+
+        def fetch(self, num, what):
+            self.fetches.append(what)
+            if "RFC822.SIZE" in what:
+                return "OK", [f"{num} (RFC822.SIZE {self.size})".encode()]
+            if "HEADER" in what:
+                return "OK", [(b"1", b"From: a@b.c\r\nSubject: big\r\n\r\n")]
+            return "OK", [(b"1", b"From: a@b.c\r\nSubject: small\r\n\r\nbody")]
+
+    small = FakeImap(1024)
+    msg, oversized = _fetch_message(small, "1")
+    assert oversized is False and msg is not None
+    assert any("RFC822)" in f for f in small.fetches)
+
+    big = FakeImap(MAX_EMAIL_BYTES + 1)
+    msg, oversized = _fetch_message(big, "1")
+    assert oversized is True
+    assert msg is not None and msg.get("Subject") == "big"
+    # the full body was never requested
+    assert not any(f == "(RFC822)" for f in big.fetches)
+    assert any("HEADER" in f for f in big.fetches)

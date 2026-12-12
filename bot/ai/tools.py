@@ -92,7 +92,7 @@ from bot.slack_api import (
 )
 from bot.utils import dice
 from bot.utils.proc import communicate_capped
-from bot.utils.text import disarm_broadcasts, escape_mrkdwn, extract_id, format_mrkdwn, inline_code
+from bot.utils.text import disarm_broadcasts, escape_mrkdwn, extract_id, format_mrkdwn, inline_code, redact_error
 from bot.utils.timeparse import format_when, parse_when
 from bot.utils.tz import tzinfo
 
@@ -546,6 +546,36 @@ def _extract_mime_body(msg: email.message.Message, max_len: int = 2000) -> str:
     return "\n".join(lines)[:max_len]
 
 
+# never download a whole message larger than this; headers only are fetched
+MAX_EMAIL_BYTES = 5_000_000
+
+
+def _fetch_message(client: Any, num: Any) -> tuple[Any, bool]:
+    """Fetch a message, skipping the body of oversized mail.
+
+    Returns (message, oversized). An oversized message comes back as headers
+    only, so a 100MB attachment never crosses the wire.
+    """
+    size = 0
+    try:
+        typ, size_data = client.fetch(num, "(RFC822.SIZE)")
+        if typ == "OK" and size_data and size_data[0]:
+            m = re.search(rb"RFC822\.SIZE (\d+)", size_data[0])
+            if m:
+                size = int(m.group(1))
+    except Exception:  # noqa: BLE001 - fall through to the plain fetch
+        size = 0
+    if size > MAX_EMAIL_BYTES:
+        typ, data = client.fetch(num, "(BODY.PEEK[HEADER])")
+        if typ == "OK" and data and isinstance(data[0], tuple):
+            return email.message_from_bytes(data[0][1]), True
+        return None, True
+    typ, data = client.fetch(num, "(RFC822)")
+    if typ == "OK" and data and isinstance(data[0], tuple):
+        return email.message_from_bytes(data[0][1]), False
+    return None, False
+
+
 def _sync_imap_op(
     host: str,
     port: int,
@@ -574,10 +604,9 @@ def _sync_imap_op(
             target_id = email_id or query
             if not target_id:
                 return _error("email_id is required to read email")
-            typ, data = client.fetch(target_id, "(RFC822)")
-            if typ != "OK" or not data or not data[0] or not isinstance(data[0], tuple):
+            msg, oversized = _fetch_message(client, target_id)
+            if msg is None:
                 return _error(f"email #{target_id} not found")
-            msg = email.message_from_bytes(data[0][1])
             info = {
                 "id": target_id,
                 "from": _decode_mime(msg.get("From")),
@@ -586,6 +615,8 @@ def _sync_imap_op(
                 "date": msg.get("Date"),
                 "body": _extract_mime_body(msg, max_len=4000),
             }
+            if oversized:
+                info["truncated"] = f"message is larger than {MAX_EMAIL_BYTES} bytes; only headers were fetched"
             return _json(info)
 
         if action == "search" and query:
@@ -610,22 +641,22 @@ def _sync_imap_op(
 
         emails = []
         for num in selected:
-            typ, fetch_data = client.fetch(num, "(RFC822)")
-            if typ == "OK" and fetch_data and isinstance(fetch_data[0], tuple):
-                msg = email.message_from_bytes(fetch_data[0][1])
-                emails.append(
-                    {
-                        "id": num.decode("ascii", errors="replace"),
-                        "from": _decode_mime(msg.get("From")),
-                        "subject": _decode_mime(msg.get("Subject")),
-                        "date": msg.get("Date"),
-                        "snippet": _extract_mime_body(msg, max_len=250),
-                    }
-                )
+            msg, oversized = _fetch_message(client, num)
+            if msg is not None:
+                entry = {
+                    "id": num.decode("ascii", errors="replace") if isinstance(num, bytes) else str(num),
+                    "from": _decode_mime(msg.get("From")),
+                    "subject": _decode_mime(msg.get("Subject")),
+                    "date": msg.get("Date"),
+                    "snippet": _extract_mime_body(msg, max_len=250),
+                }
+                if oversized:
+                    entry["truncated"] = True
+                emails.append(entry)
 
         return _json(emails)
     except Exception as exc:
-        return _error(f"imap error: {exc}")
+        return _error(f"imap error: {redact_error(str(exc), 200)}")
     finally:
         try:
             client.close()
