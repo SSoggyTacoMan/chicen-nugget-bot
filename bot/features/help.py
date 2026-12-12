@@ -25,7 +25,7 @@ from bot.slack_api import (
     react,
 )
 from bot.slack_canvas import CanvasError, parse_faq_html, read_canvas
-from bot.utils.text import disarm_broadcasts, extract_id, is_ignored_message
+from bot.utils.text import inline_code, disarm_broadcasts, extract_id, is_ignored_message
 
 logger = logging.getLogger(__name__)
 
@@ -136,7 +136,7 @@ async def cmd_faq(ack, command, client) -> None:
             )
             return
         lines = [f"*FAQ · {len(rows)} entries*"]
-        lines += [f"• `{row['id']}` {row['question'][:120]}" for row in rows]
+        lines += [f"• `{row['id']}` {inline_code(str(row['question'])[:120])}" for row in rows]
         await post_ephemeral(client, channel_id, user_id, "\n".join(lines))
         return
 

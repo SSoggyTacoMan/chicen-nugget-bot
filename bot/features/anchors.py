@@ -18,7 +18,7 @@ from bot.db import iso, utcnow
 from bot.features.access import admin_channel_id
 from bot.runtime import runtime
 from bot.slack_api import all_channels, post, post_ephemeral, update
-from bot.utils.text import disarm_broadcasts, extract_id
+from bot.utils.text import escape_mrkdwn, disarm_broadcasts, extract_id
 
 logger = logging.getLogger(__name__)
 
@@ -143,7 +143,8 @@ def _review_blocks(
     proposal: dict[str, Any], approvers: list[str], required: int, days: int
 ) -> list[dict[str, Any]]:
     text = str(proposal.get("text") or "")
-    preview = text if len(text) <= 1800 else text[:1799] + "…"
+    # the proposal text is arbitrary user input in a channel message; escape it
+    preview = escape_mrkdwn(text if len(text) <= 1800 else text[:1799] + "…")
     return [
         {
             "type": "header",
