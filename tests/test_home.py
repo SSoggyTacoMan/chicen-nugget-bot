@@ -155,7 +155,6 @@ def test_operator_home_separates_admin_tools(tmp_path):
         for element in block.get("elements", [])
     ]
     action_ids = {element.get("action_id") for element in elements}
-    assert "nugget_home_behavior" not in action_ids
     assert "nugget_home_setup_more" in action_ids
     assert "nugget_home_status" in action_ids
 
@@ -1344,5 +1343,79 @@ def test_home_weather_errors_use_the_short_ttl(monkeypatch):
         assert await home._weather_line(settings) is None
         assert calls == 2
         home._WEATHER_CACHE.clear()
+
+    asyncio.run(main())
+
+
+def _home_elements(blocks):
+    found = []
+    for block in blocks:
+        found.extend(block.get("elements", []))
+        if block.get("accessory"):
+            found.append(block["accessory"])
+    return found
+
+
+def test_home_behavior_card_is_admin_only(tmp_path):
+    db = _db(tmp_path)
+    ids = {e.get("action_id") for e in _home_elements(home.build_home(db, _settings(), "U1"))}
+    assert not ids & {"nugget_home_behavior", "nugget_home_gag", "nugget_home_identity"}
+
+    blocks = home.build_home(db, _settings(), "U1", can_configure=True)
+    assert len(blocks) <= 50
+    elements = {e.get("action_id"): e for e in _home_elements(blocks)}
+    assert {"nugget_home_behavior", "nugget_home_gag", "nugget_home_identity"} <= set(elements)
+    assert "nugget_home_stop" in elements  # footer controls survive the 50-block cap
+    assert elements["nugget_home_gag"]["initial_option"]["value"] == "follow"
+    assert elements["nugget_home_identity"]["initial_option"]["value"] == "bot"
+
+    db.kv_set("config:unsubscribe_gag", "off")
+    db.kv_set("config:nonai_identity", "boi")
+    db.kv_set("config:ambient_ai", "false")
+    elements = {
+        e.get("action_id"): e
+        for e in _home_elements(home.build_home(db, _settings(), "U1", can_configure=True))
+    }
+    assert elements["nugget_home_gag"]["initial_option"]["value"] == "off"
+    assert elements["nugget_home_identity"]["initial_option"]["value"] == "boi"
+    checked = {o["value"] for o in elements["nugget_home_behavior"]["initial_options"]}
+    assert "ambient_ai" not in checked and "recaps" in checked
+
+
+def test_home_gag_and_identity_selects_write_config(tmp_path):
+    async def main():
+        db = _db(tmp_path)
+        old = (runtime.db, runtime.settings)
+        settings = _settings()
+        settings.owner_user_id = "U_OWNER"
+        settings.is_admin.return_value = True
+        runtime.db, runtime.settings = db, settings
+        try:
+            client = AsyncMock()
+
+            def body(user, action_id, value):
+                return {
+                    "user": {"id": user},
+                    "actions": [{"action_id": action_id, "selected_option": {"value": value}}],
+                }
+
+            await home.on_home_gag(AsyncMock(), body("U1", "nugget_home_gag", "on"), client)
+            await home.on_home_identity(AsyncMock(), body("U1", "nugget_home_identity", "boi"), client)
+            assert db.kv_get("config:unsubscribe_gag") == "on"
+            assert db.kv_get("config:nonai_identity") == "boi"
+            assert client.views_publish.await_count == 2
+
+            # Junk values and wrong action ids are ignored.
+            await home.on_home_gag(AsyncMock(), body("U1", "nugget_home_gag", "banana"), client)
+            await home.on_home_identity(AsyncMock(), body("U1", "nugget_home_gag", "bot"), client)
+            assert db.kv_get("config:unsubscribe_gag") == "on"
+            assert db.kv_get("config:nonai_identity") == "boi"
+
+            # Non-admins can't change them.
+            settings.is_admin.return_value = False
+            await home.on_home_gag(AsyncMock(), body("U2", "nugget_home_gag", "off"), client)
+            assert db.kv_get("config:unsubscribe_gag") == "on"
+        finally:
+            runtime.db, runtime.settings = old
 
     asyncio.run(main())
