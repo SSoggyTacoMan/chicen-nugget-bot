@@ -469,8 +469,8 @@ def load_settings() -> Settings:
         ai_jev_fallback_models=_list("AI_JEV_FALLBACK_MODELS"),
         ai_router_supports_tools=_bool("AI_ROUTER_SUPPORTS_TOOLS", False),
         ai_router_model_tools=_str("AI_ROUTER_MODEL_TOOLS"),
-        ai_max_tokens=_int("AI_MAX_TOKENS", 1200),
-        ai_history_limit=_int("AI_HISTORY_LIMIT", 24),
+        ai_max_tokens=max(1, min(65536, _int("AI_MAX_TOKENS", 1200))),
+        ai_history_limit=max(1, min(500, _int("AI_HISTORY_LIMIT", 24))),
         ai_channels=frozenset(_list("AI_CHANNELS", ("*",))),
         ai_allow_admins=_bool("AI_ALLOW_ADMINS", True),
         ai_rate_limit_per_minute=max(0, _int("AI_RATE_LIMIT_PER_MINUTE", 12)),
@@ -493,7 +493,7 @@ def load_settings() -> Settings:
         ai_ambient_cooldown=max(0, _int("AI_AMBIENT_COOLDOWN", 120)),
         ai_thread_cooldown=max(0, _int("AI_THREAD_COOLDOWN", 120)),
         ai_thread_summary_channels=frozenset(_list("AI_THREAD_SUMMARY_CHANNELS")),
-        thread_summary_max_messages=max(100, _int("THREAD_SUMMARY_MAX_MESSAGES", 2000)),
+        thread_summary_max_messages=max(100, min(5000, _int("THREAD_SUMMARY_MAX_MESSAGES", 2000))),
         thread_summary_chunk_chars=max(
             4_000, _int("THREAD_SUMMARY_CHUNK_CHARS", 14_000)
         ),
@@ -601,7 +601,7 @@ def load_settings() -> Settings:
         or "https://github.com/SSoggyTacoMan/chicen-nugget-bot",
         github_username=_str("GITHUB_USERNAME") or None,
         imap_host=_str("IMAP_HOST") or None,
-        imap_port=_int("IMAP_PORT", 993),
+        imap_port=max(1, min(65535, _int("IMAP_PORT", 993))),
         imap_user=_str("IMAP_USER") or None,
         imap_password=_str("IMAP_PASSWORD") or None,
         google_access_token=_str("GOOGLE_ACCESS_TOKEN") or None,

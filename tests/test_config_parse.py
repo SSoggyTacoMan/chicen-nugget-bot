@@ -20,6 +20,28 @@ def test_float_rejects_nan_and_inf(monkeypatch):
         assert _float("TEST_FLOAT_X", 0.5) == 0.5, bad
 
 
+def test_numeric_limits_are_clamped(monkeypatch):
+    from bot.config import load_settings
+
+    monkeypatch.setenv("AI_MAX_TOKENS", "99999999")
+    monkeypatch.setenv("AI_HISTORY_LIMIT", "99999999")
+    monkeypatch.setenv("THREAD_SUMMARY_MAX_MESSAGES", "-50")
+    monkeypatch.setenv("IMAP_PORT", "0")
+    s = load_settings()
+    assert s.ai_max_tokens == 65536
+    assert s.ai_history_limit == 500
+    assert s.thread_summary_max_messages == 100
+    assert s.imap_port == 1
+
+    monkeypatch.setenv("AI_MAX_TOKENS", "0")
+    monkeypatch.setenv("AI_HISTORY_LIMIT", "-3")
+    monkeypatch.setenv("IMAP_PORT", "70000")
+    s = load_settings()
+    assert s.ai_max_tokens == 1
+    assert s.ai_history_limit == 1
+    assert s.imap_port == 65535
+
+
 def test_every_config_env_var_is_documented_in_env_example():
     import re
     from pathlib import Path
