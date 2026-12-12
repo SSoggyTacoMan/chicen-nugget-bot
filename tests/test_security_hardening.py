@@ -275,6 +275,24 @@ def test_api_request_writes_need_confirmation():
             resp.json.return_value = {}
             return resp
 
+        def stream(self, method, url, **kwargs):
+            Client.calls.append(method)
+
+            class _Stream:
+                status_code = 200
+                is_success = True
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *exc):
+                    return False
+
+                async def aiter_bytes(self):
+                    yield b"{}"
+
+            return _Stream()
+
     box = Toolbox(MagicMock())
     db = MagicMock()
     db.kv_get.return_value = "tok"

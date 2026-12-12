@@ -10135,30 +10135,38 @@ class Toolbox:
         }
         try:
             async with httpx.AsyncClient(timeout=20.0) as http:
-                response = await http.request(
+                # stream and cap while reading: a non-streaming request would
+                # buffer the whole body before the size check below
+                async with http.stream(
                     method,
                     url,
                     params=query or None,
                     json=body if method != "GET" else None,
                     headers=headers,
-                )
+                ) as response:
+                    status = response.status_code
+                    ok = response.is_success
+                    buf = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        buf.extend(chunk)
+                        if len(buf) > MAX_API_RESPONSE_BYTES:
+                            return _error(
+                                f"{preset['label']} response is too large "
+                                f"(max {MAX_API_RESPONSE_BYTES} bytes)"
+                            )
+                    content = bytes(buf)
         except Exception as exc:  # noqa: BLE001
             return _error(f"{preset['label']} request failed: {exc}")
 
-        content = getattr(response, "content", b"") or b""
-        if len(content) > MAX_API_RESPONSE_BYTES:
-            return _error(
-                f"{preset['label']} response is too large (max {MAX_API_RESPONSE_BYTES} bytes)"
-            )
         try:
-            parsed = response.json()
+            parsed = json.loads(content.decode("utf-8", errors="replace"))
         except ValueError:
-            parsed = response.text[:MAX_TOOL_RESULT]
+            parsed = content.decode("utf-8", errors="replace")[:MAX_TOOL_RESULT]
         return _json(
             {
                 "service": preset["label"],
-                "status": response.status_code,
-                "ok": response.is_success,
+                "status": status,
+                "ok": ok,
                 "body": parsed,
             }
         )
