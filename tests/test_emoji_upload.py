@@ -444,7 +444,11 @@ def test_image_link_is_fetched_from_the_checked_address(monkeypatch):
 
     def handler(request):
         seen.append(request)
-        return httpx.Response(200, content=_png())
+        return httpx.Response(
+            200,
+            content=_png(),
+            extensions={"network_stream": _FakeStream(("93.184.216.34", 443))},
+        )
 
     _mock_http(monkeypatch, handler)
     calls = _fake_dns(monkeypatch, {"images.example": ["93.184.216.34"]})
@@ -472,7 +476,11 @@ def test_redirect_to_a_private_address_is_refused(monkeypatch):
 
     def handler(request):
         seen.append(request)
-        return httpx.Response(302, headers={"location": "http://inside.example/secret.png"})
+        return httpx.Response(
+            302,
+            headers={"location": "http://inside.example/secret.png"},
+            extensions={"network_stream": _FakeStream(("93.184.216.34", 443))},
+        )
 
     _mock_http(monkeypatch, handler)
     _fake_dns(
@@ -517,3 +525,35 @@ def test_connection_to_the_checked_peer_is_allowed(monkeypatch):
     _mock_http(monkeypatch, handler)
     _fake_dns(monkeypatch, {"images.example": ["93.184.216.34"]})
     assert asyncio.run(emoji_upload.download_url("https://images.example/a.png"))
+
+
+@pytest.mark.parametrize(
+    "extensions",
+    [
+        {},
+        {"network_stream": _FakeStream(None)},
+        {"network_stream": _FakeStream(("not-an-ip", 443))},
+    ],
+)
+def test_unreadable_peer_is_refused(monkeypatch, extensions):
+    def handler(request):
+        return httpx.Response(200, content=_png(), extensions=extensions)
+
+    _mock_http(monkeypatch, handler)
+    _fake_dns(monkeypatch, {"images.example": ["93.184.216.34"]})
+    with pytest.raises(emoji_upload.EmojiUploadError, match="couldn't confirm"):
+        asyncio.run(emoji_upload.download_url("https://images.example/a.png"))
+
+
+def test_peer_lookup_that_raises_is_refused(monkeypatch):
+    class Broken:
+        def get_extra_info(self, name):
+            raise RuntimeError("closed")
+
+    def handler(request):
+        return httpx.Response(200, content=_png(), extensions={"network_stream": Broken()})
+
+    _mock_http(monkeypatch, handler)
+    _fake_dns(monkeypatch, {"images.example": ["93.184.216.34"]})
+    with pytest.raises(emoji_upload.EmojiUploadError, match="couldn't confirm"):
+        asyncio.run(emoji_upload.download_url("https://images.example/a.png"))

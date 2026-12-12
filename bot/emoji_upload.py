@@ -386,25 +386,22 @@ async def _public_address(host: str) -> str:
 
 
 def _check_peer(resp: httpx.Response, expected: str) -> None:
-    """Refuse a response whose connection ended up anywhere but ``expected``.
+    """Refuse a response unless its socket peer is exactly ``expected``.
 
-    The request already targets the checked address literally, so this is a
-    second guard: it reads the socket's real peer before any body is read.
+    The request already targets the checked address literally; this reads the
+    connection's real peer before any redirect is followed or body is read,
+    and fails closed when the peer can't be read.
     """
+    unconfirmed = "couldn't confirm where that link connected."
     stream = resp.extensions.get("network_stream")
     if stream is None:
-        return
+        raise EmojiUploadError(unconfirmed)
     try:
         peer = stream.get_extra_info("server_addr")
-    except Exception:  # noqa: BLE001
-        peer = None
-    if not peer:
-        return
-    try:
         peer_ip = ipaddress.ip_address(peer[0])
-    except (ValueError, TypeError, IndexError):
-        raise EmojiUploadError("couldn't confirm where that link connected.") from None
-    if _blocked_address(peer_ip) or str(peer_ip) != str(ipaddress.ip_address(expected)):
+    except Exception:  # noqa: BLE001
+        raise EmojiUploadError(unconfirmed) from None
+    if _blocked_address(peer_ip) or peer_ip != ipaddress.ip_address(expected):
         raise EmojiUploadError("that link points at a private address.")
 
 
