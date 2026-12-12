@@ -398,6 +398,12 @@ def test_rules_for_disabled_groups_can_still_be_removed(env, monkeypatch):
     ack = AsyncMock()
     asyncio.run(ping_police.cmd_pingpolice(ack, _command("add @old"), env.client))
     assert "couldn't find" in replies[-1]
+    # add rechecks a disabled group even by id or mention, though it has a rule.
+    asyncio.run(ping_police.cmd_pingpolice(ack, _command("add S0OLDGRP1 hi"), env.client))
+    assert "couldn't find" in replies[-1]
+    asyncio.run(ping_police.cmd_pingpolice(ack, _command("add <!subteam^S0OLDGRP1|@old>"), env.client))
+    assert "couldn't find" in replies[-1]
+    assert env.db.ping_rule("C1", "S0OLDGRP1")["message"] is None
     asyncio.run(ping_police.cmd_pingpolice(ack, _command("off S0OLDGRP1"), env.client))
     assert "is off here" in replies[-1]
     asyncio.run(ping_police.cmd_pingpolice(ack, _command("remove @old"), env.client))

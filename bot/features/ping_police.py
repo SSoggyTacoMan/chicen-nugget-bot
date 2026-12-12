@@ -446,8 +446,8 @@ async def resolve_target(
         return CHANNEL_TARGET
     match = SUBTEAM_RE.fullmatch(token)
     if match:
-        return match.group(1)
-    if token in known:
+        token = match.group(1)
+    if token in known and not active_only:
         return token
     groups = await _group_list()
     if active_only:
