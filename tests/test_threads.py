@@ -45,7 +45,8 @@ def test_mention_and_thread_markers_are_recognized():
 def test_register_wires_message_and_buttons():
     app = FakeApp()
     threads.register(app)
-    assert app.events["message"] is threads.on_message
+    # handlers.on_message calls threads.on_message; Bolt runs one listener per event.
+    assert "message" not in app.events
     assert app.actions["send_thread_msg"] is threads.on_send_thread_msg
     assert app.actions["dismiss_thread_msg"] is threads.on_dismiss_thread_msg
 

@@ -28,7 +28,8 @@ def wants_thread_anchor(text: str) -> bool:
 
 
 def register(app) -> None:
-    app.event("message")(on_message)
+    # on_message is called by handlers.on_message: Bolt runs only one
+    # listener per event.
     app.action("send_thread_msg")(on_send_thread_msg)
     app.action("dismiss_thread_msg")(on_dismiss_thread_msg)
 
