@@ -60,7 +60,7 @@ async def cmd_ask(ack, command, client) -> None:
     await ack()
     channel = command["channel_id"]
     user = command["user_id"]
-    question = (command.get("text") or "").strip()
+    question = (command.get("text") or "").strip()[:8000]
     if not await _ai_ready(client, channel, user):
         return
     if not _ai_allowed(channel, user):
@@ -832,9 +832,11 @@ def _parse_imagine(text: str) -> tuple[str, str]:
             ratio = value
     match = re.search(r"--ratio\s+(\d{1,2}:\d{1,2})", prompt)
     if match:
-        ratio = match.group(1)
+        candidate = match.group(1)
+        if candidate in {"1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"}:
+            ratio = candidate
         prompt = prompt[: match.start()] + prompt[match.end() :]
-    return prompt.strip(), ratio
+    return prompt.strip()[:4000], ratio
 
 
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
