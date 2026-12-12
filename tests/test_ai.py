@@ -21,6 +21,20 @@ def test_rate_limiter_disabled():
         assert limiter.allow("U1") == (True, 0)
 
 
+def test_rate_limiter_sweeps_stale_keys():
+    limiter = RateLimiter(1, window_seconds=60)
+    limiter._SWEEP_THRESHOLD = 8  # shrink for the test
+    for i in range(10):
+        assert limiter.allow(f"U{i}", now=float(i))[0] is True
+    # all hits are within the window, nothing to sweep yet
+    assert len(limiter._hits) == 10
+    # one more key past the threshold with an old hit present sweeps the stale ones
+    assert limiter.allow("U_late", now=1000.0)[0] is True
+    assert "U0" not in limiter._hits
+    assert "U_late" in limiter._hits
+    assert len(limiter._hits) <= 2
+
+
 def test_parse_imagine_flags():
     assert _parse_imagine("a nugget astronaut --wide") == ("a nugget astronaut", "16:9")
     assert _parse_imagine("a nugget castle --tall") == ("a nugget castle", "9:16")

@@ -95,11 +95,11 @@ def _blocks(poll: dict[str, Any], counts: list[int], total: int) -> list[dict[st
                 }
             )
 
-    footer = f"{total} vote{'s' if total != 1 else ''}"
+    footer = f"`#{poll['id']}` · {total} vote{'s' if total != 1 else ''}"
     if poll.get("closed"):
         footer += " · poll closed"
     else:
-        footer += " · click an option to vote, click another to change it"
+        footer += " · click an option to vote, click another to change it · `/nugget pollclose #" + poll["id"] + "` to close"
     blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": footer}]})
     return blocks
 

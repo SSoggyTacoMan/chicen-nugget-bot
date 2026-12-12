@@ -52,7 +52,9 @@ def test_bar_and_blocks_render_counts_and_buttons():
     assert "pizza: *1* (33%)" in blocks[1]["text"]["text"]
     buttons = [element for block in blocks if block["type"] == "actions" for element in block["elements"]]
     assert [button["action_id"] for button in buttons] == ["poll_vote_0", "poll_vote_1", "poll_unvote"]
-    assert blocks[-1]["elements"][0]["text"] == "3 votes · click an option to vote, click another to change it"
+    assert blocks[-1]["elements"][0]["text"] == (
+        "`#abc` · 3 votes · click an option to vote, click another to change it · `/nugget pollclose #abc` to close"
+    )
 
     no_votes = polls._blocks(poll, [], 0)
     action_blocks = [block for block in no_votes if block["type"] == "actions"]
