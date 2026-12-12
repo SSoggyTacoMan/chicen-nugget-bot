@@ -35,6 +35,15 @@ def test_unknown_subcommand():
     assert rest == "nonsense"
 
 
+def test_dice_and_pick_aliases():
+    handler, rest = router.resolve("dice 2d6")
+    assert handler is router.cmd_roll
+    assert rest == "2d6"
+    handler, rest = router.resolve("pick a | b")
+    assert handler is router.cmd_choose
+    assert rest == "a | b"
+
+
 def test_every_subcommand_is_callable():
     assert router.SUBCOMMANDS
     for name, handler in router.SUBCOMMANDS.items():
