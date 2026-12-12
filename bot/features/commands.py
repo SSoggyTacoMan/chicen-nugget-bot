@@ -36,7 +36,7 @@ from bot.slack_api import (
     user_info,
 )
 from bot.utils import dice
-from bot.utils.text import display_name, escape_mrkdwn, extract_id, inline_code
+from bot.utils.text import display_name, escape_mrkdwn, extract_id, inline_code, redact_error
 from bot.utils.timeparse import parse_when
 from bot.utils.tz import tzinfo
 
@@ -502,7 +502,9 @@ async def cmd_emoji(ack, command, client) -> None:
                 reaction_client=runtime.client if not is_dm else None,
             )
         except emoji_export.EmojiExportError as exc:
-            await _say(client, command, f":x: {escape_mrkdwn(str(exc))}", ephemeral=not is_dm)
+            await _say(
+                client, command, f":x: {escape_mrkdwn(redact_error(str(exc)))}", ephemeral=not is_dm
+            )
         except Exception:
             logger.exception("emoji export failed for %s", name)
             await _say(

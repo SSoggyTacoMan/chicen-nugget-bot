@@ -7,7 +7,7 @@ import logging
 from typing import Any
 
 from bot.ai import mcp
-from bot.utils.text import escape_mrkdwn, inline_code
+from bot.utils.text import escape_mrkdwn, inline_code, redact_error
 from bot.runtime import runtime
 from bot.slack_api import post_ephemeral
 
@@ -120,7 +120,9 @@ async def cmd_mcp(ack, command, client) -> None:
         try:
             server_id = db.add_mcp_server(name, url, created_by=user_id)
         except Exception as exc:  # noqa: BLE001
-            await post_ephemeral(client, channel_id, user_id, f"could not add it: {escape_mrkdwn(str(exc))}")
+            await post_ephemeral(
+                client, channel_id, user_id, f"could not add it: {escape_mrkdwn(redact_error(str(exc)))}"
+            )
             return
         if len(parts) > 2:
             db.kv_set(token_key(server_id), parts[2])

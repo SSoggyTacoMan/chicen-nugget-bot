@@ -16,7 +16,7 @@ import httpx
 
 from bot.runtime import runtime
 from bot.slack_api import post_ephemeral, user_info
-from bot.utils.text import disarm_broadcasts, escape_mrkdwn
+from bot.utils.text import disarm_broadcasts, escape_mrkdwn, redact_error
 from bot.utils.tz import tzinfo
 
 logger = logging.getLogger(__name__)
@@ -252,7 +252,7 @@ async def cmd_huddle(ack, command, client) -> None:
             lines = await fetch_transcript(http, token, cookie, huddle)
     except HuddleError as exc:
         await post_ephemeral(
-            client, channel, user, f"couldn't read the huddle: {escape_mrkdwn(str(exc))}"
+            client, channel, user, f"couldn't read the huddle: {escape_mrkdwn(redact_error(str(exc)))}"
         )
         return
     except Exception:
