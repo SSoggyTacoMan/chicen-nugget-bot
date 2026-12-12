@@ -400,3 +400,28 @@ def test_requester_is_written_before_slack_is_called(tmp_path, monkeypatch):
     assert seen["rows"][0]["status"] == "pending"
     assert seen["rows"][0]["user_id"] == "U_GUEST"
     assert db.emoji_uploads()[0]["status"] == "added"
+
+
+def test_gif_whose_canvas_grows_is_counted_by_real_frame_size(monkeypatch):
+    from PIL import GifImagePlugin
+
+    palette = [0, 0, 0, 255, 0, 0, 0, 255, 0] + [0] * (768 - 9)
+
+    def frame(size, color):
+        image = Image.new("P", size, color)
+        image.putpalette(palette)
+        return image
+
+    first = frame((8, 8), 0)
+    header, _ = GifImagePlugin.getheader(first)
+    raw = b"".join(
+        header
+        + GifImagePlugin.getdata(first)
+        + GifImagePlugin.getdata(frame((600, 600), 1))
+        + GifImagePlugin.getdata(frame((600, 600), 2))
+        + [b";"]
+    )
+    # The first frame alone is 8x8; the later ones push past this limit.
+    monkeypatch.setattr(emoji_upload, "MAX_DECODED_PIXELS", 100_000)
+    with pytest.raises(emoji_upload.EmojiUploadError, match="too large"):
+        emoji_upload.prepare_image(raw)

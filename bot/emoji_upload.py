@@ -227,7 +227,13 @@ def prepare_image(raw: bytes) -> PreparedImage:
     durations: list[int] = []
     default_duration = int(image.info.get("duration") or 100)
     target = _fit(image.size, EMOJI_SIZE)
+    decoded = 0
     for frame in ImageSequence.Iterator(image):
+        # A gif's canvas can grow on later frames, so count each frame's real
+        # size before converting it, not just the first frame's.
+        decoded += frame.width * frame.height
+        if decoded > MAX_DECODED_PIXELS:
+            raise EmojiUploadError("that gif is too large to turn into an emoji. try a smaller one.")
         frames.append(frame.convert("RGBA").resize(target, Image.LANCZOS))
         durations.append(int(frame.info.get("duration") or default_duration) or 100)
     loop = int(image.info.get("loop", 0) or 0)
