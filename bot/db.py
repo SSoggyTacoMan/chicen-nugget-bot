@@ -2132,7 +2132,7 @@ class Database:
             "INSERT INTO snippets (name, body, created_by, created_at, updated_at) "
             "VALUES (?, ?, ?, ?, ?) ON CONFLICT(name) DO UPDATE SET "
             "body = excluded.body, updated_at = excluded.updated_at",
-            (name, body, created_by or "", iso(), iso()),
+            (name[:100], body[:8000], (created_by or "")[:100], iso(), iso()),
         )
 
     def snippet(self, name: str) -> dict[str, Any] | None:

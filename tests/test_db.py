@@ -342,3 +342,9 @@ def test_user_content_stores_are_length_capped(tmp_path):
 
     db.set_ping_rule("C1", "S0123456789", "m" * 9000, created_by="U1")
     assert len(db.ping_rule("C1", "S0123456789")["message"]) == 1000
+
+    db.add_snippet("n" * 9000, "b" * 9000, created_by="U" * 9000)
+    row = db._one("SELECT name, body, created_by FROM snippets WHERE name = ?", ("n" * 100,))
+    assert len(row["name"]) == 100
+    assert len(row["body"]) == 8000
+    assert len(row["created_by"]) == 100
