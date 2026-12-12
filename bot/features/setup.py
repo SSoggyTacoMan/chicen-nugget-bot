@@ -1040,7 +1040,7 @@ def _google_credentials_modal() -> dict[str, Any]:
             f"<{API_ENABLE_URLS['analytics']}|Analytics>.\n"
             "5. paste both values below\n\n"
             "*Desktop app* clients need no redirect URI: "
-            f"`{redirect}` works as-is, and Google shows no field for it.\n"
+            f"`{inline_code(str(redirect))}` works as-is, and Google shows no field for it.\n"
             "testing mode works, but Google expires test-user grants after 7 days, so expect to "
             "rerun `/nugget setup google link` weekly. if your console offers *Personal* as a user "
             "type, pick that instead: no verification and no weekly expiry."
@@ -1142,7 +1142,7 @@ async def _send_google_link(client, user_id: str) -> tuple[bool, str]:
             "elements": [
                 {
                     "type": "mrkdwn",
-                    "text": f"redirect URI: `{redirect}` · scopes: calendar, gmail, drive, tasks, contacts, search console, analytics",
+                    "text": f"redirect URI: `{inline_code(str(redirect))}` · scopes: calendar, gmail, drive, tasks, contacts, search console, analytics",
                 }
             ],
         },
@@ -1220,7 +1220,7 @@ async def _complete_google_code(client, user_id: str, raw: str) -> str:
         if "redirect_uri_mismatch" in detail:
             return (
                 "Google rejected the redirect URI. leave it at "
-                f"`{redirect}`: a Desktop app client needs no console entry, and a Web "
+                f"`{inline_code(str(redirect))}`: a Desktop app client needs no console entry, and a Web "
                 "application client needs that exact URL under Authorized redirect URIs."
             )
         return f"google setup failed: {exc}"

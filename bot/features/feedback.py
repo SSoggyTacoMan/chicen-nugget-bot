@@ -18,6 +18,7 @@ from bot.db import Database, iso, utcnow
 from bot.runtime import runtime
 from bot.slack_api import post_ephemeral
 from bot.utils.text import escape_mrkdwn
+from bot.utils.text import inline_code
 from bot.utils.text import disarm_broadcasts
 
 logger = logging.getLogger(__name__)
@@ -200,7 +201,7 @@ def format_quality(db: Database | None, days: int = 7) -> str:
     if counts:
         top = sorted(counts.items(), key=lambda item: item[1], reverse=True)[:5]
         lines.append(
-            "• top tools: " + ", ".join(f"`{name}` ×{count}" for name, count in top)
+            "• top tools: " + ", ".join(f"`{inline_code(str(name))}` ×{count}" for name, count in top)
         )
 
     recent_negative = [row for row in ratings if int(row["rating"]) < 0][:3]

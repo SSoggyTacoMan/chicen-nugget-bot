@@ -297,7 +297,7 @@ async def cmd_anchor(ack, command, client) -> None:
         for anchor in anchors:
             state = "on" if anchor.get("enabled") else "off"
             preview = " ".join(str(anchor.get("text") or "").split())[:100]
-            lines.append(f"• <#{anchor['channel_id']}> · `{state}` · {preview}")
+            lines.append(f"• <#{anchor['channel_id']}> · `{state}` · {escape_mrkdwn(preview)}")
             proposal = db.pending_anchor_proposal(str(anchor["channel_id"]))
             if proposal:
                 count = db.anchor_approval_count(int(proposal["id"]))

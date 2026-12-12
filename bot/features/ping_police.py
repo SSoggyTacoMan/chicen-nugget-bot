@@ -34,7 +34,7 @@ from bot.features import mutes
 from bot.features.bans import is_banned
 from bot.runtime import runtime
 from bot.slack_api import error_code, post_ephemeral, usergroup_members
-from bot.utils.text import disarm_broadcasts
+from bot.utils.text import disarm_broadcasts, inline_code
 
 logger = logging.getLogger(__name__)
 
@@ -616,7 +616,7 @@ async def cmd_pingpolice(ack, command, client) -> None:
             await say("use `/nugget pingpolice add @group [message]` or `add channel [message]`.")
             return
         if target is None:
-            await say(f"couldn't find a user group called `{token}`.")
+            await say(f"couldn't find a user group called `{inline_code(str(token))}`.")
             return
         message = message.strip()
         if len(message) > MAX_MESSAGE:

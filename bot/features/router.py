@@ -11,6 +11,8 @@ which one gets the command payload.
 from __future__ import annotations
 
 import difflib
+
+from bot.utils.text import inline_code
 import re
 from collections.abc import Awaitable, Callable
 
@@ -403,7 +405,7 @@ async def cmd_router(ack, command, client) -> None:
             client,
             command["channel_id"],
             command["user_id"],
-            f"unknown subcommand `{rest.split()[0]}`. try `/nugget help`.",
+            f"unknown subcommand `{inline_code(rest.split()[0])}`. try `/nugget help`.",
         )
         return
 

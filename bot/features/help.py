@@ -154,7 +154,7 @@ async def cmd_faq(ack, command, client) -> None:
             question.strip(), answer.strip(), created_by=user_id
         )
         await post_ephemeral(
-            client, channel_id, user_id, f"added FAQ entry `{faq_id}`."
+            client, channel_id, user_id, f"added FAQ entry `{inline_code(str(faq_id))}`."
         )
         return
 
@@ -167,9 +167,9 @@ async def cmd_faq(ack, command, client) -> None:
             )
             return
         if db.delete_faq(faq_id):
-            await post_ephemeral(client, channel_id, user_id, f"removed FAQ entry `{faq_id}`.")
+            await post_ephemeral(client, channel_id, user_id, f"removed FAQ entry `{inline_code(str(faq_id))}`.")
         else:
-            await post_ephemeral(client, channel_id, user_id, f"no FAQ entry `{faq_id}`.")
+            await post_ephemeral(client, channel_id, user_id, f"no FAQ entry `{inline_code(str(faq_id))}`.")
         return
 
     if action == "clear":
@@ -211,7 +211,7 @@ async def cmd_faq(ack, command, client) -> None:
             client,
             channel_id,
             user_id,
-            f"imported {len(entries)} FAQ entries from `{canvas_id}`.",
+            f"imported {len(entries)} FAQ entries from `{inline_code(str(canvas_id))}`.",
         )
         return
 
@@ -299,7 +299,7 @@ async def cmd_helpchannel(ack, command, client) -> None:
         target = await _resolve_channel(client, rest.split()[0])
         if not target:
             await post_ephemeral(
-                client, channel_id, user_id, f"could not find channel `{rest.split()[0]}`."
+                client, channel_id, user_id, f"could not find channel `{inline_code(rest.split()[0])}`."
             )
             return
         removed = db.remove_help_channel(target)

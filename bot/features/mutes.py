@@ -12,6 +12,8 @@ Inspired by noodle's "shut up noodle" thread/channel mute
 from __future__ import annotations
 
 import logging
+
+from bot.utils.text import inline_code
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -71,7 +73,7 @@ def describe(db: Any, limit: int = 20) -> str:
         place = str(row.get("place") or "")
         kind = str(row.get("kind") or "channel")
         if kind == "thread":
-            lines.append(f"• thread `{place}`")
+            lines.append(f"• thread `{inline_code(place)}`")
         else:
             lines.append(f"• <#{place}>")
     if len(rows) > limit:

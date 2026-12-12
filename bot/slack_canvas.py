@@ -19,6 +19,7 @@ from slack_sdk.errors import SlackApiError
 
 from bot.slack_api import error_code, is_slack_file_url
 from bot.utils.text import disarm_broadcasts
+from bot.utils.text import inline_code
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +44,7 @@ def _friendly(exc: Exception) -> str:
         return "that canvas was not found, or the bot cannot see it."
     if "channel_canvas_already_exists" in code:
         return "that channel already has a canvas. edit the existing one instead."
-    return f"Slack returned `{code}`."
+    return f"Slack returned `{inline_code(str(code))}`."
 
 
 def _clean(text: str) -> str:

@@ -448,7 +448,7 @@ def _calendar_blocks(
     lines = []
     for event in events[:3]:
         when = str(event.get("time") or "")
-        line = "• " + (f"`{when}` " if when else "")
+        line = "• " + (f"`{inline_code(when)}` " if when else "")
         line += _escape_mrkdwn(str(event.get("title") or "event"))
         location = str(event.get("location") or "")
         if location:

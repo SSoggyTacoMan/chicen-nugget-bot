@@ -535,8 +535,8 @@ async def workspace_api_base(user_client: Any) -> str:
 def _explain(code: str, name: str) -> str:
     template = _ERRORS.get(code)
     if template:
-        return template.format(name=name)
-    return f"slack refused the emoji ({code or 'unknown error'})."
+        return template.format(name=inline_code(name))
+    return f"slack refused the emoji ({escape_mrkdwn(str(code or 'unknown error'))})."
 
 
 async def add_emoji(

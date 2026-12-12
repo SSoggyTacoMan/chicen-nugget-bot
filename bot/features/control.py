@@ -21,7 +21,7 @@ from bot.slack_api import (
     error_code,
     post_ephemeral,
 )
-from bot.utils.text import escape_mrkdwn, extract_id
+from bot.utils.text import escape_mrkdwn, extract_id, inline_code
 
 logger = logging.getLogger(__name__)
 
@@ -282,7 +282,7 @@ async def cmd_control(ack, command, client) -> None:
         note = (
             f"created <#{channel_id}>. add anyone else manually if you want them in it."
             if not invite_error
-            else f"created <#{channel_id}>, but the invite needs a hand: `{invite_error}`."
+            else f"created <#{channel_id}>, but the invite needs a hand: `{inline_code(str(invite_error))}`."
         )
         await post_ephemeral(client, channel, speaker, note)
         return
@@ -337,7 +337,7 @@ async def cmd_control(ack, command, client) -> None:
             "mention and are delivered as Boi."
             if not invite_error
             else f"control channel set to <#{channel_id}>, but the invite needs a hand: "
-            f"`{invite_error}`."
+            f"`{inline_code(str(invite_error))}`."
         )
         await post_ephemeral(client, channel, speaker, note)
         return
@@ -374,7 +374,7 @@ async def cmd_control(ack, command, client) -> None:
             client,
             channel,
             speaker,
-            f"control channel id `{existing}` is set, but slack couldn't read it. "
+            f"control channel id `{inline_code(str(existing))}` is set, but slack couldn't read it. "
             "use `/nugget control set #channel` or `/nugget control off`.",
         )
         return

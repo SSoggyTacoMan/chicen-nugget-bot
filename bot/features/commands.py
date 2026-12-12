@@ -232,7 +232,7 @@ async def cmd_ping(ack, command, client) -> None:
         pass
     elapsed = (time.perf_counter() - started) * 1000
     settings = runtime.settings
-    ai = f"on · `{settings.ai_model}`" if settings.ai_enabled else "off"
+    ai = f"on · `{inline_code(str(settings.ai_model))}`" if settings.ai_enabled else "off"
     await post(
         client,
         command["channel_id"],
@@ -412,12 +412,12 @@ async def cmd_id(ack, command, client) -> None:
         f"• user: `{command.get('user_id')}`",
         f"• team: `{command.get('team_id')}`",
         f"• ai allowed here: `{str(settings.ai_allowed(channel)).lower()}`",
-        f"• bot model: `{bot_model}` · Boi model: `{boi_model}`" if settings.ai_enabled else "• ai: `off`",
+        f"• bot model: `{inline_code(str(bot_model))}` · Boi model: `{inline_code(str(boi_model))}`" if settings.ai_enabled else "• ai: `off`",
         f"• welcomer watches here: `{str(watched_here).lower()}`",
         f"• thread helper: `{str(settings.thread_helper).lower()}` · "
         f"ping guard: `{str(settings.usergroup_guard).lower()}`",
-        f"• recaps: `{recap_status}`",
-        f"• timezone: `{settings.timezone}`",
+        f"• recaps: `{inline_code(str(recap_status))}`",
+        f"• timezone: `{inline_code(str(settings.timezone))}`",
     ]
     from bot.features.access import access_channel_id, access_enabled
     if access_enabled():
@@ -742,11 +742,11 @@ async def cmd_budget(ack, command, client) -> None:
         f"• requests: *{settings.ai_rate_limit_per_minute or 'off'}* per user/min · "
         f"*{settings.ai_global_rate_limit_per_minute or 'off'}* workspace/min",
         f"• context: *{settings.ai_max_context_chars:,}* chars per request",
-        f"• models: `{settings.ai_model}` → `{settings.ai_fallback_model or 'no fallback'}`",
+        f"• models: `{inline_code(str(settings.ai_model))}` → `{inline_code(str(settings.ai_fallback_model or 'no fallback'))}`",
     ]
     router = fallback_provider(settings, runtime.db)
     router_models = (
-        ", ".join(f"`{model}`" for model in router.models)
+        ", ".join(f"`{inline_code(str(model))}`" for model in router.models)
         if router
         else "not configured"
     )
@@ -756,7 +756,7 @@ async def cmd_budget(ack, command, client) -> None:
         router_models = f"{router_models} ({describe_provider(router.provider)})"
         tool_models = [model for model in router.models if router.supports_tools_for(model)]
         router_mode = (
-            " · tools: " + ", ".join(f"`{model}`" for model in tool_models)
+            " · tools: " + ", ".join(f"`{inline_code(str(model))}`" for model in tool_models)
             if tool_models
             else " · tools off"
         )
@@ -1372,7 +1372,7 @@ async def cmd_config(ack, command, client) -> None:
             models = provider.models if provider else ()
             norm, tool_matches = only_tools_policy(raw_val, models)
             if not tool_matches:
-                configured = ", ".join(f"`{model}`" for model in models) or "none"
+                configured = ", ".join(f"`{inline_code(str(model))}`" for model in models) or "none"
                 await _say(
                     client,
                     command,
@@ -1468,7 +1468,7 @@ async def cmd_config(ack, command, client) -> None:
         return
 
     if key == "ai_router_model_tools" and tool_matches:
-        names = ", ".join(f"`{model}`" for model in tool_matches)
+        names = ", ".join(f"`{inline_code(str(model))}`" for model in tool_matches)
         await _say(
             client,
             command,
@@ -1495,7 +1495,7 @@ async def cmd_config(ack, command, client) -> None:
         await _say(
             client,
             command,
-            f":white_check_mark: *{key}* set to `{norm}`. it applies to new turns.",
+            f":white_check_mark: *{key}* set to `{inline_code(str(norm))}`. it applies to new turns.",
             ephemeral=True,
         )
         return
@@ -1533,7 +1533,7 @@ async def cmd_config(ack, command, client) -> None:
         await _say(client, command, ":white_check_mark: daily digest enabled.", ephemeral=True)
         return
 
-    await _say(client, command, f":white_check_mark: updated *{key}* to `{norm}`.", ephemeral=True)
+    await _say(client, command, f":white_check_mark: updated *{key}* to `{inline_code(str(norm))}`.", ephemeral=True)
 
 
 async def cmd_imageaccess(ack, command, client) -> None:
@@ -1713,7 +1713,7 @@ async def cmd_memory(ack, command, client) -> None:
         await _say(
             client,
             command,
-            f"semantic memory: *{state}* · model `{index.model or 'none'}` · `{count}` turns indexed",
+            f"semantic memory: *{state}* · model `{inline_code(str(index.model or 'none'))}` · `{count}` turns indexed",
             ephemeral=True,
         )
         return

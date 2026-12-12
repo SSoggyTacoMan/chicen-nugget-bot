@@ -36,6 +36,7 @@ from bot.utils.text import (
     disarm_broadcasts,
     escape_mrkdwn,
     format_mrkdwn,
+    inline_code,
 )
 from bot.utils.tz import tzinfo
 
@@ -162,7 +163,7 @@ async def cmd_summarize(ack, command, client) -> None:
             client,
             channel,
             user,
-            f"couldn't read this channel: `{error_code(exc)}`. am i invited here?",
+            f"couldn't read this channel: `{inline_code(error_code(exc))}`. am i invited here?",
         )
         return
     if len(transcript) < 3:
@@ -704,7 +705,7 @@ async def cmd_imagine(ack, command, client) -> None:
             hint = "invite me to this channel first."
         else:
             hint = "check my logs for the slack error."
-        await post_ephemeral(client, channel, user, f"couldn't upload the image (`{code}`). {hint}")
+        await post_ephemeral(client, channel, user, f"couldn't upload the image (`{inline_code(str(code))}`). {hint}")
 
 
 # ------------------------------------------------------------------- /speak
@@ -799,7 +800,7 @@ async def cmd_speak(ack, command, client) -> None:
             hint = "invite me to this channel first."
         else:
             hint = "check my logs for the slack error."
-        await post_ephemeral(client, channel, user, f"couldn't upload the voice clip (`{code}`). {hint}")
+        await post_ephemeral(client, channel, user, f"couldn't upload the voice clip (`{inline_code(str(code))}`). {hint}")
 
 
 def _tts_error(exc: tts.TTSError) -> str:

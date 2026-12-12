@@ -9636,7 +9636,7 @@ class Toolbox:
                     models = provider.models if provider else ()
                     normalized_val, tool_matches = only_tools_policy(value, models)
                     if not tool_matches:
-                        configured = ", ".join(f"`{model}`" for model in models) or "none"
+                        configured = ", ".join(f"`{inline_code(str(model))}`" for model in models) or "none"
                         return _error(
                             f"couldn't match '{value}' to a configured fallback "
                             f"model. configured: {configured}."
@@ -9719,7 +9719,7 @@ class Toolbox:
                 )
 
             if key == "ai_router_model_tools" and tool_matches:
-                names = ", ".join(f"`{model}`" for model in tool_matches)
+                names = ", ".join(f"`{inline_code(str(model))}`" for model in tool_matches)
                 return (
                     f"tools now on only for {names}; every other fallback "
                     "model is off. applies to new turns."
