@@ -43,9 +43,13 @@ def _float(name: str, default: float) -> float:
     if not raw:
         return default
     try:
-        return float(raw)
+        value = float(raw)
     except ValueError:
         return default
+    # "1e999" parses to inf, which would silently disable a budget cap
+    if value != value or value in (float("inf"), float("-inf")):
+        return default
+    return value
 
 
 def _quiet_hours(name: str) -> tuple[int, int]:
