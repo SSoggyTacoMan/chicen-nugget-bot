@@ -369,3 +369,20 @@ def test_approval_card_escapes_mentions_in_args_detail():
     assert "<@U999>" in detail["text"]  # plain_text, not rendered as a mention
     summary_text = blocks[1]["text"]["text"]
     assert "<@U2>" not in summary_text and "&lt;@U2&gt;" in summary_text
+
+
+def test_approval_card_redacts_secret_looking_args_and_caps_values():
+    cleaned = approvals._clean(
+        {
+            "token": "xoxb-secret-value",
+            "note": "fine",
+            "nested": {"api_key": "k123", "list": [1, 2]},
+        }
+    )
+    assert cleaned["token"] == "***"
+    assert cleaned["nested"]["api_key"] == "***"
+    assert cleaned["nested"]["list"] == ["1", "2"]  # leaves render as strings
+    assert cleaned["note"] == "fine"
+    # long strings are truncated, lists capped at 20 items
+    assert approvals._clean("x" * 500, "body") == "x" * 400 + "…"
+    assert approvals._clean(list(range(30)), "items") == [str(i) for i in range(20)]
