@@ -92,7 +92,7 @@ def test_fetch_items_returns_parsed_content_and_handles_http_errors(monkeypatch)
         async def __aexit__(self, *args):
             return False
 
-    monkeypatch.setattr(news.httpx, "AsyncClient", FakeHttp)
+    monkeypatch.setattr(news, "public_http", FakeHttp)
     download = AsyncMock(return_value=(200, FEED, {}))
     monkeypatch.setattr(news, "_download_capped", download)
     assert len(asyncio.run(news.fetch_items())) == 3

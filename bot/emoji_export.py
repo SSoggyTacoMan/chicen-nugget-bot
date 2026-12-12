@@ -29,9 +29,9 @@ from slack_sdk.web.async_client import AsyncWebClient
 
 from bot.slack_api import (
     is_slack_file_url,
+    public_http,
     react,
     slack_host_filter,
-    ssrf_filter,
 )
 
 logger = logging.getLogger(__name__)
@@ -554,17 +554,17 @@ async def resolve_emoji_url(
 
 async def _download(url: str) -> bytes:
     if is_slack_file_url(url):
-        hooks = [slack_host_filter]
+        client = httpx.AsyncClient(
+            timeout=20,
+            follow_redirects=True,
+            event_hooks={"request": [slack_host_filter]},
+        )
     elif _is_standard_emoji_url(url):
-        hooks = [ssrf_filter]
+        client = public_http(timeout=20, follow_redirects=True)
     else:
         raise EmojiExportError("that emoji image isn't hosted on an allowed host")
     try:
-        async with httpx.AsyncClient(
-            timeout=20,
-            follow_redirects=True,
-            event_hooks={"request": hooks},
-        ) as http, http.stream("GET", url) as response:
+        async with client as http, http.stream("GET", url) as response:
             if response.status_code != 200:
                 raise EmojiExportError(
                     f"the emoji host returned HTTP {response.status_code}"

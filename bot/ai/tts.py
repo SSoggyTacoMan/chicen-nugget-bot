@@ -17,7 +17,7 @@ import httpx
 
 from bot.config import Settings
 from bot.db import Database
-from bot.slack_api import _download_capped, is_private_host, ssrf_filter
+from bot.slack_api import _download_capped, is_private_host, public_http
 
 logger = logging.getLogger(__name__)
 
@@ -234,10 +234,9 @@ async def synthesize(
             raise TTSError(502, "tts returned an audio url pointing at a private host")
 
         try:
-            async with httpx.AsyncClient(
+            async with public_http(
                 timeout=60,
                 follow_redirects=True,
-                event_hooks={"request": [ssrf_filter]},
             ) as audio_http:
                 status_code, audio, audio_headers = await _download_capped(
                     audio_http, audio_url, MAX_AUDIO_BYTES

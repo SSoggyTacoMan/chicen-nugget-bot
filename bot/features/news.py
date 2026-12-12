@@ -9,10 +9,8 @@ import time
 import xml.etree.ElementTree as ET
 from typing import Any
 
-import httpx
-
 from bot.runtime import runtime
-from bot.slack_api import _download_capped, post, post_ephemeral, ssrf_filter
+from bot.slack_api import _download_capped, post, post_ephemeral, public_http
 
 logger = logging.getLogger(__name__)
 
@@ -51,10 +49,9 @@ def _parse_feed(content: bytes) -> list[dict[str, str]]:
 
 async def fetch_items() -> list[dict[str, str]]:
     try:
-        async with httpx.AsyncClient(
+        async with public_http(
             timeout=10,
             follow_redirects=False,
-            event_hooks={"request": [ssrf_filter]},
             headers={"User-Agent": "chicen-nugget-bot"},
         ) as http:
             status, content, _headers = await _download_capped(
