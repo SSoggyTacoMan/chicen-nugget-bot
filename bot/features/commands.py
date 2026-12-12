@@ -788,7 +788,7 @@ async def cmd_budget(ack, command, client) -> None:
         lines.append("*your breakdown*")
         for row in rows[:8]:
             lines.append(
-                f"• `{row['kind']}` · `{row['model']}`: {row['calls']} calls · "
+                f"• `{inline_code(str(row['kind']))}` · `{inline_code(str(row['model']))}`: {row['calls']} calls · "
                 f"${row['cost_usd']:.4f}"
             )
 
