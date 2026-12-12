@@ -61,14 +61,20 @@ def _cfg_int(db: Database | None, key: str, default: int) -> int:
 def _cfg_float(db: Database | None, key: str, default: float) -> float:
     raw = db.kv_get(f"config:{key}") if db else None
     try:
-        return float(raw) if raw not in (None, "") else default
+        value = float(raw) if raw not in (None, "") else default
     except (TypeError, ValueError):
         return default
+    # non-finite values would make the low-disk comparison meaningless
+    if value != value or value in (float("inf"), float("-inf")):
+        return default
+    return max(0.0, value)
 
 
 def prune_now(db: Database, settings: Settings) -> dict[str, object]:
-    retention_days = _cfg_int(db, "memory_retention_days", settings.memory_retention_days)
-    sandbox_days = _cfg_int(db, "sandbox_ttl_days", settings.sandbox_ttl_days)
+    # clamp: a huge value would overflow datetime arithmetic in the prune
+    # cutoff, a non-positive value disables pruning (the db layer guards it)
+    retention_days = max(0, min(3650, _cfg_int(db, "memory_retention_days", settings.memory_retention_days)))
+    sandbox_days = max(0, min(3650, _cfg_int(db, "sandbox_ttl_days", settings.sandbox_ttl_days)))
     counts = db.prune_history(retention_days)
     workflows = db.prune_workflows(retention_days)
     chats_pruned = db.prune_old_dm_chats(retention_days)
