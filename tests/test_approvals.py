@@ -352,3 +352,20 @@ def test_expired_card_never_runs(tmp_path):
         assert db.pending_action(token)["status"] == "expired"
     finally:
         runtime.db, runtime.settings, runtime.agent = old
+
+
+def test_approval_card_escapes_mentions_in_args_detail():
+    blocks = approvals._card_blocks(
+        tool_name="api_request",
+        reason="call an api",
+        summary="GET <@U2> http://x",
+        args={"url": "http://x", "note": "ping <@U999> <!channel>"},
+        user_id="U1",
+        minutes=5,
+    )
+    # args block is plain_text: mentions there are inert, kept verbatim
+    detail = blocks[2]["text"]
+    assert detail["type"] == "plain_text"
+    assert "<@U999>" in detail["text"]  # plain_text, not rendered as a mention
+    summary_text = blocks[1]["text"]["text"]
+    assert "<@U2>" not in summary_text and "&lt;@U2&gt;" in summary_text

@@ -288,11 +288,13 @@ def _timeout_minutes(db: Any) -> int:
 def _card_blocks(
     *, tool_name: str, reason: str, summary: str, args: dict[str, Any], user_id: str, minutes: int
 ) -> list[dict[str, Any]]:
+    # args render as plain_text, which Slack does not parse as mrkdwn, so no
+    # escaping is needed here; disarm anyway in case that ever changes
     detail = disarm_broadcasts(json.dumps(_clean(args), ensure_ascii=False, default=str))
     if len(detail) > 900:
         detail = detail[:899] + "…"
     safe_reason = escape_mrkdwn(disarm_broadcasts(reason))
-    safe_summary = escape_mrkdwn(summary)
+    safe_summary = escape_mrkdwn(disarm_broadcasts(summary))
     return [
         {
             "type": "header",
