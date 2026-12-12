@@ -647,6 +647,26 @@ _INSPECT_MAX_LINE_CHARS = 2000
 _INSPECT_SEARCH_TIMEOUT = 25.0
 
 
+def _inspect_list_sync(target_path: Path, repo_root: Path, is_forbidden: Any) -> str:
+    entries = []
+    for item in sorted(target_path.iterdir()):
+        if item.name.startswith(".") and item.name in {".git", ".pytest_cache", ".mypy_cache"}:
+            continue
+        if item.name in {"__pycache__", ".venv", "venv", "node_modules"}:
+            continue
+        if is_forbidden(item):
+            continue
+        suffix = "/" if item.is_dir() else ""
+        entries.append(f"{item.relative_to(repo_root)}{suffix}")
+    return "\n".join(entries[:150]) or "(empty directory)"
+
+
+def _inspect_read_sync(target_path: Path, offset: int, limit: int) -> str:
+    lines = target_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    slice_lines = lines[offset - 1 : offset - 1 + limit]
+    return "\n".join(f"{i}: {line}" for i, line in enumerate(slice_lines, start=offset))
+
+
 def _inspect_search_sync(repo_root: Path, pattern: str, is_forbidden: Any) -> str:
     """Blocking repo search for inspect_code; always runs in a worker thread."""
     try:
@@ -8676,33 +8696,34 @@ class Toolbox:
                 if is_forbidden(target_path):
                     return _error("access denied: sensitive file")
                 return f"file: {target_path.relative_to(repo_root)} ({target_path.stat().st_size} bytes)"
-            entries = []
             try:
-                for item in sorted(target_path.iterdir()):
-                    if item.name.startswith(".") and item.name in {".git", ".pytest_cache", ".mypy_cache"}:
-                        continue
-                    if item.name in {"__pycache__", ".venv", "venv", "node_modules"}:
-                        continue
-                    if is_forbidden(item):
-                        continue
-                    suffix = "/" if item.is_dir() else ""
-                    entries.append(f"{item.relative_to(repo_root)}{suffix}")
+                return (await asyncio.wait_for(
+                    asyncio.to_thread(_inspect_list_sync, target_path, repo_root, is_forbidden),
+                    timeout=_INSPECT_SEARCH_TIMEOUT,
+                ))[:MAX_TOOL_RESULT]
+            except TimeoutError:
+                return _error("list timed out")
             except Exception as exc:
                 return _error(f"failed to list directory: {exc}")
-            return "\n".join(entries[:150])[:MAX_TOOL_RESULT] or "(empty directory)"
 
         if action == "read":
             if not target_path.exists() or not target_path.is_file():
                 return _error(f"file not found: {rel_path}")
             if is_forbidden(target_path):
                 return _error("access denied: sensitive file")
+            # reading is blocking and uncapped files can be huge: refuse big
+            # files instead of pulling them into memory on the event loop
             try:
+                if target_path.stat().st_size > 2_000_000:
+                    return _error("file is too large to read whole; use search instead")
                 offset = _int_arg(args, "offset", 1, 1, 100000)
                 limit = _int_arg(args, "limit", 150, 1, 500)
-                lines = target_path.read_text(encoding="utf-8", errors="replace").splitlines()
-                slice_lines = lines[offset - 1 : offset - 1 + limit]
-                formatted = [f"{i}: {line}" for i, line in enumerate(slice_lines, start=offset)]
-                return "\n".join(formatted)[:MAX_TOOL_RESULT]
+                return (await asyncio.wait_for(
+                    asyncio.to_thread(_inspect_read_sync, target_path, offset, limit),
+                    timeout=_INSPECT_SEARCH_TIMEOUT,
+                ))[:MAX_TOOL_RESULT]
+            except TimeoutError:
+                return _error("read timed out")
             except Exception as exc:
                 return _error(f"failed to read file: {exc}")
 
