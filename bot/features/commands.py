@@ -1031,7 +1031,7 @@ async def cmd_config(ack, command, client) -> None:
             elif val is not None and k in SENSITIVE_CONFIG_KEYS and not can_read_sensitive:
                 status = "_(owner only)_"
             elif val is not None:
-                status = f"`{val}`"
+                status = f"`{inline_code(str(val))}`"
             else:
                 status = "_(default)_"
             lines.append(f"• *{k}*: {status}")
@@ -1050,7 +1050,7 @@ async def cmd_config(ack, command, client) -> None:
         raw_key = parts[1].lower()
         key = key_aliases.get(raw_key, raw_key)
         if key not in known_keys:
-            await _say(client, command, f"unknown setting `{raw_key}`. valid settings: {', '.join(known_keys)}", ephemeral=True)
+            await _say(client, command, f"unknown setting `{inline_code(raw_key)}`. valid settings: {', '.join(known_keys)}", ephemeral=True)
             return
         if (
             key in SENSITIVE_CONFIG_KEYS
@@ -1087,7 +1087,7 @@ async def cmd_config(ack, command, client) -> None:
         raw_key = parts[1].lower()
         key = key_aliases.get(raw_key, raw_key)
         if key not in known_keys:
-            await _say(client, command, f"unknown setting `{raw_key}`. valid settings: {', '.join(known_keys)}", ephemeral=True)
+            await _say(client, command, f"unknown setting `{inline_code(raw_key)}`. valid settings: {', '.join(known_keys)}", ephemeral=True)
             return
         if key in SENSITIVE_CONFIG_KEYS and not _private_access(user):
             await _say(
@@ -1128,7 +1128,7 @@ async def cmd_config(ack, command, client) -> None:
         if len(raw_val) >= 2 and raw_val[0] == raw_val[-1] and raw_val[0] in "\"'":
             raw_val = raw_val[1:-1].strip()
     if key not in known_keys:
-        await _say(client, command, f"unknown setting `{raw_key}`. valid settings: {', '.join(known_keys)}", ephemeral=True)
+        await _say(client, command, f"unknown setting `{inline_code(raw_key)}`. valid settings: {', '.join(known_keys)}", ephemeral=True)
         return
 
     if key in SENSITIVE_CONFIG_KEYS and not _private_access(user):

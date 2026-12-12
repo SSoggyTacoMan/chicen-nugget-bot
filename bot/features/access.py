@@ -364,7 +364,7 @@ async def _decision_blocks(
         label = ":x: denied"
         detail = f"denied by <@{admin_id}>."
         if note:
-            detail += f"\nreason: {note}"
+            detail += f"\nreason: {escape_mrkdwn(note)}"
     reason = escape_mrkdwn((request.get("reason") or "no reason given").replace("\n", " "))
     return [
         {
