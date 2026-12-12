@@ -130,7 +130,11 @@ async def _post(
     except MCPError:
         raise
     except (httpx.HTTPError, ValueError) as exc:
-        raise MCPError(f"could not reach the MCP server: {exc}") from exc
+        # httpx error text embeds the request URL, which may carry a token in
+        # its query string for some hosted MCP servers; never surface it in
+        # the error or the logs.
+        logger.warning("MCP request to host %s failed: %s", urlparse(url).hostname or "?", type(exc).__name__)
+        raise MCPError("could not reach the MCP server.") from exc
     if status in {404, 410}:
         raise MCPSessionError(
             f"the MCP session expired (HTTP {status}); reinitializing."
