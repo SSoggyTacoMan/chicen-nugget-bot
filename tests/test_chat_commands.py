@@ -739,3 +739,43 @@ def test_help_output_is_chunked_within_slacks_text_limit():
     assert len(posted) == 1
     assert "`/nugget roll 2d6+3`" in posted[0]
     assert "`/nugget choose" in posted[0]
+
+
+def test_roll_coin_renders_heads_or_tails():
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+
+    from bot.features import commands
+
+    posted = []
+
+    async def fake_post(client, channel, text, **kw):
+        posted.append(text)
+        return {"ok": True, "ts": "1.0"}
+
+    async def fake_say(client, command, text, **kw):
+        posted.append(text)
+
+    class R:
+        notation = "d2"
+        total = 1
+        breakdown = "[1]"
+
+    with patch.object(commands, "post", new=fake_post), patch.object(
+        commands, "_say", new=fake_say
+    ), patch.object(commands.dice, "roll", return_value=R()):
+        asyncio.run(
+            commands.cmd_roll(
+                AsyncMock(), {"channel_id": "C1", "user_id": "U1", "text": "coin"}, AsyncMock()
+            )
+        )
+    assert "flipped a coin: *heads*" in posted[-1]
+
+
+def test_router_has_flip_alias():
+    from bot.features import router
+
+    handler, rest = router.resolve("flip")
+    assert handler is not None
+    handler, rest = router.resolve("coinflip")
+    assert handler is not None

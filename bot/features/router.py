@@ -111,6 +111,8 @@ SUBCOMMANDS: dict[str, Handler] = {
     "cancel": cmd_cancel,
     "roll": cmd_roll,
     "dice": cmd_roll,
+    "flip": cmd_roll,
+    "coinflip": cmd_roll,
     "choose": cmd_choose,
     "pick": cmd_choose,
     "poll": cmd_poll,

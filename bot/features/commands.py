@@ -137,7 +137,7 @@ HELP = """*{bot}: everything lives under `/nugget`*
 • `/nugget whois @someone`
 
 *fun*
-• `/nugget roll 2d6+3` - dice (`d20`, `4d8-1`, `coin`)
+• `/nugget roll 2d6+3` - dice (`d20`, `4d8-1`) · `/nugget flip` - coin flip
 • `/nugget choose pizza | tacos | sushi` - pick one for you
 • `/nugget poll "lunch?" "pizza" "tacos"` - run a quick poll (`/nugget pollclose <id>` to close)
 
@@ -673,6 +673,14 @@ async def cmd_roll(ack, command, client) -> None:
             command,
             "invalid dice notation. try `d20`, `2d6+3`, `4d8-1` or `coin`.",
             ephemeral=True,
+        )
+        return
+    if notation.lower() in {"coin", "coinflip", "flip", "d2", "1d2"}:
+        side = "heads" if result.total == 1 else "tails"
+        await post(
+            client,
+            command["channel_id"],
+            f"<@{command['user_id']}> flipped a coin: *{side}* :coin:",
         )
         return
     await post(
