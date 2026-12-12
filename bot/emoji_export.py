@@ -802,7 +802,7 @@ async def deliver_export(
     if not file_id:
         raise EmojiExportError("slack uploaded the emoji but didn't return a file id")
 
-    text = f":white_check_mark: exported `:{artifact.name}:` as a png"
+    text = f":white_check_mark: exported `:{inline_code(str(artifact.name))}:` as a png"
     text += " · saved to your dms"
     text += " · only you can see this"
     if artifact.animated:
@@ -863,7 +863,7 @@ async def deliver_export(
             channel=channel,
             user=user_id,
             thread_ts=thread_ts,
-            text=f":white_check_mark: exported `:{artifact.name}:` to your dms",
+            text=f":white_check_mark: exported `:{inline_code(str(artifact.name))}:` to your dms",
         )
     except Exception as exc:  # noqa: BLE001 - the DM is the important part
         logger.debug("couldn't post the emoji fallback note: %s", exc)
