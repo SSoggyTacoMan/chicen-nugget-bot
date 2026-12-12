@@ -42,7 +42,7 @@ def access_channel_id() -> str | None:
     if runtime.db:
         override = runtime.db.kv_get("config:access_channel_id")
         if override:
-            return override
+            return override.strip().upper()
     return runtime.settings.access_channel_id
 
 
@@ -57,7 +57,7 @@ def admin_channel_id() -> str | None:
             val = override.strip()
             if val.lower() in {"dm", "dms", "none", ""}:
                 return None
-            return val
+            return val.upper()
     return runtime.settings.admin_channel_id
 
 

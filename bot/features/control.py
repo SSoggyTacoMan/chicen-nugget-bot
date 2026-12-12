@@ -42,7 +42,7 @@ def control_channel_id(db: Any | None = None, settings: Any | None = None) -> st
             value = stored.strip()
             if value.lower() in {"off", "none", "0", "false", "no"}:
                 return ""
-            return value
+            return value.upper()
     value = getattr(settings, "control_channel_id", "")
     if isinstance(value, str):
         value = value.strip()
@@ -55,7 +55,7 @@ def control_channel_id(db: Any | None = None, settings: Any | None = None) -> st
 def is_control_channel(
     channel: str | None, db: Any | None = None, settings: Any | None = None
 ) -> bool:
-    return bool(channel) and channel == control_channel_id(db, settings)
+    return bool(channel) and channel.upper() == control_channel_id(db, settings)
 
 
 def control_channel_name(db: Any | None = None, settings: Any | None = None) -> str:
