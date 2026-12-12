@@ -17,6 +17,7 @@ from bot.runtime import runtime
 from bot.slack_api import post_ephemeral
 from bot.utils.timeparse import next_occurrence, parse_when
 from bot.utils.tz import tzinfo
+from bot.utils.text import escape_mrkdwn
 
 logger = logging.getLogger(__name__)
 
@@ -165,7 +166,7 @@ async def cmd_task(ack, command, client) -> None:
         for task in tasks:
             when = datetime.fromtimestamp(float(task["next_run"]), tzinfo()).strftime("%a %d %b %H:%M")
             state = "" if task.get("enabled") else " · paused"
-            prompt = " ".join(str(task.get("prompt") or "").split())[:100]
+            prompt = escape_mrkdwn(" ".join(str(task.get("prompt") or "").split())[:100])
             lines.append(f"• `#{task['id']}` {when}{state} · {prompt}")
         await post_ephemeral(client, channel_id, user_id, "\n".join(lines))
         return
