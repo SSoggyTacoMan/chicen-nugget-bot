@@ -1345,10 +1345,20 @@ class Database:
 
     # ------------------------------------------------------------------ tasks
     def add_task(self, user_id: str, title: str) -> int:
+        # 0 means the per-user pending cap was hit; callers report it.
+        if self.active_task_count(user_id) >= 200:
+            return 0
         return self._write(
             "INSERT INTO tasks (user_id, title, done, created_at) VALUES (?, ?, 0, ?)",
-            (user_id, title.strip(), iso()),
+            (user_id, title.strip()[:500], iso()),
         )
+
+    def active_task_count(self, user_id: str) -> int:
+        row = self._one(
+            "SELECT COUNT(*) AS n FROM tasks WHERE user_id = ? AND done = 0",
+            (user_id,),
+        )
+        return int((row or {}).get("n") or 0)
 
     def list_tasks(self, user_id: str, show_all: bool = False, limit: int = 30) -> list[dict[str, Any]]:
         if show_all:

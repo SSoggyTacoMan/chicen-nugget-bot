@@ -9917,6 +9917,8 @@ class Toolbox:
             if not title:
                 return _error("task title is required")
             task_id = ctx.db.add_task(user_id, title)
+            if not task_id:
+                return _error("your task list is full (200 pending). complete or remove some first.")
             return f":white_check_mark: added task `#{task_id}`: {title}"
 
         if action == "list":

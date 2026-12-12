@@ -159,6 +159,38 @@ def test_cmd_todo_slash(tmp_path):
     asyncio.run(run())
 
 
+def test_cmd_todo_caps_title_and_pending_count(tmp_path):
+    db = Database(str(tmp_path / "test_todo_caps.db"))
+    db.init()
+    old = runtime.db
+    runtime.db = db
+    captured = []
+
+    async def mock_say(client, command, text, ephemeral=True):
+        captured.append(text)
+
+    async def run():
+        with patch("bot.features.commands._say", new=mock_say):
+            cmd = {"user_id": "U9", "channel_id": "C1"}
+            # a huge pasted title is stored truncated
+            await cmd_todo(AsyncMock(), {**cmd, "text": "add " + "x" * 5000}, AsyncMock())
+            assert "added task `#1`" in captured[-1]
+            row = db.list_tasks("U9", show_all=True)[0]
+            assert len(row["title"]) == 500
+            # the pending cap kicks in at 200
+            for _ in range(199):
+                db.add_task("U9", "filler")
+            assert db.active_task_count("U9") == 200
+            await cmd_todo(AsyncMock(), {**cmd, "text": "add one more"}, AsyncMock())
+            assert "200 pending tasks" in captured[-1]
+            assert db.active_task_count("U9") == 200
+
+    try:
+        asyncio.run(run())
+    finally:
+        runtime.db = old
+
+
 def test_system_diagnostics(tmp_path):
     db = Database(str(tmp_path / "test_diag.db"))
     db.init()

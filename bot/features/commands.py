@@ -1611,6 +1611,14 @@ async def cmd_todo(ack, command, client) -> None:
             await _say(client, command, "usage: `/nugget todo add <task description>`", ephemeral=True)
             return
         task_id = runtime.db.add_task(user, arg) if runtime.db else 0
+        if not task_id:
+            await _say(
+                client,
+                command,
+                "you have 200 pending tasks already. finish or remove some first (`/nugget todo clear`).",
+                ephemeral=True,
+            )
+            return
         await _say(client, command, f":white_check_mark: added task `#{task_id}`: {arg}", ephemeral=True)
         return
 
