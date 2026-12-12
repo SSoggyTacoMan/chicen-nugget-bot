@@ -1798,6 +1798,11 @@ async def cmd_storage(ack, command, client) -> None:
             f"{result['anchor_proposals']} anchor proposals, "
             f"{result['expired_bans']} expired bans, "
             f"{result['kv_keys']} old kv keys"
+            f"\n• misc rows: {result['feedback']} feedback, {result['notes']} notes, "
+            f"{result['member_events']} member events, {result['message_counts']} message counts, "
+            f"{result['bot_threads']} bot threads, {result['closed_polls']} closed polls, "
+            f"{result['emoji_uploads']} emoji uploads, {result['usage_rows']} usage rows, "
+            f"{result['access_requests']} access requests, {result['ping_police']} ping rows"
         )
     else:
         report += "\n_`/nugget storage prune` to clear old history and stale sandboxes now_"

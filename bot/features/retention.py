@@ -95,7 +95,13 @@ def prune_now(db: Database, settings: Settings) -> dict[str, object]:
                 backups += 1
         except OSError:
             continue
-    if counts["messages"] or counts["vectors"] or counts["recap_entries"]:
+    if (
+        counts["messages"]
+        or counts["vectors"]
+        or counts["recap_entries"]
+        or counts["feedback"]
+        or aux["notes"]
+    ):
         db.vacuum()
     return {
         "messages": counts["messages"],
