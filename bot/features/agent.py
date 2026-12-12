@@ -254,7 +254,7 @@ async def on_message(event: dict[str, Any], client) -> None:
     ):
         # A real @mention is owned by on_app_mention, which clears the mute and
         # answers. Everything else in a quiet place stays quiet.
-        logger.info(
+        logger.debug(
             "ignored a message in muted %s/%s",
             event.get("channel"),
             event.get("thread_ts") or "root",
@@ -1140,7 +1140,7 @@ async def _handle_thread_continuation(event: dict[str, Any], client) -> None:
             bot_last=bot_last,
         )
         if not decision.reply:
-            logger.info(
+            logger.debug(
                 "gate suppressed thread continuation for %s in %s: %s",
                 user_id,
                 channel,
@@ -1157,7 +1157,7 @@ async def _handle_thread_continuation(event: dict[str, Any], client) -> None:
         and not explicitly_named
         and time.monotonic() - _last_thread.get(key, _NEVER) < cooldown
     ):
-        logger.info("thread followup cooldown in %s (%ss)", channel, cooldown)
+        logger.debug("thread followup cooldown in %s (%ss)", channel, cooldown)
         return
 
     posted = await _handle_channel(
