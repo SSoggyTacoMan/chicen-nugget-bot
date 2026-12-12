@@ -8760,9 +8760,11 @@ class Toolbox:
                         limit=int(args.get("limit") or 150),
                     )[:MAX_TOOL_RESULT]
                 if action == "search":
-                    return manager.search(
-                        "repo", str(args.get("pattern") or "")
-                    )[:MAX_TOOL_RESULT]
+                    # In a worker thread: a slow/backtracking regex must not
+                    # freeze the single-process event loop.
+                    return (await asyncio.to_thread(
+                        manager.search, "repo", str(args.get("pattern") or "")
+                    ))[:MAX_TOOL_RESULT]
             except SandboxError as exc:
                 return _error(str(exc))
             return _error(f"unknown action: {action}")
@@ -8992,9 +8994,11 @@ class Toolbox:
                 )[:MAX_TOOL_RESULT]
 
             if action == "search":
-                return manager.search(
-                    name, str(args.get("pattern") or "")
-                )[:MAX_TOOL_RESULT]
+                # In a worker thread: a slow/backtracking regex must not
+                # freeze the single-process event loop.
+                return (await asyncio.to_thread(
+                    manager.search, name, str(args.get("pattern") or "")
+                ))[:MAX_TOOL_RESULT]
 
             if action == "delete":
                 deleted = manager.delete(name)

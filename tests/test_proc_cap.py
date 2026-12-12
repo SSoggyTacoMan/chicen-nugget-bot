@@ -78,6 +78,34 @@ def test_sandbox_exec_caps_a_runaway_command(tmp_path):
     asyncio.run(run())
 
 
+def test_sandbox_search_caps_pattern_length_and_still_finds(tmp_path):
+    manager = SandboxManager(tmp_path / "sandboxes", exec_timeout=20)
+    manager.create("grep")
+    manager.write("grep", "a.txt", "hello nugget (yummy)\nworld\n")
+    manager.write("grep", "b.txt", "nothing here\n")
+    out = manager.search("grep", "nugget")
+    assert "a.txt:1: hello nugget (yummy)" in out
+    with pytest.raises(SandboxError, match="too long"):
+        manager.search("grep", "x" * 500)
+    # an invalid regex falls back to a literal search instead of failing
+    assert "a.txt:1: hello nugget (yummy)" in manager.search("grep", "(yummy")
+
+
+def test_sandbox_search_stops_after_the_file_cap(tmp_path):
+    manager = SandboxManager(tmp_path / "sandboxes", exec_timeout=20)
+    manager.create("many")
+    for i in range(30):
+        manager.write("many", f"f{i:03d}.txt", "needle\n")
+    import bot.ai.sandbox as sandbox_mod
+    old = sandbox_mod.MAX_SEARCH_FILES
+    sandbox_mod.MAX_SEARCH_FILES = 5
+    try:
+        out = manager.search("many", "needle")
+    finally:
+        sandbox_mod.MAX_SEARCH_FILES = old
+    assert out.count("needle") <= 5
+
+
 def test_sandbox_exec_ignores_repo_shell_startup_files(tmp_path):
     manager = SandboxManager(tmp_path / "sandboxes", exec_timeout=20)
     manager.create("profile")

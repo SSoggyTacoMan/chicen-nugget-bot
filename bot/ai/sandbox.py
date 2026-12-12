@@ -31,6 +31,11 @@ MAX_WRITE_BYTES = 2_000_000
 MAX_UPLOAD_BYTES = 20_000_000
 MAX_LIST_ENTRIES = 200
 MAX_SEARCH_MATCHES = 60
+# Bounds for a model-supplied regex search: a long pattern or a huge tree can
+# make the walk take minutes, and the pattern itself can backtrack for a very
+# long time on adversarial lines.
+MAX_SEARCH_PATTERN_CHARS = 200
+MAX_SEARCH_FILES = 2000
 MAX_COMMAND_CHARS = 8_000
 # A command like `yes` can print gigabytes in seconds; keep only a slice so a
 # sandbox job cannot exhaust the bot's memory.
@@ -809,12 +814,15 @@ class SandboxManager:
         pattern = (pattern or "").strip()
         if not pattern:
             raise SandboxError("pattern is required for search")
+        if len(pattern) > MAX_SEARCH_PATTERN_CHARS:
+            raise SandboxError(f"pattern is too long (max {MAX_SEARCH_PATTERN_CHARS} chars)")
         try:
             rx = re.compile(pattern, re.IGNORECASE)
         except re.error:
             rx = re.compile(re.escape(pattern), re.IGNORECASE)
 
         matches: list[str] = []
+        scanned = 0
         for dirpath, dirnames, filenames in os.walk(info.path):
             dirnames[:] = [
                 d for d in dirnames if d not in SKIP_DIRS and not os.path.islink(os.path.join(dirpath, d))
@@ -823,6 +831,9 @@ class SandboxManager:
                 full = Path(dirpath) / filename
                 if full.is_symlink():
                     continue
+                scanned += 1
+                if scanned > MAX_SEARCH_FILES:
+                    break
                 try:
                     if full.stat().st_size > MAX_READ_BYTES:
                         continue
@@ -837,7 +848,7 @@ class SandboxManager:
                             break
                 if len(matches) >= MAX_SEARCH_MATCHES:
                     break
-            if len(matches) >= MAX_SEARCH_MATCHES:
+            if len(matches) >= MAX_SEARCH_MATCHES or scanned > MAX_SEARCH_FILES:
                 break
 
         self._touch(name)
