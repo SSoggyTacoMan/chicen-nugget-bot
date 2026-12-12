@@ -15,6 +15,7 @@ from typing import Any
 import httpx
 
 from bot import integrations
+from bot.utils.text import escape_mrkdwn
 from bot.features.proactive import is_quiet_now, note_proactive, proactive_available
 from bot.runtime import runtime
 from bot.slack_api import post, public_http
@@ -155,11 +156,11 @@ async def _github_ci() -> None:
         _save_seen(CI_SEEN_KEY, run_ids, seen)
         return
     lines = [
-        f"- *{run.get('name') or 'workflow'}* on `{run.get('head_branch') or '?'}`: "
-        f"{run.get('html_url') or ''}"
+        f"- *{escape_mrkdwn(str(run.get('name') or 'workflow'))}* on "
+        f"`{escape_mrkdwn(str(run.get('head_branch') or '?'))}`: {run.get('html_url') or ''}"
         for run in failures[:3]
     ]
-    if await _notify(f":warning: *CI failed* in `{repo}`\n" + "\n".join(lines)):
+    if await _notify(f":warning: *CI failed* in `{escape_mrkdwn(str(repo))}`\n" + "\n".join(lines)):
         _save_seen(CI_SEEN_KEY, run_ids, seen)
 
 
@@ -209,7 +210,10 @@ async def _github_notifications() -> None:
         subject = (item.get("subject") or {}).get("title") or "notification"
         reason = item.get("reason") or ""
         url = repo_obj.get("html_url") or item.get("url") or ""
-        lines.append(f"- *{repo}*: {subject} ({reason})\n  {url}")
+        lines.append(
+            f"- *{escape_mrkdwn(str(repo))}*: {escape_mrkdwn(str(subject))} "
+            f"({escape_mrkdwn(str(reason))})\n  {url}"
+        )
     if await _notify(":github: *new github notifications*\n" + "\n".join(lines)):
         _save_seen(NOTIFY_SEEN_KEY, ids, seen)
 
@@ -248,7 +252,8 @@ async def _email() -> None:
         _save_seen(EMAIL_SEEN_KEY, current[-300:], seen)
         return
     lines = [
-        f"- *{item['subject'] or '(no subject)'}* from {item['from'] or 'someone'}\n  {item['snippet'][:180]}"
+        f"- *{escape_mrkdwn(str(item['subject'] or '(no subject)'))}* from "
+        f"{escape_mrkdwn(str(item['from'] or 'someone'))}\n  {escape_mrkdwn(str(item['snippet'][:180]))}"
         for item in messages
         if item["uid"] in new
     ][: cfg["email_limit"]]

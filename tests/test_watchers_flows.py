@@ -447,3 +447,39 @@ def test_url_watcher_prunes_state_for_removed_urls(tmp_path, monkeypatch):
         assert state["https://a.example"] is False
     finally:
         runtime.db, runtime.settings = old
+
+
+def test_github_notification_escapes_mentions_and_links_in_subject(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    old = (runtime.db, runtime.settings)
+    runtime.db, runtime.settings = db, _settings()
+    try:
+        db.kv_set("config:watch_github_notifications", "true")
+        monkeypatch.setattr(watchers, "_last_notifications", -1e9)
+        monkeypatch.setattr(watchers, "_github_repo", lambda: ("token", "org/repo"))
+        monkeypatch.setattr(watchers.httpx, "AsyncClient", FakeHttp)
+        notify = AsyncMock(return_value=True)
+        monkeypatch.setattr(watchers, "_notify", notify)
+        FakeHttp.response = FakeResponse(payload=[])  # baseline the seen set
+        asyncio.run(watchers._github_notifications())
+        assert notify.await_count == 0
+        monkeypatch.setattr(watchers, "_last_notifications", -1e9)
+        FakeHttp.response = FakeResponse(
+            payload=[
+                {
+                    "id": "evil1",
+                    "repository": {"full_name": "org/repo", "html_url": "https://github/1"},
+                    "subject": {"title": "<@U999> <https://evil.example|pwn> *hi*"},
+                    "reason": "mention",
+                }
+            ]
+        )
+        asyncio.run(watchers._github_notifications())
+        text = notify.await_args.args[0]
+        # mention/link/bold syntax from the feed must be escaped, not live
+        assert "<@U999>" not in text
+        assert "&lt;@U999&gt;" in text
+        assert "<https://evil.example|pwn>" not in text
+        assert "&lt;https://evil.example|pwn&gt;" in text
+    finally:
+        runtime.db, runtime.settings = old
