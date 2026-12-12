@@ -7367,7 +7367,7 @@ class Toolbox:
                 thread_ts=ctx.thread_ts,
                 file=buf.getvalue(),
                 filename=f"chart-{int(time.time())}.png",
-                initial_comment=f":bar_chart: {title}" if title else ":bar_chart: chart",
+                initial_comment=f":bar_chart: {escape_mrkdwn(title)}" if title else ":bar_chart: chart",
             )
         except Exception as exc:  # noqa: BLE001
             return _error(f"failed to upload chart: {exc}")
@@ -7424,7 +7424,7 @@ class Toolbox:
                 thread_ts=ctx.thread_ts,
                 file=buf.getvalue(),
                 filename=f"deck-{int(time.time())}.pptx",
-                initial_comment=f":bar_chart: {title} ({len(raw_slides) + 1} slides)",
+                initial_comment=f":bar_chart: {escape_mrkdwn(title)} ({len(raw_slides) + 1} slides)",
             )
         except Exception as exc:  # noqa: BLE001
             return _error(f"failed to upload deck: {exc}")
