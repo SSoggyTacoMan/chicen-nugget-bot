@@ -42,15 +42,21 @@ class Runtime:
     budget: "Budget | None" = None
     ai_limiter: "RateLimiter | None" = None
     ai_global_limiter: "RateLimiter | None" = None
-    locks: dict[str, asyncio.Lock] = field(default_factory=dict)
+    # Fixed pool of striped locks: one lock per conversation would grow the
+    # dict forever, and sweeping unlocked entries could break mutual exclusion
+    # for a coroutine still holding a swept reference. A stripe pool is
+    # bounded and race-free; collisions just serialize two conversations.
+    locks: tuple[asyncio.Lock, ...] = field(
+        default_factory=lambda: tuple(asyncio.Lock() for _ in range(_LOCK_STRIPES))
+    )
     started_at: float = 0.0
 
     def lock(self, key: str) -> asyncio.Lock:
-        lock = self.locks.get(key)
-        if lock is None:
-            lock = asyncio.Lock()
-            self.locks[key] = lock
-        return lock
+        return self.locks[hash(key) % len(self.locks)]
 
+
+# Stripe count for Runtime.locks (module level: class bodies can't see their
+# own names inside lambdas).
+_LOCK_STRIPES = 256
 
 runtime = Runtime()
