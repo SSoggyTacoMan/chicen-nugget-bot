@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from bot.slack_api import is_private_host, ssrf_filter
+from bot.slack_api import is_private_host, public_http
 
 logger = logging.getLogger(__name__)
 
@@ -108,10 +108,9 @@ async def _post(
     if session:
         headers["Mcp-Session-Id"] = session
     try:
-        async with httpx.AsyncClient(
+        async with public_http(
             timeout=25,
             follow_redirects=False,
-            event_hooks={"request": [ssrf_filter]},
         ) as http:
             async with http.stream("POST", url, json=payload, headers=headers) as response:
                 status = response.status_code

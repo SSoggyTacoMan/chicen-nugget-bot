@@ -150,6 +150,115 @@ async def ssrf_filter(request: httpx.Request) -> None:
         raise ValueError(f"blocked request to private or loopback host: {host}")
 
 
+class BlockedHostError(httpx.TransportError):
+    """A request was refused because its host isn't a public address."""
+
+
+async def public_address(host: str) -> str:
+    """Resolve ``host`` once and return an address only if every answer is public."""
+    try:
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        if _blocked_address(literal):
+            raise BlockedHostError(f"blocked request to private or loopback host: {host}")
+        return str(literal)
+    try:
+        infos = await asyncio.to_thread(socket.getaddrinfo, host, None)
+    except OSError as exc:
+        raise BlockedHostError(f"couldn't look up host: {host}") from exc
+    addresses: list[str] = []
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            continue
+        if _blocked_address(ip):
+            raise BlockedHostError(f"blocked request to private or loopback host: {host}")
+        addresses.append(str(ip))
+    if not addresses:
+        raise BlockedHostError(f"couldn't look up host: {host}")
+    return addresses[0]
+
+
+class PinnedTransport(httpx.AsyncBaseTransport):
+    """Send every request, redirects included, only to a checked public address.
+
+    The host is resolved once per request and the connection goes to that exact
+    address, so a second DNS answer (DNS rebinding) can't swap in a private one
+    between the check and the connection. The Host header and TLS name stay the
+    original hostname, and the socket's real peer is checked before the
+    response is handed back.
+    """
+
+    def __init__(self, inner: httpx.AsyncBaseTransport | None = None) -> None:
+        # trust_env=False: no proxy from the environment may carry the
+        # request somewhere other than the checked address.
+        self._inner = inner or httpx.AsyncHTTPTransport(trust_env=False)
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        original = request.url
+        host = original.host
+        if original.scheme not in {"http", "https"} or not host:
+            raise BlockedHostError(f"blocked non-http request: {original}", request=request)
+        address = await public_address(host)
+        if original.scheme == "https":
+            request.extensions = {**request.extensions, "sni_hostname": host}
+        request.url = original.copy_with(host=address)
+        try:
+            response = await self._inner.handle_async_request(request)
+        finally:
+            # Redirects are resolved against response.request.url, so the
+            # hostname has to come back before httpx sees the response.
+            request.url = original
+        try:
+            _check_peer(response, address)
+        except BlockedHostError:
+            await response.aclose()
+            raise
+        return response
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+
+def _check_peer(response: httpx.Response, expected: str) -> None:
+    """Refuse a response unless its socket peer is exactly ``expected``.
+
+    Fails closed when the peer can't be read.
+    """
+    stream = response.extensions.get("network_stream")
+    if stream is None:
+        raise BlockedHostError("couldn't confirm where the request connected")
+    try:
+        peer = stream.get_extra_info("server_addr")
+        peer_ip = ipaddress.ip_address(peer[0])
+    except Exception:  # noqa: BLE001
+        raise BlockedHostError("couldn't confirm where the request connected") from None
+    if _blocked_address(peer_ip) or peer_ip != ipaddress.ip_address(expected):
+        raise BlockedHostError("the request connected to a private address")
+
+
+def public_http(**kwargs: Any) -> httpx.AsyncClient:
+    """An httpx client for links that come from users, models or other sites.
+
+    Every hop is pinned to a checked public address (see PinnedTransport). The
+    old request hook stays as a second check.
+    """
+    hooks = dict(kwargs.pop("event_hooks", None) or {})
+    hooks["request"] = [ssrf_filter, *hooks.get("request", [])]
+    transport = kwargs.pop("transport", None) or PinnedTransport()
+    if not isinstance(transport, PinnedTransport):
+        raise TypeError("public_http only takes a PinnedTransport")
+    return httpx.AsyncClient(
+        transport=transport,
+        trust_env=False,
+        event_hooks=hooks,
+        **kwargs,
+    )
+
+
 
 def error_code(exc: Exception) -> str:
     if isinstance(exc, SlackApiError):
@@ -714,7 +823,7 @@ async def fetch_slack_images(
         img_pattern = r'https?://[^\s<>\"\'\)\|]+\.(?:png|jpg|jpeg|webp|gif)(?:\?[^\s<>\"\'\)\|]*)?'
         found_urls = re.findall(img_pattern, text, re.IGNORECASE)[:max_images]
         if found_urls:
-            async with httpx.AsyncClient(timeout=10, follow_redirects=True, event_hooks={"request": [ssrf_filter]}) as http:
+            async with public_http(timeout=10, follow_redirects=True) as http:
                 for img_url in found_urls:
                     parsed = urlparse(img_url)
                     host = (parsed.hostname or "").lower()

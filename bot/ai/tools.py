@@ -86,7 +86,7 @@ from bot.slack_api import (
     post,
     react,
     slack_host_filter,
-    ssrf_filter,
+    public_http,
     user_display,
     user_info,
 )
@@ -3997,10 +3997,9 @@ class Toolbox:
             return _error("slack returned an invalid profile picture url")
 
         try:
-            async with httpx.AsyncClient(
+            async with public_http(
                 timeout=15,
                 follow_redirects=True,
-                event_hooks={"request": [ssrf_filter]},
             ) as http:
                 status, content, _ = await _download_capped(
                     http, url, 5 * 1024 * 1024
@@ -5888,13 +5887,16 @@ class Toolbox:
                         slack_token = str(getattr(bot_client, "token", "") or "")
                     if slack_token:
                         download_headers["Authorization"] = f"Bearer {slack_token}"
-                hook = slack_host_filter if slack else ssrf_filter
-                try:
-                    async with httpx.AsyncClient(
+                if slack:
+                    client = httpx.AsyncClient(
                         timeout=30,
                         follow_redirects=True,
-                        event_hooks={"request": [hook]},
-                    ) as http:
+                        event_hooks={"request": [slack_host_filter]},
+                    )
+                else:
+                    client = public_http(timeout=30, follow_redirects=True)
+                try:
+                    async with client as http:
                         status, body, resp_headers = await _download_capped(
                             http, url, 20 * 1024 * 1024, headers=download_headers
                         )
@@ -7020,10 +7022,9 @@ class Toolbox:
 
         text_result = None
         try:
-            async with httpx.AsyncClient(
+            async with public_http(
                 timeout=15,
                 follow_redirects=True,
-                event_hooks={"request": [ssrf_filter]},
                 headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
             ) as http:
                 # A page only needs enough text for the model. Stream it so a
@@ -9050,10 +9051,9 @@ class Toolbox:
             return _error("private IP addresses are blocked")
         try:
             start = time.perf_counter()
-            async with httpx.AsyncClient(
+            async with public_http(
                 timeout=15,
                 follow_redirects=True,
-                event_hooks={"request": [ssrf_filter]},
                 headers={"User-Agent": "chicen-nugget-bot/1.0"},
             ) as http:
                 # Read response headers only. A status check never needs the
