@@ -12,7 +12,7 @@ from bot.features.stats import build_digest
 from bot.reminders import create_reminder, dm_target
 from bot.runtime import runtime
 from bot.slack_api import post
-from bot.utils.text import disarm_broadcasts
+from bot.utils.text import disarm_broadcasts, redact_error
 from bot.utils.timeparse import next_occurrence, parse_when
 from bot.utils.tz import tzinfo
 
@@ -337,7 +337,7 @@ async def _tick() -> None:
         except Exception as exc:  # noqa: BLE001
             delivered = False
             error = str(exc)
-            logger.warning("reminder %s failed: %s", reminder["id"], exc)
+            logger.warning("reminder %s failed: %s", reminder["id"], redact_error(str(exc), 160))
         if not delivered:
             # A one-shot is already marked done, so keep the failure visible
             # in its error column instead of silently claiming success.

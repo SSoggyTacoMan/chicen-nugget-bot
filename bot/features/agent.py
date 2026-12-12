@@ -41,6 +41,7 @@ from bot.slack_api import (
     user_info,
 )
 from bot.utils.text import (
+    redact_error,
     MAX_SLACK_TEXT,
     asks_for_silence,
     asks_to_be_left_alone,
@@ -412,7 +413,7 @@ async def on_reaction_added(event: dict[str, Any], client) -> None:
         try:
             await client.pins_add(channel=channel, timestamp=ts)
         except Exception as exc:  # noqa: BLE001
-            logger.info("could not pin %s/%s: %s", channel, ts, exc)
+            logger.info("could not pin %s/%s: %s", channel, ts, redact_error(str(exc), 160))
             return
         await react(client, channel, ts, "white_check_mark")
         return

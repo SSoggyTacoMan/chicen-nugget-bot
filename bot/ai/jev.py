@@ -22,6 +22,7 @@ from typing import Any
 import httpx
 
 from bot.config import Settings
+from bot.utils.text import redact_error
 
 logger = logging.getLogger(__name__)
 
@@ -271,7 +272,7 @@ class Jev:
                 completion_tokens=_as_int(usage.get("output_tokens")),
             )
         except Exception as exc:  # noqa: BLE001 - callers fail closed
-            logger.warning("jev %s request failed: %s", target.model, exc)
+            logger.warning("jev %s request failed: %s", target.model, redact_error(str(exc), 160))
             return None
 
 

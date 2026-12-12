@@ -33,7 +33,7 @@ from bot.slack_api import (
     react,
     slack_host_filter,
 )
-from bot.utils.text import inline_code
+from bot.utils.text import inline_code, redact_error
 
 logger = logging.getLogger(__name__)
 
@@ -103,7 +103,7 @@ def _load_standard_emoji() -> dict[str, str]:
     try:
         payload = json.loads(_STANDARD_EMOJI_DATA.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        logger.warning("couldn't load the standard emoji map: %s", exc)
+        logger.warning("couldn't load the standard emoji map: %s", redact_error(str(exc), 160))
         return {}
     names = payload.get("names") if isinstance(payload, dict) else None
     if not isinstance(names, dict):
@@ -852,7 +852,7 @@ async def deliver_export(
             )
         return DeliveryResult(mode="ephemeral", dm_copy=True, file_id=file_id)
     except Exception as exc:  # noqa: BLE001 - the DM is already delivered
-        logger.warning("ephemeral emoji delivery failed: %s", exc)
+        logger.warning("ephemeral emoji delivery failed: %s", redact_error(str(exc), 160))
 
     if message_ts:
         await react(

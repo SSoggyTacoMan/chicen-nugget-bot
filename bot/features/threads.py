@@ -14,7 +14,7 @@ from bot import channel_rules
 from bot.features import mutes, ping_police
 from bot.runtime import runtime
 from bot.slack_api import post, post_ephemeral
-from bot.utils.text import is_ignored_message
+from bot.utils.text import is_ignored_message, redact_error
 
 logger = logging.getLogger(__name__)
 
@@ -140,7 +140,7 @@ async def _parent_message(client, channel: str, thread_ts: str) -> dict[str, Any
             channel=channel, latest=thread_ts, inclusive=True, limit=1
         )
     except Exception as exc:  # noqa: BLE001
-        logger.info("could not read parent message for %s/%s: %s", channel, thread_ts, exc)
+        logger.info("could not read parent message for %s/%s: %s", channel, thread_ts, redact_error(str(exc), 160))
         return None
     messages = response.get("messages") or []
     return messages[0] if messages else None

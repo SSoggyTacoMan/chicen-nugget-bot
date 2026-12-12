@@ -31,6 +31,7 @@ from bot.slack_api import (
     public_http,
 )
 from bot.utils.text import (
+    redact_error,
     chat_chunks,
     chunk_options,
     disarm_broadcasts,
@@ -939,7 +940,7 @@ async def _generate_image(prompt: str, ratio: str) -> tuple[bytes, str]:
                 )
         except Exception as exc:  # noqa: BLE001
             last = ImageError(0, f"request failed: {exc}")
-            logger.warning("image model %s failed: %s", model, exc)
+            logger.warning("image model %s failed: %s", model, redact_error(str(exc), 160))
             continue
         if response.status_code != 200:
             last = ImageError(response.status_code, response.text[:400])

@@ -42,7 +42,7 @@ from bot.slack_api import (
     is_slack_file_url,
     slack_host_filter,
 )
-from bot.utils.text import escape_mrkdwn, inline_code
+from bot.utils.text import escape_mrkdwn, inline_code, redact_error
 
 logger = logging.getLogger(__name__)
 
@@ -397,7 +397,7 @@ async def download_slack_file(
                     http, url, MAX_SOURCE_BYTES, headers=headers
                 )
             except Exception as exc:  # noqa: BLE001
-                logger.warning("emoji source download failed: %s", exc)
+                logger.warning("emoji source download failed: %s", redact_error(str(exc), 160))
                 continue
             if status == 200 and content and _sniff_image_mime(content):
                 return content

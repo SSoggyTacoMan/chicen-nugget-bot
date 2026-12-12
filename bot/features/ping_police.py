@@ -34,7 +34,7 @@ from bot.features import mutes
 from bot.features.bans import is_banned
 from bot.runtime import runtime
 from bot.slack_api import error_code, post_ephemeral, usergroup_members
-from bot.utils.text import disarm_broadcasts, inline_code
+from bot.utils.text import disarm_broadcasts, inline_code, redact_error
 
 logger = logging.getLogger(__name__)
 
@@ -284,7 +284,7 @@ def note_message(event: dict[str, Any]) -> None:
         for place in places:
             db.mark_ping_warnings_ignored(channel, place, str(user), posted_at)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("ping police: could not record message: %s", exc)
+        logger.warning("ping police: could not record message: %s", redact_error(str(exc), 160))
 
 
 async def on_typing(event: dict[str, Any]) -> None:
@@ -397,7 +397,7 @@ async def _send_warning(
             channel, place, user, [str(rule["target"]) for rule in applied]
         )
     except Exception as exc:  # noqa: BLE001
-        logger.warning("ping police: could not record warning: %s", exc)
+        logger.warning("ping police: could not record warning: %s", redact_error(str(exc), 160))
 
     # Slack hides a thread ephemeral until the thread has a reply, so the
     # first reply's warning goes to the channel view instead. It still counts
