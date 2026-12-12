@@ -707,3 +707,34 @@ def test_bot_config_supports_ping_only_and_ambient_whitelist():
         db.kv_set.assert_any_call("config:ambient_ai", "true")
 
     asyncio.run(run())
+
+
+def test_help_output_is_chunked_within_slacks_text_limit():
+    """The full HELP text exceeds one Slack message; _say must split it."""
+    from unittest.mock import patch
+
+    from bot.features.commands import HELP, cmd_help
+    from bot.utils.text import MAX_SLACK_TEXT
+
+    assert len(HELP) > MAX_SLACK_TEXT  # otherwise this test guards nothing
+
+    posted = []
+
+    async def fake_ephemeral(client, channel, user, text, **kwargs):
+        posted.append(text)
+        return True
+
+    async def run():
+        with patch("bot.features.commands.post_ephemeral", new=fake_ephemeral):
+            await cmd_help(
+                AsyncMock(),
+                {"channel_id": "C1", "user_id": "U1", "text": ""},
+                AsyncMock(),
+            )
+
+    asyncio.run(run())
+    assert len(posted) > 1
+    assert all(len(chunk) <= MAX_SLACK_TEXT + 12 for chunk in posted)  # + "(n/m)\n" prefix
+    joined = "\n".join(posted)
+    assert "`/nugget roll 2d6+3`" in joined
+    assert "`/nugget choose" in joined
