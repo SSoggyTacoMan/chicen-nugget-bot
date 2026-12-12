@@ -431,3 +431,72 @@ def test_mcp_sessions_are_capped():
         mcp._remember_session(f"https://mcp{i}.example", f"s{i}")
     assert len(mcp._sessions) <= mcp._SESSIONS_MAX
     mcp._sessions.clear()
+
+
+class _CappedStreamResp:
+    def __init__(self, status_code=200, chunks=(), headers=None):
+        self.status_code = status_code
+        self._chunks = list(chunks)
+        self.headers = headers or {}
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def aiter_bytes(self):
+        for chunk in self._chunks:
+            yield chunk
+
+
+class _CappedHttp:
+    def __init__(self, resp):
+        self._resp = resp
+
+    def stream(self, method, url, **kwargs):
+        return self._resp
+
+
+def test_fetch_json_capped_parses_small_body():
+    import json as _json
+
+    body = _json.dumps({"a": 1}).encode()
+    resp = _CappedStreamResp(200, [body], {"content-length": str(len(body))})
+    status, data = asyncio.run(
+        slack_api.fetch_json_capped(_CappedHttp(resp), "https://x.test")
+    )
+    assert status == 200
+    assert data == {"a": 1}
+
+
+def test_fetch_json_capped_rejects_non_200_and_oversize_and_bad_json():
+    import json as _json  # noqa: F401
+
+    status, data = asyncio.run(
+        slack_api.fetch_json_capped(_CappedHttp(_CappedStreamResp(500, [b"x"])), "https://x.test")
+    )
+    assert (status, data) == (500, None)
+
+    status, data = asyncio.run(
+        slack_api.fetch_json_capped(
+            _CappedHttp(_CappedStreamResp(200, [b"x"], {"content-length": "2000000"})),
+            "https://x.test",
+        )
+    )
+    assert (status, data) == (200, None)
+
+    chunk = b"a" * 600_000
+    status, data = asyncio.run(
+        slack_api.fetch_json_capped(
+            _CappedHttp(_CappedStreamResp(200, [chunk, chunk])), "https://x.test"
+        )
+    )
+    assert (status, data) == (200, None)
+
+    status, data = asyncio.run(
+        slack_api.fetch_json_capped(
+            _CappedHttp(_CappedStreamResp(200, [b"{nope"])), "https://x.test"
+        )
+    )
+    assert (status, data) == (200, None)

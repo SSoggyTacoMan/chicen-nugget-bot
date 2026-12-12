@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 
 from bot.runtime import runtime
+from bot.slack_api import fetch_json_capped
 from bot.utils.text import escape_mrkdwn
 from bot.utils.tz import tzinfo
 
@@ -56,17 +57,16 @@ async def _get(method: str, **extra: Any) -> dict[str, Any] | None:
     params.update({key: str(value) for key, value in extra.items() if value is not None})
     try:
         async with httpx.AsyncClient(timeout=12, headers={"User-Agent": "chicen-nugget-bot"}) as http:
-            response = await http.get(API_URL, params=params)
-            response.raise_for_status()
-            data = response.json()
-    except httpx.HTTPStatusError as exc:
-        # The request URL carries api_key in its query string.
-        logger.warning(
-            "last.fm %s failed: HTTP %s", method, exc.response.status_code
-        )
-        return None
+            status, data = await fetch_json_capped(http, API_URL, params=params)
     except Exception as exc:  # noqa: BLE001
+        # The request URL carries api_key in its query string.
         logger.warning("last.fm %s failed: %s", method, type(exc).__name__)
+        return None
+    if status != 200:
+        logger.warning("last.fm %s failed: HTTP %s", method, status)
+        return None
+    if data is None:
+        logger.warning("last.fm %s failed: unreadable or oversized response", method)
         return None
     return data if isinstance(data, dict) else None
 

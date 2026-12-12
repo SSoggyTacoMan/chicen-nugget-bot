@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import ipaddress
+import json
 import logging
 import re
 import socket
@@ -120,12 +121,17 @@ async def _download_capped(
     url: str,
     max_bytes: int,
     headers: Mapping[str, str] | None = None,
+    params: Mapping[str, Any] | None = None,
 ) -> tuple[int, bytes | None, Mapping[str, str]]:
     """GET a url, stopping as soon as the body passes ``max_bytes``.
 
     Returns (status, body, headers); body is None on a non-200 or when too large.
     """
-    kwargs = {"headers": headers} if headers else {}
+    kwargs: dict[str, Any] = {}
+    if headers:
+        kwargs["headers"] = headers
+    if params:
+        kwargs["params"] = params
     async with http.stream("GET", url, **kwargs) as resp:
         if resp.status_code != 200:
             return resp.status_code, None, resp.headers
@@ -138,6 +144,27 @@ async def _download_capped(
             if len(buf) > max_bytes:
                 return resp.status_code, None, resp.headers
         return resp.status_code, bytes(buf), resp.headers
+
+
+async def fetch_json_capped(
+    http: httpx.AsyncClient,
+    url: str,
+    max_bytes: int = 1_000_000,
+    *,
+    params: Mapping[str, Any] | None = None,
+) -> tuple[int, Any]:
+    """GET a JSON document without ever buffering more than max_bytes.
+
+    Returns (status, parsed-json-or-None); None on non-200, oversized body
+    or invalid JSON.
+    """
+    status, body, _headers = await _download_capped(http, url, max_bytes, params=params)
+    if status != 200 or body is None:
+        return status, None
+    try:
+        return status, json.loads(body)
+    except ValueError:
+        return status, None
 
 
 async def slack_host_filter(request: httpx.Request) -> None:

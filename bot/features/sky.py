@@ -13,6 +13,7 @@ import httpx
 
 from bot import weather
 from bot.runtime import runtime
+from bot.slack_api import fetch_json_capped
 from bot.utils.text import escape_mrkdwn
 from bot.utils.tz import tzinfo
 
@@ -81,9 +82,10 @@ async def _planetary_facts() -> list[str]:
 async def _kp() -> float | None:
     try:
         async with httpx.AsyncClient(timeout=10, headers={"User-Agent": "chicen-nugget-bot"}) as http:
-            response = await http.get(KP_URL)
-            response.raise_for_status()
-            data = response.json()
+            status, data = await fetch_json_capped(http, KP_URL)
+            if status != 200 or not isinstance(data, list):
+                logger.debug("noaa kp fetch failed: HTTP %s", status)
+                return None
     except Exception:  # noqa: BLE001
         logger.debug("noaa kp fetch failed", exc_info=True)
         return None
