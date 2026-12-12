@@ -29,8 +29,11 @@ def chunk_text(text: str, limit: int = MAX_SLACK_TEXT) -> list[str]:
             cut = window.rfind(" ")
         if cut < limit // 2:
             cut = limit
-        chunks.append(remaining[:cut].rstrip())
-        remaining = remaining[cut:].lstrip()
+        # No rstrip/lstrip here: dropping the separator at the cut would merge
+        # words if chunks are ever rejoined ("word" + "word" -> "wordword").
+        # Trailing whitespace in a posted message is harmless.
+        chunks.append(remaining[:cut])
+        remaining = remaining[cut:]
     if remaining:
         chunks.append(remaining)
     return chunks

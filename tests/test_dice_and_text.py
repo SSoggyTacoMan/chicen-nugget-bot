@@ -317,3 +317,27 @@ def test_task_add_echo_escapes_title():
     assert "<@U999>" not in posted[-1]
     assert "&lt;@U999&gt;" in posted[-1]
     assert "`x" not in posted[-1].split("added task")[-1]
+
+
+def test_chunk_text_invariants_never_over_limit_and_preserve_content():
+    from bot.utils.text import MAX_SLACK_TEXT, chat_chunks, chunk_text
+
+    cases = [
+        "",
+        "a" * 10000,
+        "word " * 3000,
+        "```py\n" + "x" * 9000,
+        "line\n" * 3000,
+        "\n\n".join(f"paragraph {i} " + "word " * 50 for i in range(50)),
+        "a" * (MAX_SLACK_TEXT - 1),
+        "a" * MAX_SLACK_TEXT,
+        "a" * (MAX_SLACK_TEXT + 1),
+    ]
+    for text in cases:
+        for limit in (MAX_SLACK_TEXT, 3900, 100):
+            chunks = chunk_text(text, limit)
+            assert all(len(c) <= limit for c in chunks)
+            if text.strip():
+                assert "".join(chunks).split() == text.split()
+            frags = chat_chunks(text, max_fragments=2, limit=limit)
+            assert all(len(f) <= limit for f in frags)
