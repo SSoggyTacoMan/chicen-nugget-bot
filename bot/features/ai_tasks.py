@@ -126,7 +126,7 @@ async def run_scheduled_task(task: dict[str, Any]) -> None:
         try:
             await post_ephemeral(
                 client,
-                channel if not is_dm else channel,
+                channel,
                 str(task["user_id"]),
                 f"scheduled task #{task['id']} failed: {exc}",
             )
