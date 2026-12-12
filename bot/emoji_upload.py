@@ -51,6 +51,8 @@ MAX_RETRY_WAIT = 30.0
 # with many huge frames can't eat the bot's memory or CPU.
 MAX_FRAMES = 300
 MAX_DECODED_PIXELS = 150_000_000
+# A still image is decoded in full before it is shrunk.
+MAX_STATIC_PIXELS = 25_000_000
 
 LOG_CHANNEL_KEY = "config:emoji_log_channel"
 ENABLED_KEY = "config:emoji_upload"
@@ -181,43 +183,69 @@ def _save_static(image: Image.Image, box: int) -> bytes:
 
 
 def _save_animated(
-    frames: Sequence[Image.Image], durations: Sequence[int], box: int, loop: int
+    frames: Sequence[Image.Image], durations: Sequence[int], box: int, loop: int | None
 ) -> bytes:
     size = _fit(frames[0].size, box)
     resized = [frame.convert("RGBA").resize(size, Image.LANCZOS) for frame in frames]
     out = io.BytesIO()
-    resized[0].save(
-        out,
-        format="GIF",
-        save_all=True,
-        append_images=resized[1:],
-        duration=list(durations),
-        loop=loop,
-        disposal=2,
-        optimize=True,
-    )
+    options: dict[str, Any] = {
+        "format": "GIF",
+        "save_all": True,
+        "append_images": resized[1:],
+        "duration": list(durations),
+        "disposal": 2,
+        "optimize": True,
+    }
+    if loop is not None:
+        options["loop"] = loop
+    resized[0].save(out, **options)
     return out.getvalue()
+
+
+def source_label(url: str) -> str:
+    """A link as it may be stored: no login, query string or fragment."""
+    parsed = urlparse(str(url or ""))
+    host = parsed.hostname or ""
+    if parsed.port:
+        host = f"{host}:{parsed.port}"
+    return f"{parsed.scheme}://{host}{parsed.path}" if parsed.scheme and host else ""
 
 
 def prepare_image(raw: bytes) -> PreparedImage:
     """Shrink an image to emoji size, keeping gif/webp animation."""
     try:
         image = Image.open(io.BytesIO(raw))
-        image.load()
+        frame_count = int(getattr(image, "n_frames", 1) or 1)
+        width, height = image.size
     except Exception as exc:
         raise EmojiUploadError("that file isn't an image slack can use.") from exc
+    # Check the size from the header, before anything is decoded.
+    if frame_count <= 1 and width * height > MAX_STATIC_PIXELS:
+        raise EmojiUploadError("that image is too large to turn into an emoji. try a smaller one.")
+    try:
+        if frame_count <= 1:
+            image.load()
+            return _prepare_static(image)
+        return _prepare_animated(image, frame_count)
+    except EmojiUploadError:
+        raise
+    except Exception as exc:
+        # Truncated or corrupt frames surface as OSError/ValueError mid-decode.
+        raise EmojiUploadError("that image looks damaged, so it can't become an emoji.") from exc
 
-    frame_count = int(getattr(image, "n_frames", 1) or 1)
-    if frame_count <= 1:
-        data = _save_static(image, EMOJI_SIZE)
-        if len(data) > MAX_EMOJI_BYTES:
-            data = _save_static(image, EMOJI_SIZE // 2)
-        if len(data) > MAX_EMOJI_BYTES:
-            raise EmojiUploadError("the image is too detailed to fit slack's 128KB emoji limit.")
-        with Image.open(io.BytesIO(data)) as check:
-            width, height = check.size
-        return PreparedImage(data, "image/png", False, width, height)
 
+def _prepare_static(image: Image.Image) -> PreparedImage:
+    data = _save_static(image, EMOJI_SIZE)
+    if len(data) > MAX_EMOJI_BYTES:
+        data = _save_static(image, EMOJI_SIZE // 2)
+    if len(data) > MAX_EMOJI_BYTES:
+        raise EmojiUploadError("the image is too detailed to fit slack's 128KB emoji limit.")
+    with Image.open(io.BytesIO(data)) as check:
+        width, height = check.size
+    return PreparedImage(data, "image/png", False, width, height)
+
+
+def _prepare_animated(image: Image.Image, frame_count: int) -> PreparedImage:
     if frame_count > MAX_FRAMES:
         raise EmojiUploadError(f"that gif has {frame_count} frames; emoji can have at most {MAX_FRAMES}.")
     width, height = image.size
@@ -238,7 +266,9 @@ def prepare_image(raw: bytes) -> PreparedImage:
             raise EmojiUploadError("that gif is too large to turn into an emoji. try a smaller one.")
         frames.append(frame.convert("RGBA").resize(target, Image.LANCZOS))
         durations.append(int(frame.info.get("duration") or default_duration) or 100)
-    loop = int(image.info.get("loop", 0) or 0)
+    # No loop entry means the source plays once; keep it that way.
+    loop = image.info.get("loop")
+    loop = None if loop is None else int(loop)
 
     # Try smaller sizes, then drop every other frame (keeping the same speed)
     # until the gif fits.
@@ -487,8 +517,13 @@ async def add_emoji(
     api_base: str,
     *,
     sleep: Any = asyncio.sleep,
+    still_allowed: Any = None,
 ) -> None:
-    """POST emoji.add as Boi. Waits and retries when Slack rate limits."""
+    """POST emoji.add as Boi. Waits and retries when Slack rate limits.
+
+    ``still_allowed`` is checked before every send, retries included, so
+    switching uploads off stops a request that is waiting out a rate limit.
+    """
     host = (urlparse(api_base).hostname or "").lower()
     if urlparse(api_base).scheme != "https" or not (
         host == "slack.com" or host.endswith(".slack.com")
@@ -499,6 +534,8 @@ async def add_emoji(
     attempt = 0
     async with httpx.AsyncClient(timeout=30, follow_redirects=False) as http:
         while True:
+            if still_allowed is not None and not still_allowed():
+                raise EmojiUploadError("emoji uploads were turned off before this one was sent.")
             try:
                 response = await http.post(
                     url,

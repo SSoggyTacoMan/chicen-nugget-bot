@@ -2264,7 +2264,7 @@ class Toolbox:
             ),
             tool(
                 "add_emoji",
-                "Add a new custom emoji (still or animated) to the Slack workspace as Boi. Anyone may use it. The image comes from `image_url`, or else from an image attached to the triggering message or the thread's first message. The image is shrunk to 128px and under 128KB automatically, and gifs stay animated. Every upload is logged with who asked. Actions: `add` (default) needs `name`; `log` lists recent uploads with who added them (optionally filtered by `name` or `user`); `set_log_channel` (owner only) sets or clears the channel that gets a line per upload; `enable`/`disable` (owner only) turn uploads on or off. After a successful add, reply with one short line using the new emoji.",
+                "Add a new custom emoji (still or animated) to the Slack workspace as Boi. Anyone may use it. The image comes from `image_url`, or else from an image attached to the triggering message or the thread's first message. The image is shrunk to 128px and under 128KB automatically, and gifs stay animated. Every upload is logged with who asked. Actions: `add` (default) needs `name`; `log` lists recent uploads with who added them (optionally filtered by `name` or `user`); `set_log_channel` (owner/admin, approval card) sets or clears the channel that gets a line per upload; `enable`/`disable` (owner/admin, approval card) turn uploads on or off. After a successful add, reply with one short line using the new emoji.",
                 {
                     "action": {
                         "type": "string",
@@ -7423,6 +7423,16 @@ class Toolbox:
                 return "emoji uploads are still logged in the database, but no longer posted to a channel."
             if not match:
                 return _error("pass a channel id like C0123456789, or 'none'")
+            client = ctx.bot_client or ctx.client
+            try:
+                info = await client.conversations_info(channel=match.group(1))
+                channel_info = (info.get("channel") or {}) if info else {}
+            except Exception as exc:  # noqa: BLE001
+                return _error(f"couldn't open that channel: {error_code(exc) or exc}")
+            if channel_info.get("is_archived"):
+                return _error("that channel is archived")
+            if not channel_info.get("is_member"):
+                return _error("add the bot to that channel first, then set it as the log channel")
             db.kv_set(emoji_upload.LOG_CHANNEL_KEY, match.group(1))
             return f"emoji uploads will be logged in <#{match.group(1)}>."
         if action == "log":
@@ -7455,7 +7465,7 @@ class Toolbox:
         try:
             image_url = str(args.get("image_url") or "").strip()
             if image_url:
-                source = image_url
+                source = emoji_upload.source_label(image_url)
                 raw = await emoji_upload.download_url(image_url)
             else:
                 clients = [c for c in (ctx.client, ctx.bot_client, ctx.user_client) if c is not None]
@@ -7494,7 +7504,13 @@ class Toolbox:
             api_base = await emoji_upload.workspace_api_base(
                 ctx.user_client or runtime.user_client
             )
-            await emoji_upload.add_emoji(name, prepared, credentials, api_base)
+            await emoji_upload.add_emoji(
+                name,
+                prepared,
+                credentials,
+                api_base,
+                still_allowed=lambda: emoji_upload.enabled(ctx.db),
+            )
         except emoji_upload.EmojiUploadError as exc:
             status = "unknown" if exc.uncertain else "failed"
             return await self._record_emoji_attempt(

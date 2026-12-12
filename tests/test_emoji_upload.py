@@ -273,9 +273,12 @@ def test_only_the_owner_can_switch_uploads_off(tmp_path):
     box = Toolbox(_settings())
     out = asyncio.run(box.execute("add_emoji", {"action": "disable"}, _ctx(db, AsyncMock())))
     assert "only the owner" in out
+    # Turning uploads off is a config write, so it runs after its approval card.
     asyncio.run(
         box.execute(
-            "add_emoji", {"action": "disable"}, _ctx(db, AsyncMock(), is_owner=True, is_admin=True)
+            "add_emoji",
+            {"action": "disable"},
+            _ctx(db, AsyncMock(), is_owner=True, is_admin=True, approval_token="approved"),
         )
     )
     assert not emoji_upload.enabled(db)
@@ -557,3 +560,98 @@ def test_peer_lookup_that_raises_is_refused(monkeypatch):
     _fake_dns(monkeypatch, {"images.example": ["93.184.216.34"]})
     with pytest.raises(emoji_upload.EmojiUploadError, match="couldn't confirm"):
         asyncio.run(emoji_upload.download_url("https://images.example/a.png"))
+
+
+def test_upload_settings_need_an_approval_card():
+    from bot.features.approvals import approval_reason
+
+    for action in ("enable", "disable", "set_log_channel"):
+        assert approval_reason("add_emoji", {"action": action}) == "change emoji upload settings"
+    assert approval_reason("add_emoji", {"action": "add"}) is None
+    assert approval_reason("add_emoji", {"action": "log"}) is None
+
+
+def test_huge_still_image_is_refused_before_decoding(monkeypatch):
+    monkeypatch.setattr(emoji_upload, "MAX_STATIC_PIXELS", 100 * 100)
+    with pytest.raises(emoji_upload.EmojiUploadError, match="too large"):
+        emoji_upload.prepare_image(_png(size=(200, 200)))
+
+
+def test_damaged_gif_fails_cleanly():
+    raw = _gif(frames=4, size=(64, 64))
+    with pytest.raises(emoji_upload.EmojiUploadError):
+        emoji_upload.prepare_image(raw[: len(raw) // 2])
+
+
+def test_gif_without_a_loop_keeps_playing_once():
+    images = [Image.new("RGBA", (32, 32), (40 * i, 100, 200, 255)) for i in range(3)]
+    out = io.BytesIO()
+    images[0].save(out, format="GIF", save_all=True, append_images=images[1:], duration=80)
+    with Image.open(io.BytesIO(out.getvalue())) as source:
+        assert "loop" not in source.info
+    prepared = emoji_upload.prepare_image(out.getvalue())
+    with Image.open(io.BytesIO(prepared.data)) as image:
+        assert "loop" not in image.info
+    looping = emoji_upload.prepare_image(_gif(frames=3, size=(32, 32)))
+    with Image.open(io.BytesIO(looping.data)) as image:
+        assert image.info.get("loop") == 0
+
+
+def test_upload_stops_if_switched_off_while_waiting(monkeypatch):
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(429, headers={"retry-after": "1"}, json={"ok": False, "error": "ratelimited"})
+
+    _mock_http(monkeypatch, handler)
+    allowed = iter([True, False])
+
+    async def fake_sleep(seconds):
+        return None
+
+    image = emoji_upload.prepare_image(_png())
+    creds = emoji_upload.SessionCredentials("xoxc-boi", "boi-cookie")
+    with pytest.raises(emoji_upload.EmojiUploadError, match="turned off"):
+        asyncio.run(
+            emoji_upload.add_emoji(
+                "nugget",
+                image,
+                creds,
+                "https://hackclub.slack.com/api/",
+                sleep=fake_sleep,
+                still_allowed=lambda: next(allowed),
+            )
+        )
+    assert len(calls) == 1
+
+
+def test_stored_source_drops_login_and_query():
+    assert (
+        emoji_upload.source_label("https://me:pw@cdn.example:8443/a/b.gif?sig=secret#x")
+        == "https://cdn.example:8443/a/b.gif"
+    )
+
+
+def test_log_channel_must_be_live_and_joined(tmp_path):
+    db = Database(str(tmp_path / "bot.db"))
+    db.init()
+    box = Toolbox(_settings())
+    owner = {"is_owner": True, "is_admin": True, "approval_token": "approved"}
+    client = AsyncMock()
+    client.conversations_info.return_value = {"channel": {"is_archived": True, "is_member": True}}
+    out = asyncio.run(
+        box.execute("add_emoji", {"action": "set_log_channel", "channel": "C0123456789"}, _ctx(db, client, **owner))
+    )
+    assert "archived" in out
+    client.conversations_info.return_value = {"channel": {"is_archived": False, "is_member": False}}
+    out = asyncio.run(
+        box.execute("add_emoji", {"action": "set_log_channel", "channel": "C0123456789"}, _ctx(db, client, **owner))
+    )
+    assert "add the bot" in out
+    assert emoji_upload.log_channel(db) == ""
+    client.conversations_info.return_value = {"channel": {"is_archived": False, "is_member": True}}
+    asyncio.run(
+        box.execute("add_emoji", {"action": "set_log_channel", "channel": "C0123456789"}, _ctx(db, client, **owner))
+    )
+    assert emoji_upload.log_channel(db) == "C0123456789"

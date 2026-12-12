@@ -207,6 +207,10 @@ def approval_reason(
         return "change a bot setting"
     if name == "image_access":
         return f"image access {action}" if action in {"add", "remove"} else None
+    if name == "add_emoji":
+        if action in {"enable", "disable", "set_log_channel"}:
+            return "change emoji upload settings"
+        return None
     if name == "manage_channel":
         return (
             f"channel {action}"
