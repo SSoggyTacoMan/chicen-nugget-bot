@@ -78,9 +78,9 @@ async def cmd_mcp(ack, command, client) -> None:
             state = "on" if row.get("enabled") else "off"
             error = row.get("last_error") or ""
             lines.append(
-                f"• `{row['name']}` · {state} · {row['url']} · "
+                f"• `{inline_code(str(row['name']))}` · {state} · {escape_mrkdwn(str(row['url']))} · "
                 f"{len(_tools(row))} tools"
-                + (f" · error: {error[:120]}" if error else "")
+                + (f" · error: {escape_mrkdwn(error[:120])}" if error else "")
             )
         await post_ephemeral(client, channel_id, user_id, "\n".join(lines))
         return
@@ -114,7 +114,7 @@ async def cmd_mcp(ack, command, client) -> None:
             return
         if db.mcp_server(name) is not None:
             await post_ephemeral(
-                client, channel_id, user_id, f"`{name}` already exists. remove it first."
+                client, channel_id, user_id, f"`{inline_code(name)}` already exists. remove it first."
             )
             return
         try:
@@ -130,7 +130,7 @@ async def cmd_mcp(ack, command, client) -> None:
             client,
             channel_id,
             user_id,
-            f"added `{name}`. " + (f"loaded {message}." if ok else f"could not load tools: {message}"),
+            f"added `{inline_code(name)}`. " + (f"loaded {escape_mrkdwn(message)}." if ok else f"could not load tools: {escape_mrkdwn(message)}"),
         )
         return
 
@@ -144,23 +144,23 @@ async def cmd_mcp(ack, command, client) -> None:
         lines = ["*MCP refresh*"]
         for row in rows:
             ok, message = await refresh_server(db, row)
-            lines.append(f"• `{row['name']}`: " + (message if ok else f"failed: {message}"))
+            lines.append(f"• `{inline_code(str(row['name']))}`: " + (escape_mrkdwn(message) if ok else f"failed: {escape_mrkdwn(message)}"))
         await post_ephemeral(client, channel_id, user_id, "\n".join(lines))
         return
     server = db.mcp_server(name)
     if server is None:
-        await post_ephemeral(client, channel_id, user_id, f"no MCP server `{name}`.")
+        await post_ephemeral(client, channel_id, user_id, f"no MCP server `{inline_code(name)}`.")
         return
 
     if action in {"enable", "disable"}:
         db.set_mcp_enabled(name, action == "enable")
-        await post_ephemeral(client, channel_id, user_id, f"`{name}` is {action}d.")
+        await post_ephemeral(client, channel_id, user_id, f"`{inline_code(name)}` is {action}d.")
         return
 
     if action in {"remove", "delete"}:
         db.kv_del(token_key(int(server["id"])))
         db.delete_mcp_server(name)
-        await post_ephemeral(client, channel_id, user_id, f"removed `{name}`.")
+        await post_ephemeral(client, channel_id, user_id, f"removed `{inline_code(name)}`.")
         return
 
     if action == "token":
@@ -191,7 +191,7 @@ async def cmd_mcp(ack, command, client) -> None:
         tools = _tools(server)
         if not tools:
             await post_ephemeral(
-                client, channel_id, user_id, f"`{name}` has no cached tools. try `refresh`."
+                client, channel_id, user_id, f"`{inline_code(name)}` has no cached tools. try `refresh`."
             )
             return
         lines = [f"*{name} tools*"]

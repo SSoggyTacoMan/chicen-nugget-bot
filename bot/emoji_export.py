@@ -33,6 +33,7 @@ from bot.slack_api import (
     react,
     slack_host_filter,
 )
+from bot.utils.text import inline_code
 
 logger = logging.getLogger(__name__)
 
@@ -356,10 +357,10 @@ def parse_background(value: str | None) -> tuple[int, int, int, int] | None:
     except Exception as exc:
         raise EmojiExportError(
             f"background must be transparent, a color name, or a hex color like `#101010`, "
-            f"not `{value}`"
+            f"not `{inline_code(str(value))}`"
         ) from exc
     if len(rgb) < 3:
-        raise EmojiExportError(f"couldn't read background color `{value}`")
+        raise EmojiExportError(f"couldn't read background color `{inline_code(str(value))}`")
     return int(rgb[0]), int(rgb[1]), int(rgb[2]), 255
 
 
@@ -394,7 +395,7 @@ def parse_export_args(raw: str | None) -> ExportOptions:
         elif lower in {"--white", "--black"}:
             background = lower.removeprefix("--")
         elif lower.startswith("--"):
-            raise EmojiExportError(f"unknown emoji export option `{token}`")
+            raise EmojiExportError(f"unknown emoji export option `{inline_code(str(token))}`")
         else:
             free.append(token)
         index += 1

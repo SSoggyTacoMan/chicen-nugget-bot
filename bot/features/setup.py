@@ -46,6 +46,7 @@ from bot.owner_posting import (
 )
 from bot.runtime import runtime
 from bot.slack_api import all_channels, error_code, post, post_ephemeral
+from bot.utils.text import inline_code
 
 logger = logging.getLogger(__name__)
 
@@ -2144,7 +2145,7 @@ async def on_welcome_submit(ack, body, view, client) -> None:
             if channel_id:
                 resolved.append(channel_id)
             else:
-                warnings.append(f"couldn't resolve `{part}`")
+                warnings.append(f"couldn't resolve `{inline_code(part)}`")
         if resolved:
             _set("watched_channel_ids", ",".join(dict.fromkeys(resolved)))
 
@@ -2189,7 +2190,7 @@ async def on_welcome_submit(ack, body, view, client) -> None:
                         "" if raw.strip() == "-" else raw.strip(),
                     )
         else:
-            warnings.append(f"couldn't resolve channel `{raw_channel}`")
+            warnings.append(f"couldn't resolve channel `{inline_code(raw_channel)}`")
 
     text = "saved welcome settings."
     if warnings:
@@ -2400,7 +2401,7 @@ async def _disconnect(client, command: dict[str, Any], integration: str) -> None
     elif integration in INTEGRATION_NAMES:
         targets = [integration]
     else:
-        await _say(client, command, f"unknown integration `{integration}`.")
+        await _say(client, command, f"unknown integration `{inline_code(integration)}`.")
         return
 
     for name in targets:
