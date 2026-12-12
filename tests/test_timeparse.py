@@ -155,3 +155,32 @@ def test_12h_and_standalone_times():
     r6 = parse_when("in 85m", now=NOW, tz=UTC, require_rest=False)
     assert r6 is not None
     assert r6.when == datetime(2026, 11, 9, 13, 25, tzinfo=timezone.utc)
+
+
+def test_next_occurrence_every_huge_interval_does_not_overflow():
+    from datetime import datetime
+
+    after = datetime(2030, 1, 15, 12, 0, tzinfo=UTC)
+    # a ~2-million-year interval used to raise OverflowError (datetime year > 9999);
+    # it is clamped to ~10 years, so it returns a real future date instead
+    result = next_occurrence("every:999999999999", after, UTC)
+    assert result is not None and result > after
+    # normal intervals still work
+    assert next_occurrence("every:5", after, UTC) == after + __import__("datetime").timedelta(minutes=5)
+    # garbage still returns None
+    assert next_occurrence("every:abc", after, UTC) is None
+
+
+def test_parse_when_huge_amounts_do_not_overflow():
+    from datetime import datetime
+
+    now = datetime(2030, 1, 15, 12, 0, tzinfo=UTC)
+    for text in (
+        "every 999999999999 hours",
+        "in 999999999999 days",
+        "every 99999999999999999999 minutes",
+    ):
+        assert parse_when(text, now=now, tz=UTC) is None  # no OverflowError
+    # normal input still parses
+    parsed = parse_when("in 30 minutes call mom", now=now, tz=UTC)
+    assert parsed is not None and parsed.rest == "call mom"
