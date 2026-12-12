@@ -1135,6 +1135,7 @@ class Database:
                 "message_counts": 0,
                 "bot_threads": 0,
                 "closed_polls": 0,
+                "emoji_uploads": 0,
             }
         stats_days = max(days, 30)
         events_cutoff = iso(utcnow() - timedelta(days=stats_days))
@@ -1158,11 +1159,15 @@ class Database:
         closed_polls = self._execute(
             "DELETE FROM polls WHERE closed = 1 AND created_at < ?", (threads_cutoff,)
         )
+        emoji_uploads = self._execute(
+            "DELETE FROM emoji_uploads WHERE created_at < ?", (threads_cutoff,)
+        )
         return {
             "member_events": member_events,
             "message_counts": message_counts,
             "bot_threads": bot_threads,
             "closed_polls": closed_polls,
+            "emoji_uploads": emoji_uploads,
         }
 
     def prune_ephemeral_kv(self, days: int) -> int:

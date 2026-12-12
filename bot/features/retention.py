@@ -116,6 +116,7 @@ def prune_now(db: Database, settings: Settings) -> dict[str, object]:
         "message_counts": aux["message_counts"],
         "bot_threads": aux["bot_threads"],
         "closed_polls": aux["closed_polls"],
+        "emoji_uploads": aux["emoji_uploads"],
     }
 
 

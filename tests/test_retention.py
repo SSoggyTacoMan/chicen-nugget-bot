@@ -265,6 +265,7 @@ def test_prune_aux_tables_clamps_stats_window(tmp_path):
         "message_counts": 1,
         "bot_threads": 2,
         "closed_polls": 1,
+        "emoji_uploads": 0,
     }
     assert db.poll(closed_poll) is None
     assert db.poll(open_poll) is not None
@@ -276,4 +277,5 @@ def test_prune_aux_tables_clamps_stats_window(tmp_path):
         "message_counts": 0,
         "bot_threads": 0,
         "closed_polls": 0,
+        "emoji_uploads": 0,
     }
