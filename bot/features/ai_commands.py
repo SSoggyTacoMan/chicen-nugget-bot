@@ -28,7 +28,7 @@ from bot.slack_api import (
     is_private_host,
     post,
     post_ephemeral,
-    ssrf_filter,
+    public_http,
 )
 from bot.utils.text import (
     chat_chunks,
@@ -864,10 +864,9 @@ async def _download_generated_image(url: str) -> tuple[bytes, str]:
     if await is_private_host(parsed.hostname):
         raise ImageError(502, "the model returned an image URL pointing at a private host")
     try:
-        async with httpx.AsyncClient(
+        async with public_http(
             timeout=30,
             follow_redirects=True,
-            event_hooks={"request": [ssrf_filter]},
         ) as http:
             status, raw, headers = await _download_capped(
                 http, url, MAX_IMAGE_BYTES
