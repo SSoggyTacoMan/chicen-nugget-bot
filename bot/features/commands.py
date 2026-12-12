@@ -268,11 +268,11 @@ async def cmd_accounts(ack, command, client) -> None:
     lines = [
         "*account architecture*",
         "",
-        f"• *Bot app* — {escape_mrkdwn(settings.bot_name)} (<@{bot_id}>) · `[APP]` · model `{bot_model}`",
+        f"• *Bot app* — {escape_mrkdwn(settings.bot_name)} (<@{bot_id}>) · `[APP]` · model `{inline_code(str(bot_model))}`",
         "  - the public/community face: slash commands, channel mentions, ambient replies, access panels, recaps.",
         "  - Jev decides whether unaddressed channel chatter is worth a reply. Jev is a gate model, not an account.",
         "",
-        f"• *Boi* — {escape_mrkdwn(assistant_name(settings, runtime.db))} (<@{user_id}>) · `[USER]` · model `{assistant_model}`",
+        f"• *Boi* — {escape_mrkdwn(assistant_name(settings, runtime.db))} (<@{user_id}>) · `[USER]` · model `{inline_code(str(assistant_model))}`",
         "  - your personal DM operator: normal user account, typing indicators, reminders, notes, research, CI, code.",
         "  - Boi's own account has no `APP` badge. normal chat replies are delivered by the bot app under Boi's name, so those keep the app badge.",
         "  - Boi DMs and direct mentions do not go through Jev.",
@@ -288,7 +288,7 @@ async def cmd_accounts(ack, command, client) -> None:
         "  - add your own user token with `/nugget setup slack` for a native post; Boi's token can never post as you.",
         "",
         "• *shared brain*: the bot app and Boi use the same code, SQLite memory, notes, tasks, and runtime config.",
-        f"• *welcomer*: {watched} (change with `/nugget config watched_channels #channel`).",
+        f"• *welcomer*: {escape_mrkdwn(watched)} (change with `/nugget config watched_channels #channel`).",
         "",
         "_Bot app for channels and community; Boi in DMs for personal operator work._",
     ]
