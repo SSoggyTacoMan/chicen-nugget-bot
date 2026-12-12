@@ -18,6 +18,7 @@ import httpx
 from slack_sdk.errors import SlackApiError
 
 from bot.slack_api import error_code, is_slack_file_url
+from bot.utils.text import disarm_broadcasts
 
 logger = logging.getLogger(__name__)
 
@@ -227,9 +228,10 @@ async def create_canvas(
     if title:
         payload["title"] = title[:255]
     if markdown:
-        # Slack rejects oversized canvas documents; clamp instead of failing
+        # Slack rejects oversized canvas documents; clamp instead of failing.
+        # Canvas markdown renders mentions, so broadcast pings are disarmed.
         body = markdown if len(markdown) <= MAX_CANVAS_MARKDOWN else markdown[: MAX_CANVAS_MARKDOWN - 1] + "…"
-        payload["document_content"] = {"type": "markdown", "markdown": body}
+        payload["document_content"] = {"type": "markdown", "markdown": disarm_broadcasts(body)}
     try:
         if mode == "channel":
             if not channel_id:
@@ -249,7 +251,20 @@ async def create_canvas(
     return {"id": str(canvas_id), "mode": mode, "channel_id": channel_id or ""}
 
 
+def _disarm_changes(value: Any) -> Any:
+    """Disarm broadcast mentions inside canvas change payloads (model text)."""
+    if isinstance(value, dict):
+        return {
+            key: (disarm_broadcasts(str(item)) if key == "markdown" else _disarm_changes(item))
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_disarm_changes(item) for item in value]
+    return value
+
+
 async def edit_canvas(client: Any, canvas_id: str, changes: list[dict[str, Any]]) -> None:
+    changes = _disarm_changes(changes)
     if len(json.dumps(changes, ensure_ascii=False)) > MAX_CANVAS_MARKDOWN:
         raise CanvasError("canvas changes are too large to send")
     try:

@@ -84,3 +84,37 @@ def test_edit_canvas_rejects_oversized_changes():
             )
 
     asyncio.run(run())
+
+
+def test_canvas_create_and_edit_disarm_broadcast_mentions():
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from bot import slack_canvas
+
+    async def main():
+        client = AsyncMock()
+        client.canvases_create.return_value = {"canvas_id": "F1"}
+        await slack_canvas.create_canvas(
+            client, title="t", markdown="hello <!channel> and <!here>"
+        )
+        body = client.canvases_create.await_args.kwargs["document_content"]["markdown"]
+        assert "<!channel>" not in body and "<!here>" not in body
+        assert "@channel" in body and "@here" in body
+
+        client.canvases_edit.reset_mock()
+        await slack_canvas.edit_canvas(
+            client,
+            "F1",
+            [
+                {
+                    "type": "replace",
+                    "document_content": {"type": "markdown", "markdown": "ping <!everyone>"},
+                }
+            ],
+        )
+        changes = client.canvases_edit.await_args.kwargs["changes"]
+        md = changes[0]["document_content"]["markdown"]
+        assert "<!everyone>" not in md and "@everyone" in md
+
+    asyncio.run(main())
