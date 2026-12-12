@@ -335,7 +335,10 @@ async def post(
             unfurl_media=unfurl_links,
             **extra,
         )
-        return dict(response.data) if response.data else None
+        data = getattr(response, "data", None)
+        if isinstance(data, dict):
+            return dict(data)
+        return data if data else None
     except Exception as exc:  # noqa: BLE001
         logger.warning("chat_postMessage failed for %s: %s", channel, error_code(exc))
         return None

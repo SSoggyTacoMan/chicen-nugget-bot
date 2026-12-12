@@ -47,7 +47,7 @@ from bot.config import Settings
 from bot.db import Database
 from bot.identity import assistant_name
 from bot.runtime import runtime
-from bot.slack_api import channel_info, user_info
+from bot.slack_api import channel_info, post, user_info
 from bot.utils.text import display_name, format_mrkdwn
 from bot.utils.tz import tzinfo
 
@@ -1163,9 +1163,9 @@ class Agent:
         try:
             opened = await client.conversations_open(users=user_id)
             channel = (opened.get("channel") or {}).get("id") or user_id
-            await client.chat_postMessage(
-                channel=channel, text=text, unfurl_links=False, unfurl_media=False
-            )
+            delivered = await post(client, channel, text, unfurl_links=False)
+            if delivered is None:
+                return False
         except Exception as exc:  # noqa: BLE001 - fall back to the plain veto line
             logger.warning("public veto: dm to %s failed: %s", user_id, exc)
             return False
