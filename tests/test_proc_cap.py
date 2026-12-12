@@ -231,3 +231,72 @@ def test_sandbox_job_has_a_timeout_without_coreutils(tmp_path, monkeypatch):
     assert len(scripts) == 1
     assert "kill -9 0" in scripts[0]
     assert info.path.exists()
+
+
+class _FakeProc:
+    """A proc whose pipes are not StreamReaders, to exercise the fallback."""
+
+    def __init__(self, behavior):
+        self.pid = 424242  # no such process; kill paths must swallow that
+        self.returncode = None
+        self._behavior = behavior
+
+    async def communicate(self):
+        return await self._behavior(self)
+
+    async def wait(self):
+        self.returncode = -9
+        return self.returncode
+
+    def kill(self):
+        self.returncode = -9
+
+
+def test_fallback_times_out_and_kills():
+    from bot.utils.proc import _communicate_fallback
+
+    async def hang(proc):
+        await asyncio.sleep(60)
+        return b"", b""
+
+    async def run():
+        proc = _FakeProc(hang)
+        out = await _communicate_fallback(proc, timeout=0.2, kill_group=True)
+        assert out.timed_out is True
+        assert proc.returncode == -9
+
+    asyncio.run(run())
+
+
+def test_fallback_returns_output_normally():
+    from bot.utils.proc import _communicate_fallback
+
+    async def quick(proc):
+        return b"hello", b""
+
+    async def run():
+        proc = _FakeProc(quick)
+        out = await _communicate_fallback(proc, timeout=5, kill_group=False)
+        assert out.stdout == b"hello"
+        assert out.timed_out is False
+
+    asyncio.run(run())
+
+
+def test_fallback_cancel_kills_and_reraises():
+    from bot.utils.proc import _communicate_fallback
+
+    async def hang(proc):
+        await asyncio.sleep(60)
+        return b"", b""
+
+    async def run():
+        proc = _FakeProc(hang)
+        task = asyncio.create_task(_communicate_fallback(proc, timeout=30, kill_group=True))
+        await asyncio.sleep(0.2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert proc.returncode == -9
+
+    asyncio.run(run())
