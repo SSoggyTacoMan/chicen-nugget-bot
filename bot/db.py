@@ -1130,7 +1130,12 @@ class Database:
         fine there: ancient threads simply stop auto-continuing.
         """
         if days <= 0:
-            return {"member_events": 0, "message_counts": 0, "bot_threads": 0}
+            return {
+                "member_events": 0,
+                "message_counts": 0,
+                "bot_threads": 0,
+                "closed_polls": 0,
+            }
         stats_days = max(days, 30)
         events_cutoff = iso(utcnow() - timedelta(days=stats_days))
         counts_cutoff = (utcnow() - timedelta(days=stats_days)).date().isoformat()
@@ -1144,10 +1149,20 @@ class Database:
         bot_threads = self._execute(
             "DELETE FROM bot_threads WHERE created_at < ?", (threads_cutoff,)
         )
+        # closed polls keep their votes until the poll row goes
+        self._execute(
+            "DELETE FROM poll_votes WHERE poll_id IN "
+            "(SELECT id FROM polls WHERE closed = 1 AND created_at < ?)",
+            (threads_cutoff,),
+        )
+        closed_polls = self._execute(
+            "DELETE FROM polls WHERE closed = 1 AND created_at < ?", (threads_cutoff,)
+        )
         return {
             "member_events": member_events,
             "message_counts": message_counts,
             "bot_threads": bot_threads,
+            "closed_polls": closed_polls,
         }
 
     def prune_ephemeral_kv(self, days: int) -> int:
@@ -1197,6 +1212,7 @@ class Database:
             "pending_actions",
             "anchor_approvals",
             "anchor_proposals",
+            "access_requests",
         )
         if days <= 0:
             return {key: 0 for key in keys}
@@ -1228,6 +1244,11 @@ class Database:
                 ),
                 (
                     "DELETE FROM anchor_proposals WHERE status != 'pending' "
+                    "AND COALESCE(decided_at, created_at) < ?",
+                    (cutoff_iso,),
+                ),
+                (
+                    "DELETE FROM access_requests WHERE status != 'pending' "
                     "AND COALESCE(decided_at, created_at) < ?",
                     (cutoff_iso,),
                 ),

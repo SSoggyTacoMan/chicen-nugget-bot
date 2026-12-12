@@ -271,6 +271,14 @@ def test_prune_workflows_removes_only_old_terminal_rows(tmp_path):
         (old_iso, old_iso, proposal_id),
     )
 
+    req_id = db.create_access_request("U1", "old request")
+    db.decide_access(req_id, "denied", "U_ADMIN")
+    db._execute(
+        "UPDATE access_requests SET created_at = ?, decided_at = ? WHERE id = ?",
+        (old_iso, old_iso, req_id),
+    )
+    live_req = db.create_access_request("U2", "still pending")
+
     counts = db.prune_workflows(30)
     assert counts == {
         "reminders": 1,
@@ -278,12 +286,15 @@ def test_prune_workflows_removes_only_old_terminal_rows(tmp_path):
         "pending_actions": 1,
         "anchor_approvals": 1,
         "anchor_proposals": 1,
+        "access_requests": 1,
     }
     assert db.reminder(done_reminder) is None
     assert db.reminder(live_reminder) is not None
     assert db.scheduled_task(task_id) is None
     assert db.pending_action(token) is None
     assert db.anchor_proposal(proposal_id) is None
+    assert db.access_request(req_id) is None
+    assert db.access_request(live_req) is not None
 
 
 def test_optouts_are_durable(tmp_path):

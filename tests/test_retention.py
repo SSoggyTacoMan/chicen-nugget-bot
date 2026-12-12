@@ -247,15 +247,33 @@ def test_prune_aux_tables_clamps_stats_window(tmp_path):
             "INSERT INTO message_counts (user_id, day, count, checked_at) VALUES ('U1', ?, 5, ?)",
             (day, ts),
         )
+    closed_poll = "p-old"
+    db.create_poll(closed_poll, "C1", "old poll?", ["a", "b"], "U1")
+    db._execute("UPDATE polls SET created_at = ? WHERE id = ?", (ancient, closed_poll))
+    db.vote_poll(closed_poll, "U1", 0)
+    db.close_poll(closed_poll)
+    open_poll = "p-new"
+    db.create_poll(open_poll, "C1", "new poll?", ["a", "b"], "U1")
+    db._execute("UPDATE polls SET created_at = ? WHERE id = ?", (recent, open_poll))
 
     # retention of 5 days: the stats tables clamp to a 30-day window, so only
-    # the 70-day-old rows go there, while bot_threads uses the 5-day cutoff
+    # the 70-day-old rows go there, while bot_threads and closed polls use the
+    # 5-day cutoff
     result = db.prune_aux_tables(5)
-    assert result == {"member_events": 1, "message_counts": 1, "bot_threads": 2}
+    assert result == {
+        "member_events": 1,
+        "message_counts": 1,
+        "bot_threads": 2,
+        "closed_polls": 1,
+    }
+    assert db.poll(closed_poll) is None
+    assert db.poll(open_poll) is not None
+    assert db.poll_counts(closed_poll) == ([], 0)
 
     # days<=0 disables pruning entirely
     assert db.prune_aux_tables(0) == {
         "member_events": 0,
         "message_counts": 0,
         "bot_threads": 0,
+        "closed_polls": 0,
     }

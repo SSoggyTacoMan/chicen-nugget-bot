@@ -105,6 +105,7 @@ def prune_now(db: Database, settings: Settings) -> dict[str, object]:
         "scheduled_tasks": workflows["scheduled_tasks"],
         "pending_actions": workflows["pending_actions"],
         "anchor_proposals": workflows["anchor_proposals"],
+        "access_requests": workflows["access_requests"],
         "sandboxes": len(removed),
         "backups": backups,
         "dm_chats": chats_pruned,
@@ -114,6 +115,7 @@ def prune_now(db: Database, settings: Settings) -> dict[str, object]:
         "member_events": aux["member_events"],
         "message_counts": aux["message_counts"],
         "bot_threads": aux["bot_threads"],
+        "closed_polls": aux["closed_polls"],
     }
 
 
