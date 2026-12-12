@@ -154,6 +154,9 @@ def window_page_text(full: str, offset: int = 0, find: str = "") -> str:
     return body + footer
 MAX_API_BODY_BYTES = 1_000_000
 MAX_API_RESPONSE_BYTES = 5_000_000
+# Drive file downloads are streamed and capped: we only ever return the first
+# 6000 chars, so reading more is pure waste (files can be terabytes).
+MAX_DRIVE_READ_BYTES = 2_000_000
 MAX_PUSH_FILES = 100
 MAX_PUSH_FILE_BYTES = 5_000_000
 SECRET_FILE_PATTERNS = (
@@ -5929,21 +5932,29 @@ class Toolbox:
                     "application/vnd.google-apps.spreadsheet": "text/csv",
                     "application/vnd.google-apps.presentation": "text/plain",
                 }
+                # Stream with a cap: a non-streaming GET would buffer a whole
+                # (potentially huge) Drive file before the [:6000] truncation.
                 if mime in export_map:
-                    content = await http.get(
-                        f"https://www.googleapis.com/drive/v3/files/{quote(file_id)}/export",
-                        params={"mimeType": export_map[mime]},
-                    )
+                    url = f"https://www.googleapis.com/drive/v3/files/{quote(file_id)}/export"
+                    params = {"mimeType": export_map[mime]}
                 elif mime.startswith("application/vnd.google-apps."):
                     return _error(f"cannot export Google workspace file of type {mime}")
                 else:
-                    content = await http.get(
-                        f"https://www.googleapis.com/drive/v3/files/{quote(file_id)}",
-                        params={"alt": "media"},
-                    )
-            if content.status_code != 200:
-                return _error(f"drive read error ({content.status_code}): {content.text[:300]}")
-            return _json({"id": info.get("id"), "name": info.get("name"), "mimeType": mime, "content": content.text[:6000]})
+                    url = f"https://www.googleapis.com/drive/v3/files/{quote(file_id)}"
+                    params = {"alt": "media"}
+                from urllib.parse import urlencode
+
+                status, body, _ = await _download_capped(
+                    http, f"{url}?{urlencode(params)}", MAX_DRIVE_READ_BYTES
+                )
+            if status != 200 or body is None:
+                return _error(f"drive read error ({status})" + (": too large" if body is None else ""))
+            return _json({
+                "id": info.get("id"),
+                "name": info.get("name"),
+                "mimeType": mime,
+                "content": body.decode("utf-8", errors="replace")[:6000],
+            })
 
         if action == "upload":
             url = str(args.get("url") or "").strip()
