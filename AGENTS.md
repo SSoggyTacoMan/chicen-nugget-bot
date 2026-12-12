@@ -26,6 +26,7 @@ chicen nugget is a single-process Python Slack bot (Slack Bolt, socket mode) wit
 - The bot is single-tenant: one owner, one database, one sandbox root. `ADMIN_USER_IDS` are trusted co-operators, not owners; `ADMIN_PRIVATE_ACCESS` makes them owner-equivalent. Use `scripts/new-instance.sh` for another person, not another admin.
 - `runtime.client` is the bot app, `runtime.user_client` is boi, and `runtime.owner_client` is the owner's native token. Don't interchange them.
 - Tests are plain pytest, not pytest-asyncio; drive async code with `asyncio.run(...)`. Use `tmp_path` and `Database(str(tmp_path / ...))`, never the real `data/bot.db`.
+- Slack mrkdwn is not plain text: user, profile, config or external-API text (display names, titles, reasons, feed items, tool args) must be neutralized before it lands in a posted message. Use `escape_mrkdwn` (`&<>`) for text in mrkdwn, `inline_code` for anything inside backticks (it also defuses backticks), and `disarm_broadcasts` for model output or quoted transcripts so `<!channel>`/`<!here>` can't ping everyone. Plain-text blocks and tool-result strings (returned to the model, not rendered) need no escaping. When in doubt, check how `bot/features/agent.py:_post_chunks` treats the main reply path.
 
 ## Deploy
 
