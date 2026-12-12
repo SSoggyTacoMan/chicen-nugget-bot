@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 from bot.config import BASE_DIR, Settings
 from bot.db import Database
+from bot.utils.text import escape_mrkdwn
 
 
 def collect_stats(db: Database) -> dict[str, int]:
@@ -164,7 +165,7 @@ def build_digest(db: Database, settings: Settings, tz: ZoneInfo) -> str:
             reason = (request.get("reason") or "no reason given").replace("\n", " ")
             if len(reason) > 100:
                 reason = reason[:97] + "..."
-            lines.append(f"• `#{request['id']}` <@{request['user_id']}>: {reason}")
+            lines.append(f"• `#{request['id']}` <@{request['user_id']}>: {escape_mrkdwn(reason)}")
 
     upcoming = db.list_reminders()
     if upcoming:
@@ -175,6 +176,6 @@ def build_digest(db: Database, settings: Settings, tz: ZoneInfo) -> str:
             body = reminder["text"].replace("\n", " ")
             if len(body) > 80:
                 body = body[:77] + "..."
-            lines.append(f"• {when.strftime('%a %H:%M')}: {body}")
+            lines.append(f"• {when.strftime('%a %H:%M')}: {escape_mrkdwn(body)}")
 
     return "\n".join(lines)

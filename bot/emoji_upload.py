@@ -37,6 +37,7 @@ from bot.slack_api import (
     is_slack_file_url,
     slack_host_filter,
 )
+from bot.utils.text import escape_mrkdwn, inline_code
 
 logger = logging.getLogger(__name__)
 
@@ -615,7 +616,7 @@ async def add_emoji(
 # ------------------------------------------------------------------ log
 def log_line(row: Mapping[str, Any]) -> str:
     who = f"<@{row.get('user_id')}>" if row.get("user_id") else "someone"
-    name = row.get("name") or "?"
+    name = inline_code(str(row.get("name") or "?"))
     kind = "animated emoji" if row.get("animated") else "emoji"
     where = f" in <#{row['channel_id']}>" if row.get("channel_id") else ""
     status = row.get("status")
@@ -624,6 +625,6 @@ def log_line(row: Mapping[str, Any]) -> str:
     if status == "pending":
         return f"`:{name}:` {kind} was being added for {who}{where} (no answer from slack recorded)"
     if status == "unknown":
-        return f"`:{name}:` may have been added for {who}{where}: {row.get('error') or 'no answer from slack'}"
-    reason = str(row.get("error") or "").strip()
+        return f"`:{name}:` may have been added for {who}{where}: {escape_mrkdwn(str(row.get('error') or 'no answer from slack'))}"
+    reason = escape_mrkdwn(str(row.get("error") or "").strip())
     return f"`:{name}:` was not added for {who}{where}: {reason}"
