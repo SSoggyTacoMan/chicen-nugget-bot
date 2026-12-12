@@ -92,7 +92,7 @@ from bot.slack_api import (
 )
 from bot.utils import dice
 from bot.utils.proc import communicate_capped
-from bot.utils.text import disarm_broadcasts, escape_mrkdwn, extract_id, format_mrkdwn
+from bot.utils.text import disarm_broadcasts, escape_mrkdwn, extract_id, format_mrkdwn, inline_code
 from bot.utils.timeparse import format_when, parse_when
 from bot.utils.tz import tzinfo
 
@@ -9437,14 +9437,14 @@ class Toolbox:
                 ):
                     status = integrations.mask_secret(db_val)
                 elif db_val is not None:
-                    status = f"`{db_val}`"
+                    status = f"`{inline_code(str(db_val))}`"
                 else:
                     status = "(default)"
                 lines.append(f"- *{k}*: {status}")
             if ctx.db and hasattr(ctx.db, "kv_prefix"):
                 for ok, ov in ctx.db.kv_prefix("config:recaps:"):
                     cid = ok.removeprefix("config:recaps:")
-                    lines.append(f"- *recaps (<#{cid}>)*: `{ov}`")
+                    lines.append(f"- *recaps (<#{cid}>)*: `{inline_code(str(ov))}`")
             return "\n".join(lines)
 
         if not key:
@@ -9468,7 +9468,7 @@ class Toolbox:
             chan_key = f"config:recaps:{channel_id}"
             if action == "get":
                 db_val = ctx.db.kv_get(chan_key)
-                return f"recaps for <#{channel_id}>: `{db_val or '(default)'}`."
+                return f"recaps for <#{channel_id}>: `{inline_code(str(db_val or '(default)'))}`."
             if action == "reset":
                 ctx.db.kv_del(chan_key)
                 try:
@@ -9493,7 +9493,7 @@ class Toolbox:
         if action == "get":
             db_val = ctx.db.kv_get(f"config:{key}")
             if key == "ambient_channels":
-                source = "default" if db_val is None else f"stored `{db_val}`"
+                source = "default" if db_val is None else f"stored `{inline_code(str(db_val))}`"
                 return (
                     f"ambient_channels is {source}; effective: "
                     f"{ambient.describe(ctx.settings, ctx.db)}."
@@ -9512,7 +9512,7 @@ class Toolbox:
                     f"setting *{key}* is currently {masked}. "
                     "the endpoint itself stays out of chat; use `/nugget setup` to inspect it."
                 )
-            return f"setting *{key}* is currently `{db_val}`."
+            return f"setting *{key}* is currently `{inline_code(str(db_val))}`."
 
         if action == "reset":
             ctx.db.kv_del(f"config:{key}")
