@@ -90,7 +90,13 @@ async def _communicate_fallback(
     except TimeoutError:
         kill_process_tree(proc, group=kill_group)
         try:
-            stdout, stderr = await proc.communicate()
+            # bounded: a hung communicate() must not hang the caller again
+            # after the kill (real processes return at once; test doubles may not)
+            stdout, stderr = await asyncio.wait_for(
+                proc.communicate(), timeout=_KILL_GRACE_SECONDS
+            )
+        except asyncio.CancelledError:
+            raise
         except Exception:  # noqa: BLE001
             stdout, stderr = b"", b""
         return CappedOutput(stdout or b"", stderr or b"", True, False)

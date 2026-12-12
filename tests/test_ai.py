@@ -2368,11 +2368,17 @@ def test_agent_model_selection_per_identity(tmp_path):
     assert agent._models_for(True) == ["bot-model", "bot-fallback"]
 
 
-def test_all_users_cache_and_ratelimit_fallback():
+def test_all_users_cache_and_ratelimit_fallback(monkeypatch):
     import asyncio
     from unittest.mock import AsyncMock
 
+    import bot.slack_api as slack_api
     from bot.slack_api import _users_cache, all_users
+
+    async def _no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(slack_api.asyncio, "sleep", _no_sleep)
 
     client = AsyncMock()
     client.token = "xoxb-cache-test"
