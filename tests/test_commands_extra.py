@@ -221,6 +221,7 @@ def test_cmd_storage_reports_and_prunes(tmp_path, monkeypatch):
                 "scheduled_tasks": 8,
                 "pending_actions": 9,
                 "anchor_proposals": 10,
+                "kv_keys": 11,
             },
         )
 

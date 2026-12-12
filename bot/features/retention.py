@@ -80,6 +80,7 @@ def prune_now(db: Database, settings: Settings) -> dict[str, object]:
     chats_pruned = db.prune_old_dm_chats(retention_days)
     secret_markers = db.prune_secret_threads(retention_days)
     ping_rows = db.prune_ping_data(90)
+    kv_rows = db.prune_ephemeral_kv(retention_days)
     from bot.features import dm_chats
 
     dm_chats.prune_secret()
@@ -108,6 +109,7 @@ def prune_now(db: Database, settings: Settings) -> dict[str, object]:
         "dm_chats": chats_pruned,
         "secret_markers": secret_markers,
         "ping_police": ping_rows,
+        "kv_keys": kv_rows,
     }
 
 

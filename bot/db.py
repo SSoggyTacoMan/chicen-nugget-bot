@@ -1120,6 +1120,39 @@ class Database:
         usage = self._execute("DELETE FROM ai_usage WHERE created_at < ?", (cutoff,))
         return {"messages": messages, "vectors": vectors, "usage": usage}
 
+    def prune_ephemeral_kv(self, days: int) -> int:
+        """Drop dated one-shot kv keys so they cannot accumulate forever.
+
+        Covers the per-day counters (`proactive:YYYY-MM-DD`,
+        `quota:hcai:YYYY-MM-DD`, whose date suffix sorts lexically) and the
+        per-user report cooldowns (`report:last:<user>`, which store a unix
+        timestamp as the value). Config, cache and warned keys are fixed-name
+        and overwritten in place, so they are bounded already.
+        """
+        if days <= 0:
+            return 0
+        cutoff_day = (utcnow() - timedelta(days=days)).date().isoformat()
+        cutoff_ts = (utcnow() - timedelta(days=days)).timestamp()
+        rows = self._all(
+            "SELECT key, value FROM kv WHERE key LIKE 'proactive:%' "
+            "OR key LIKE 'quota:hcai:%' OR key LIKE 'report:last:%'"
+        )
+        removed = 0
+        for row in rows:
+            key = str(row["key"])
+            value = str(row["value"] or "")
+            if key.startswith(("proactive:", "quota:hcai:")):
+                keep = key.rsplit(":", 1)[-1] >= cutoff_day
+            else:
+                try:
+                    keep = float(value) >= cutoff_ts
+                except (TypeError, ValueError):
+                    keep = True  # unreadable value: one row, keep it
+            if not keep:
+                self._write("DELETE FROM kv WHERE key = ?", (key,))
+                removed += 1
+        return removed
+
     def prune_workflows(self, days: int) -> dict[str, int]:
         """Drop terminal workflow rows that no longer need to be kept.
 

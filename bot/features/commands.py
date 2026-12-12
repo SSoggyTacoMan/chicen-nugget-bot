@@ -1795,7 +1795,8 @@ async def cmd_storage(ack, command, client) -> None:
             f"\n• workflow rows: {result['reminders']} reminders, "
             f"{result['scheduled_tasks']} scheduled tasks, "
             f"{result['pending_actions']} approvals, "
-            f"{result['anchor_proposals']} anchor proposals"
+            f"{result['anchor_proposals']} anchor proposals, "
+            f"{result['kv_keys']} old kv keys"
         )
     else:
         report += "\n_`/nugget storage prune` to clear old history and stale sandboxes now_"

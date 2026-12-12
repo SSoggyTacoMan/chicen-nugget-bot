@@ -186,3 +186,32 @@ def test_runtime_helpers_use_the_process_runtime(tmp_path):
         assert retention.runtime_settings() == "settings"
     finally:
         runtime.db, runtime.settings = old_db, old_settings
+
+
+def test_prune_ephemeral_kv_drops_old_dated_keys(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    db = _db(tmp_path)
+    today = datetime.now(timezone.utc).date().isoformat()
+    old_day = (datetime.now(timezone.utc) - timedelta(days=40)).date().isoformat()
+    db.kv_set(f"proactive:{old_day}", "3")
+    db.kv_set(f"proactive:{today}", "1")
+    db.kv_set(f"quota:hcai:{old_day}", "12.50")
+    db.kv_set("report:last:U1", str(time.time() - 40 * 86400))
+    db.kv_set("report:last:U2", str(time.time()))
+    db.kv_set("report:last:U3", "not-a-timestamp")
+    db.kv_set("config:bot_name", "nugget")  # fixed-name keys are never touched
+    db.kv_set("cache:google_access_token", "x")  # cache keys are never touched
+
+    removed = db.prune_ephemeral_kv(30)
+    assert removed == 3
+    assert db.kv_get(f"proactive:{old_day}") is None
+    assert db.kv_get(f"quota:hcai:{old_day}") is None
+    assert db.kv_get("report:last:U1") is None
+    assert db.kv_get(f"proactive:{today}") == "1"
+    assert db.kv_get("report:last:U2") is not None
+    assert db.kv_get("report:last:U3") is not None  # unreadable value is kept
+    assert db.kv_get("config:bot_name") == "nugget"
+    assert db.kv_get("cache:google_access_token") == "x"
+    # days<=0 disables pruning entirely
+    assert db.prune_ephemeral_kv(0) == 0
