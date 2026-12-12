@@ -385,10 +385,35 @@ async def _public_address(host: str) -> str:
     return addresses[0]
 
 
+def _check_peer(resp: httpx.Response, expected: str) -> None:
+    """Refuse a response whose connection ended up anywhere but ``expected``.
+
+    The request already targets the checked address literally, so this is a
+    second guard: it reads the socket's real peer before any body is read.
+    """
+    stream = resp.extensions.get("network_stream")
+    if stream is None:
+        return
+    try:
+        peer = stream.get_extra_info("server_addr")
+    except Exception:  # noqa: BLE001
+        peer = None
+    if not peer:
+        return
+    try:
+        peer_ip = ipaddress.ip_address(peer[0])
+    except (ValueError, TypeError, IndexError):
+        raise EmojiUploadError("couldn't confirm where that link connected.") from None
+    if _blocked_address(peer_ip) or str(peer_ip) != str(ipaddress.ip_address(expected)):
+        raise EmojiUploadError("that link points at a private address.")
+
+
 async def download_url(url: str) -> bytes:
     """Fetch a public image, pinning every hop to an address that was checked."""
     current = str(url or "").strip()
-    async with httpx.AsyncClient(timeout=20, follow_redirects=False) as http:
+    # trust_env=False: no proxy from the environment may carry the request
+    # somewhere other than the address that was checked.
+    async with httpx.AsyncClient(timeout=20, follow_redirects=False, trust_env=False) as http:
         for _ in range(MAX_REDIRECTS + 1):
             parsed = urlparse(current)
             host = (parsed.hostname or "").lower()
@@ -406,6 +431,7 @@ async def download_url(url: str) -> bytes:
                 async with http.stream(
                     "GET", pinned, headers={"Host": host_header}, extensions=extensions
                 ) as resp:
+                    _check_peer(resp, address)
                     if resp.status_code in {301, 302, 303, 307, 308}:
                         location = resp.headers.get("location") or ""
                         if not location:

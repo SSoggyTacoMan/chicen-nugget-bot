@@ -482,3 +482,38 @@ def test_redirect_to_a_private_address_is_refused(monkeypatch):
     with pytest.raises(emoji_upload.EmojiUploadError, match="private"):
         asyncio.run(emoji_upload.download_url("https://images.example/a.png"))
     assert len(seen) == 1
+
+
+class _FakeStream:
+    def __init__(self, addr):
+        self.addr = addr
+
+    def get_extra_info(self, name):
+        return self.addr if name == "server_addr" else None
+
+
+def test_connection_to_an_unexpected_peer_is_refused(monkeypatch):
+    def handler(request):
+        return httpx.Response(
+            200,
+            content=_png(),
+            extensions={"network_stream": _FakeStream(("10.0.0.5", 443))},
+        )
+
+    _mock_http(monkeypatch, handler)
+    _fake_dns(monkeypatch, {"images.example": ["93.184.216.34"]})
+    with pytest.raises(emoji_upload.EmojiUploadError, match="private"):
+        asyncio.run(emoji_upload.download_url("https://images.example/a.png"))
+
+
+def test_connection_to_the_checked_peer_is_allowed(monkeypatch):
+    def handler(request):
+        return httpx.Response(
+            200,
+            content=_png(),
+            extensions={"network_stream": _FakeStream(("93.184.216.34", 443))},
+        )
+
+    _mock_http(monkeypatch, handler)
+    _fake_dns(monkeypatch, {"images.example": ["93.184.216.34"]})
+    assert asyncio.run(emoji_upload.download_url("https://images.example/a.png"))
