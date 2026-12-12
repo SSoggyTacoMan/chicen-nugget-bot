@@ -445,29 +445,28 @@ def test_gmail_attachment_writes_into_sandbox():
     ctx = _context(approval_token="approved")
     box = _box(ctx)
 
-    async def fake_get(self, url, *args, **kwargs):
+    def payload_for(url):
         if "/attachments/" in url:
-            return FakeResponse(
-                200, {"data": base64.urlsafe_b64encode(b"hello").decode("ascii")}
-            )
-        return FakeResponse(
-            200,
-            {
-                "payload": {
-                    "parts": [
-                        {
-                            "filename": "a.txt",
-                            "mimeType": "text/plain",
-                            "body": {"attachmentId": "att1", "size": 5},
-                        }
-                    ]
-                }
-            },
-        )
+            return {"data": base64.urlsafe_b64encode(b"hello").decode("ascii")}
+        return {
+            "payload": {
+                "parts": [
+                    {
+                        "filename": "a.txt",
+                        "mimeType": "text/plain",
+                        "body": {"attachmentId": "att1", "size": 5},
+                    }
+                ]
+            }
+        }
+
+    def fake_stream(self, method, url, *args, **kwargs):
+        body = json.dumps(payload_for(url)).encode()
+        return _FakeStreamResp(200, [body], {"content-length": str(len(body))})
 
     sandbox = MagicMock()
     sandbox.write_bytes.return_value = "wrote 5 bytes to a.txt"
-    with patch.object(httpx.AsyncClient, "get", new=fake_get), patch.object(
+    with patch.object(httpx.AsyncClient, "stream", new=fake_stream), patch.object(
         Toolbox, "_sandbox", return_value=sandbox
     ):
         result = asyncio.run(
@@ -857,3 +856,32 @@ def test_get_json_capped_rejects_invalid_json():
         )
     assert status == 200
     assert data is None
+
+
+def test_gmail_attachment_oversized_is_rejected_without_buffering():
+    ctx = _context(approval_token="approved")
+    box = _box(ctx)
+
+    msg = {"payload": {"parts": [{"filename": "big.bin", "body": {"attachmentId": "att9", "size": 1}}]}}
+    msg_body = json.dumps(msg).encode()
+
+    def fake_stream(self, method, url, *args, **kwargs):
+        if "/attachments/" in url:
+            return _FakeStreamResp(
+                200, [b"x"], {"content-length": str(16_000_001)}
+            )
+        return _FakeStreamResp(200, [msg_body], {"content-length": str(len(msg_body))})
+
+    sandbox = MagicMock()
+    with patch.object(httpx.AsyncClient, "stream", new=fake_stream), patch.object(
+        Toolbox, "_sandbox", return_value=sandbox
+    ):
+        result = asyncio.run(
+            box.execute(
+                "gmail",
+                {"action": "attachment", "message_id": "m1", "workspace": "work"},
+                ctx,
+            )
+        )
+    assert "too large to download" in result
+    sandbox.write_bytes.assert_not_called()

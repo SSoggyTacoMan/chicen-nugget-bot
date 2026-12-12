@@ -751,9 +751,13 @@ def _inspect_search_sync(repo_root: Path, pattern: str, is_forbidden: Any) -> st
 
 
 async def _get_json_capped(
-    http: httpx.AsyncClient, url: str, *, params: dict[str, Any] | None = None
+    http: httpx.AsyncClient,
+    url: str,
+    *,
+    params: dict[str, Any] | None = None,
+    max_bytes: int = MAX_API_RESPONSE_BYTES,
 ) -> tuple[int, Any]:
-    """GET a JSON document, streaming and stopping past MAX_API_RESPONSE_BYTES.
+    """GET a JSON document, streaming and stopping past max_bytes.
 
     Returns (status, parsed-json-or-None). None on non-200 or oversized body,
     so a huge doc/sheet/mail never gets buffered whole.
@@ -763,12 +767,12 @@ async def _get_json_capped(
         if status != 200:
             return status, None
         declared = resp.headers.get("content-length", "")
-        if declared.isdigit() and int(declared) > MAX_API_RESPONSE_BYTES:
+        if declared.isdigit() and int(declared) > max_bytes:
             return status, None
         buf = bytearray()
         async for chunk in resp.aiter_bytes():
             buf.extend(chunk)
-            if len(buf) > MAX_API_RESPONSE_BYTES:
+            if len(buf) > max_bytes:
                 return status, None
     try:
         return status, json.loads(bytes(buf))
@@ -5861,13 +5865,18 @@ class Toolbox:
             wanted_id = str(args.get("attachment_id") or "").strip()
             wanted_name = str(args.get("filename") or "").strip().lower()
             async with httpx.AsyncClient(timeout=20, headers=headers) as http:
-                resp = await http.get(
+                status, msg_data = await _get_json_capped(
+                    http,
                     f"{base}/messages/{quote(msg_id)}",
                     params={"format": "full"},
                 )
-                if resp.status_code != 200:
-                    return _google_api_error("Gmail", resp)
-                attachments = attachments_of((resp.json() or {}).get("payload") or {})
+                if status != 200:
+                    return _error(f"gmail read failed (HTTP {status})")
+                if msg_data is None:
+                    return _error(
+                        "that email is too large to inspect; search for a snippet instead"
+                    )
+                attachments = attachments_of((msg_data or {}).get("payload") or {})
                 if not attachments:
                     return "that message has no attachments."
                 chosen = None
@@ -5887,13 +5896,20 @@ class Toolbox:
                             "hint": "pass attachment_id or filename to save one",
                         }
                     )
-                raw_resp = await http.get(
+                # base64 inflates ~4/3, so 16MB of JSON covers the 10MB sandbox cap
+                raw_status, raw_data = await _get_json_capped(
+                    http,
                     f"{base}/messages/{quote(msg_id)}/attachments/"
-                    f"{quote(str(chosen['attachment_id']))}"
+                    f"{quote(str(chosen['attachment_id']))}",
+                    max_bytes=16_000_000,
                 )
-            if raw_resp.status_code != 200:
-                return _google_api_error("Gmail", raw_resp)
-            encoded = str((raw_resp.json() or {}).get("data") or "")
+            if raw_status != 200:
+                return _error(f"gmail attachment download failed (HTTP {raw_status})")
+            if raw_data is None:
+                return _error(
+                    f"'{chosen['filename']}' is too large to download (over ~12MB)"
+                )
+            encoded = str((raw_data or {}).get("data") or "")
             try:
                 blob = base64.urlsafe_b64decode(encoded + "===")
             except Exception:  # noqa: BLE001
