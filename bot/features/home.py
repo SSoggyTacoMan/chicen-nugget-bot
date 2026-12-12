@@ -24,7 +24,7 @@ from bot.reminders import confirmation_text, create_reminder, dm_target
 from bot.runtime import runtime
 from bot import nonai
 from bot.slack_api import post, post_ephemeral
-from bot.utils.text import escape_mrkdwn
+from bot.utils.text import escape_mrkdwn, inline_code
 from bot.utils.timeparse import describe_recurrence, format_when, parse_when
 from bot.utils.tz import tzinfo
 
@@ -1143,8 +1143,8 @@ def _status_blocks(db: Any, settings: Any, message_line: str) -> list[dict[str, 
         {
             "type": "mrkdwn",
             "text": (
-                f"*runtime*\nbot `{bot_model}` · boi `{boi_model}`\n"
-                f"code `{code_model}`"
+                f"*runtime*\nbot `{inline_code(str(bot_model))}` · boi `{inline_code(str(boi_model))}`\n"
+                f"code `{inline_code(str(code_model))}`"
             ),
         },
         {
