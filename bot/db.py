@@ -586,6 +586,12 @@ class Database:
             connections, self._connections = self._connections, []
         for conn in connections:
             try:
+                # let sqlite record planner statistics (ANALYZE as needed) so
+                # the next start picks good plans for the new indexes
+                conn.execute("PRAGMA optimize")
+            except sqlite3.Error:
+                pass
+            try:
                 conn.close()
             except sqlite3.Error:
                 pass
