@@ -341,3 +341,76 @@ def test_failed_send_with_a_post_meanwhile_is_not_counted(env):
     env.client.chat_postEphemeral.side_effect = send
     asyncio.run(ping_police.on_typing(_typing()))
     assert env.db.ping_warning_stats("C1") == []
+
+
+def test_group_pings_are_kept_while_paused(env):
+    env.db.set_ping_rule("C1", "S0GROUP01", None)
+    env.db.kv_set(ping_police.ENABLED_KEY, "false")
+    ping_police.note_message({"channel": "C1", "ts": "1.0", "user": "U9", "text": "<!subteam^S0GROUP01>"})
+    env.db.kv_set(ping_police.ENABLED_KEY, "true")
+    asyncio.run(ping_police.on_typing(_typing()))
+    assert env.client.chat_postEphemeral.await_count == 1
+
+
+def test_slow_lookup_keeps_the_claim_and_cooldown_starts_after_send(env):
+    env.db.set_ping_rule("C1", "S0GROUP01", None)
+    env.db.add_ping_thread_groups("C1", "1.0", ["S0GROUP01"])
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_members(**_kwargs):
+        started.set()
+        await release.wait()
+        return {"users": ["U1"]}
+
+    env.user_client.usergroups_users_list.side_effect = slow_members
+
+    async def run():
+        first = asyncio.create_task(ping_police.on_typing(_typing()))
+        await started.wait()
+        # Even after the cooldown would have run out, a second frame waits.
+        ping_police._cooldowns.clear()
+        await ping_police.on_typing(_typing())
+        release.set()
+        await first
+        await ping_police.on_typing(_typing())
+
+    asyncio.run(run())
+    assert env.client.chat_postEphemeral.await_count == 1
+    assert not ping_police._pending
+
+
+def test_rules_for_disabled_groups_can_still_be_removed(env, monkeypatch):
+    replies = []
+
+    async def fake_ephemeral(client, channel, user, text, **_):
+        replies.append(text)
+        return True
+
+    monkeypatch.setattr(ping_police, "post_ephemeral", fake_ephemeral)
+    env.db.set_ping_rule("C1", "S0OLDGRP1", None)
+    env.user_client.usergroups_list.return_value = {
+        "usergroups": [
+            {"id": "S0GROUP01", "handle": "everyone-ish"},
+            {"id": "S0OLDGRP1", "handle": "old", "date_delete": 1700000000},
+        ]
+    }
+    ack = AsyncMock()
+    asyncio.run(ping_police.cmd_pingpolice(ack, _command("add @old"), env.client))
+    assert "couldn't find" in replies[-1]
+    asyncio.run(ping_police.cmd_pingpolice(ack, _command("off S0OLDGRP1"), env.client))
+    assert "is off here" in replies[-1]
+    asyncio.run(ping_police.cmd_pingpolice(ack, _command("remove @old"), env.client))
+    assert "removed" in replies[-1]
+
+
+def test_same_second_post_before_the_warning_does_not_count(env):
+    from datetime import datetime, timedelta, timezone
+
+    env.db.record_ping_warnings("C1", "1.0", "U1", ["S1"])
+    warned = env.db._one("SELECT warned_at FROM ping_warnings")["warned_at"]
+    warned_dt = datetime.fromisoformat(warned)
+    earlier = warned_dt - timedelta(microseconds=1)
+    assert env.db.mark_ping_warnings_ignored("C1", "1.0", "U1", earlier) == 0
+    assert env.db.mark_ping_warnings_ignored("C1", "1.0", "U1", warned_dt + timedelta(milliseconds=1)) == 1
+    assert warned_dt.tzinfo == timezone.utc

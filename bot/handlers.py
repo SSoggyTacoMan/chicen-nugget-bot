@@ -10,7 +10,6 @@ from bot.features import (
     dm_chats,
     help as help_feature,
     home,
-    ping_police,
     polls,
     recaps,
     router,
@@ -39,7 +38,6 @@ def register(app) -> None:
     snippets.register(app)
     polls.register(app)
     threads.register(app)
-    ping_police.register(app)
     recaps.register(app)
     setup.register(app)
     router.register(app)

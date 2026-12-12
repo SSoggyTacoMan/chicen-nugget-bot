@@ -70,6 +70,9 @@ SUBTEAM_RE = re.compile(r"<!subteam\^([A-Z0-9]+)(?:\|[^>]*)?>")
 _GROUP_ID_RE = re.compile(r"^S[A-Z0-9]{6,}$")
 
 _cooldowns: dict[str, float] = {}
+# Warnings still being prepared (count lookups, send), keyed like _cooldowns.
+# Each claim is an object so an older call can't release a newer claim.
+_pending: dict[str, object] = {}
 _warned: dict[tuple[str, str, str], float] = {}
 _counts: dict[str, tuple[float, int]] = {}
 _groups: tuple[float, list[dict[str, Any]]] | None = None
@@ -80,6 +83,7 @@ def reset() -> None:
     """Forget every in-memory cache (tests, and after rule changes)."""
     global _groups, _rules
     _cooldowns.clear()
+    _pending.clear()
     _warned.clear()
     _counts.clear()
     _groups = None
@@ -226,11 +230,12 @@ async def _member_count(channel: str, target: str) -> int | None:
 def note_message(event: dict[str, Any]) -> None:
     """Remember group pings, and mark warnings the author posted through.
 
-    Called for messages seen by both the bot app and boi's gateway, so every
+    Called for every channel message boi's gateway sees (boi has to be in the
+    channel to see typing anyway). Slack can deliver a message twice, so every
     write here is idempotent.
     """
     db = runtime.db
-    if db is None or not enabled(db):
+    if db is None:
         return
     channel = str(event.get("channel") or "")
     if not _is_channel(channel):
@@ -246,6 +251,10 @@ def note_message(event: dict[str, Any]) -> None:
         # threads that pinged the group before it existed.
         if groups and (thread_ts or ts):
             db.add_ping_thread_groups(channel, thread_ts or ts, groups)
+        # Group pings are kept while paused, so threads started during a pause
+        # are still covered after resume. Stats are not.
+        if not enabled(db):
+            return
         rules = _rules_for(channel)
         if not rules:
             return
@@ -265,11 +274,6 @@ def note_message(event: dict[str, Any]) -> None:
             db.mark_ping_warnings_ignored(channel, place, str(user), posted_at)
     except Exception as exc:  # noqa: BLE001
         logger.warning("ping police: could not record message: %s", exc)
-
-
-async def on_message(event: dict[str, Any]) -> None:
-    """Bot-app listener: the bot sees channels boi may not be in."""
-    note_message(event)
 
 
 async def on_typing(event: dict[str, Any]) -> None:
@@ -302,13 +306,33 @@ async def on_typing(event: dict[str, Any]) -> None:
         return
 
     now = time.monotonic()
-    if _cooldowns.get(key, 0.0) > now:
+    if _cooldowns.get(key, 0.0) > now or key in _pending:
         return
-    # Claim the cooldown before any await, so the typing frames that keep
-    # arriving while we look up counts don't send duplicates.
+    # Claim the key before any await, so the typing frames that keep arriving
+    # while we look up counts don't send duplicates. The cooldown only starts
+    # once a warning is actually sent.
     _prune(now)
-    _cooldowns[key] = now + ttl
+    claim = object()
+    _pending[key] = claim
+    try:
+        if await _send_warning(db, client, channel, user, thread_ts, applied):
+            sent_at = time.monotonic()
+            _cooldowns[key] = sent_at + ttl
+            if thread_ts:
+                _warned[(channel, thread_ts, user)] = sent_at
+    finally:
+        if _pending.get(key) is claim:
+            _pending.pop(key, None)
 
+
+async def _send_warning(
+    db: Any,
+    client: Any,
+    channel: str,
+    user: str,
+    thread_ts: str | None,
+    applied: list[dict[str, Any]],
+) -> bool:
     lines: list[str] = []
     for rule in applied:
         target = str(rule["target"])
@@ -322,15 +346,13 @@ async def on_typing(event: dict[str, Any]) -> None:
     # The count lookups awaited: the switch, a mute or an opt-out may have
     # changed meanwhile.
     if not _still_wanted(db, channel, user, thread_ts):
-        _cooldowns.pop(key, None)
-        return
+        return False
     # Staff may also have disabled or removed a rule meanwhile: only warn for
     # the rules that are still on.
     live = {str(rule["target"]) for rule in _rules_for(channel) if rule.get("enabled")}
     kept = [i for i, rule in enumerate(applied) if str(rule["target"]) in live]
     if not kept:
-        _cooldowns.pop(key, None)
-        return
+        return False
     applied = [applied[i] for i in kept]
     lines = [lines[i] for i in kept]
 
@@ -355,19 +377,12 @@ async def on_typing(event: dict[str, Any]) -> None:
             **kwargs,
         )
     except Exception as exc:  # noqa: BLE001
-        _cooldowns.pop(key, None)
         logger.info("ping police: ephemeral warning failed in %s: %s", channel, error_code(exc))
         if recorded:
             with suppress(Exception):
                 db.forget_ping_warnings(channel, place, user, recorded)
-        return
-
-    if thread_ts:
-        _warned[(channel, thread_ts, user)] = now
-
-
-def register(app) -> None:
-    app.event("message")(on_message)
+        return False
+    return True
 
 
 # -------------------------------------------------------------- command
@@ -402,7 +417,7 @@ async def _group_list() -> list[dict[str, Any]]:
     if runtime.user_client is None:
         return []
     try:
-        response = await runtime.user_client.usergroups_list(include_disabled=False)
+        response = await runtime.user_client.usergroups_list(include_disabled=True)
         groups = list(response.get("usergroups") or [])
     except Exception as exc:  # noqa: BLE001
         logger.info("ping police: usergroups_list failed: %s", error_code(exc))
@@ -411,8 +426,19 @@ async def _group_list() -> list[dict[str, Any]]:
     return groups
 
 
-async def resolve_target(token: str) -> str | None:
-    """Turn `channel`, `<!subteam^S123|@x>`, `S123` or `@handle` into a rule target."""
+def _group_active(group: dict[str, Any]) -> bool:
+    return not group.get("date_delete")
+
+
+async def resolve_target(
+    token: str, *, known: frozenset[str] = frozenset(), active_only: bool = True
+) -> str | None:
+    """Turn `channel`, `<!subteam^S123|@x>`, `S123` or `@handle` into a rule target.
+
+    ``known`` holds targets that already have a rule here: those resolve even
+    if the group was disabled since, so its rule can still be turned off or
+    removed. ``active_only`` rejects disabled groups for new rules.
+    """
     token = (token or "").strip()
     if not token:
         return None
@@ -421,7 +447,11 @@ async def resolve_target(token: str) -> str | None:
     match = SUBTEAM_RE.fullmatch(token)
     if match:
         return match.group(1)
+    if token in known:
+        return token
     groups = await _group_list()
+    if active_only:
+        groups = [group for group in groups if _group_active(group)]
     if _GROUP_ID_RE.match(token):
         if not groups or any(group.get("id") == token for group in groups):
             return token
@@ -535,9 +565,13 @@ async def cmd_pingpolice(ack, command, client) -> None:
         return
 
     token, _, message = rest.partition(" ")
-    target = await resolve_target(token) if token else None
+    adding = action in {"add", "set", "edit"}
+    known = frozenset(str(rule["target"]) for rule in db.ping_rules(channel))
+    target = (
+        await resolve_target(token, known=known, active_only=adding) if token else None
+    )
 
-    if action in {"add", "set", "edit"}:
+    if adding:
         if not token:
             await say("use `/nugget pingpolice add @group [message]` or `add channel [message]`.")
             return
@@ -590,7 +624,6 @@ __all__ = [
     "note_message",
     "on_typing",
     "recently_warned",
-    "register",
     "render_warning",
     "resolve_target",
 ]

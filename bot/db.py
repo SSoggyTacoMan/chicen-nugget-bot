@@ -397,6 +397,11 @@ def iso(dt: datetime | None = None) -> str:
     return (dt or utcnow()).astimezone(timezone.utc).isoformat(timespec="seconds")
 
 
+def iso_us(dt: datetime | None = None) -> str:
+    """Like iso(), with microseconds, where same-second order matters."""
+    return (dt or utcnow()).astimezone(timezone.utc).isoformat(timespec="microseconds")
+
+
 def _rank_with_numpy(
     rows: list[dict[str, Any]],
     vector: list[float],
@@ -2209,7 +2214,7 @@ class Database:
         self, channel_id: str, thread_ts: str, user_id: str, targets: list[str]
     ) -> str:
         """Record warnings and return their timestamp (to undo a failed send)."""
-        now = iso()
+        now = iso_us()
         sql = (
             "INSERT INTO ping_warnings (channel_id, thread_ts, user_id, target, warned_at) "
             "VALUES (?, ?, ?, ?, ?)"
@@ -2242,7 +2247,7 @@ class Database:
         Only warnings from before the post count, so the same message seen a
         second time (bot app and boi both deliver it) can't mark a newer one.
         """
-        posted = iso(posted_at)
+        posted = iso_us(posted_at)
         return self._execute(
             "UPDATE ping_warnings SET ignored_at = ? WHERE channel_id = ? "
             "AND thread_ts = ? AND user_id = ? AND ignored_at IS NULL "
