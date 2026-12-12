@@ -61,6 +61,21 @@ def test_channel_id_lists_are_normalized_to_uppercase(monkeypatch):
     assert s.thread_summary_allowed("cabc") is True
 
 
+def test_user_ids_are_normalized_to_uppercase(monkeypatch):
+    from bot.config import load_settings
+
+    monkeypatch.setenv("OWNER_USER_ID", "uowner1")
+    monkeypatch.setenv("ADMIN_USER_IDS", "uadmin1,UADMIN2")
+    monkeypatch.setenv("MODERATOR_USER_IDS", "umod1")
+    s = load_settings()
+    assert s.owner_user_id == "UOWNER1"
+    assert s.is_admin("uadmin1") is True
+    assert s.is_admin("UADMIN2") is True
+    assert s.is_admin("UADMIN1") is True  # owner is always admin
+    assert s.is_moderator("UMOD1") is True
+    assert s.is_admin("URANDOM") is False
+
+
 def test_every_config_env_var_is_documented_in_env_example():
     import re
     from pathlib import Path

@@ -306,11 +306,11 @@ class Settings:
         return "*" in self.ai_channels
 
     def is_admin(self, user_id: str | None) -> bool:
-        return bool(user_id) and (user_id in self.admin_user_ids)
+        return bool(user_id) and (user_id.upper() in self.admin_user_ids)
 
     def is_moderator(self, user_id: str | None) -> bool:
         """Moderators can run the access-request flow but nothing else."""
-        return bool(user_id) and (user_id in self.moderator_user_ids)
+        return bool(user_id) and (user_id.upper() in self.moderator_user_ids)
 
     def can_moderate(self, user_id: str | None) -> bool:
         return self.is_admin(user_id) or self.is_moderator(user_id)
@@ -378,9 +378,10 @@ class Settings:
 
 
 def load_settings() -> Settings:
-    owner = _str("OWNER_USER_ID")
-    admins = set(_list("ADMIN_USER_IDS"))
-    moderators = set(_list("MODERATOR_USER_IDS"))
+    # slack user ids are uppercase; normalize so a lowercase env entry works
+    owner = _str("OWNER_USER_ID").upper()
+    admins = {item.upper() for item in _list("ADMIN_USER_IDS")}
+    moderators = {item.upper() for item in _list("MODERATOR_USER_IDS")}
     if owner:
         admins.add(owner)
 
