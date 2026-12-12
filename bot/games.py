@@ -13,6 +13,7 @@ import random
 from typing import Any
 
 from bot.runtime import runtime
+from bot.utils.text import inline_code
 
 logger = logging.getLogger(__name__)
 
@@ -321,7 +322,7 @@ def _render(state: dict[str, Any]) -> str:
 def new_game(user_id: str, game: str | None = None) -> str:
     game = (game or "tictactoe").strip().lower()
     if game not in GAMES:
-        return f"unknown game `{game}`. pick one of: {', '.join(GAMES)}."
+        return f"unknown game `{inline_code(str(game))}`. pick one of: {', '.join(GAMES)}."
     if game in {"tictactoe", "connect4"}:
         board = [" "] * (9 if game == "tictactoe" else 42)
         _save(user_id, game, board=board)

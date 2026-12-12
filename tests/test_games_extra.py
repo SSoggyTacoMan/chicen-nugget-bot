@@ -125,3 +125,21 @@ def test_no_game_hint_points_at_the_real_command(tmp_path):
         assert "/nugget game new" in games.move("U1", "5")
     finally:
         runtime.db = old
+
+
+def test_unknown_game_name_is_injection_safe(tmp_path):
+    from types import SimpleNamespace
+
+    from bot import games
+
+    old = (runtime.db, runtime.settings)
+    runtime.db = Database(str(tmp_path / "g.db"))
+    runtime.db.init()
+    runtime.settings = SimpleNamespace(owner_user_id="U1")
+    try:
+        out = games.new_game("U1", "x` <@U999> <!channel>")
+        assert "<@U999>" not in out and "<!channel>" not in out
+        # new_game lowercases the name before echoing it
+        assert "&lt;@u999&gt;" in out and "&lt;!channel&gt;" in out
+    finally:
+        runtime.db, runtime.settings = old
