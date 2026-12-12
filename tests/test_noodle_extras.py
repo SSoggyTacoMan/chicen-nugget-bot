@@ -307,3 +307,18 @@ def test_morning_escapes_external_facts(monkeypatch):
     assert "<!channel>" not in text
     assert "&lt;!channel&gt;" in text
     assert "<@U999>" not in text
+
+
+def test_lastfm_track_lines_escape_api_text():
+    from bot.lastfm import _track_line, top
+
+    line = _track_line(
+        {
+            "name": "Song <@U999>",
+            "artist": {"#text": "Artist <!channel>"},
+            "album": {"#text": "Album <https://evil.example|x>"},
+        }
+    )
+    assert "<@U999>" not in line and "&lt;@U999&gt;" in line
+    assert "<!channel>" not in line
+    assert "<https://evil.example|x>" not in line

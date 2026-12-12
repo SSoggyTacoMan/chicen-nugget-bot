@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 
 from bot.runtime import runtime
+from bot.utils.text import escape_mrkdwn
 from bot.utils.tz import tzinfo
 
 logger = logging.getLogger(__name__)
@@ -71,9 +72,10 @@ async def _get(method: str, **extra: Any) -> dict[str, Any] | None:
 
 
 def _track_line(track: dict[str, Any]) -> str:
-    artist = (track.get("artist") or {}).get("#text") or "?"
-    album = (track.get("album") or {}).get("#text") or ""
-    line = f"{track.get('name') or '?'} by {artist}"
+    # names come from the Last.fm API; escape before they reach mrkdwn
+    artist = escape_mrkdwn(str((track.get("artist") or {}).get("#text") or "?"))
+    album = escape_mrkdwn(str((track.get("album") or {}).get("#text") or ""))
+    line = f"{escape_mrkdwn(str(track.get('name') or '?'))} by {artist}"
     return f"{line} ({album})" if album else line
 
 
@@ -115,9 +117,9 @@ async def top(kind: str = "artists", period: str = "7day", limit: int = 10) -> l
     items = section.get(kind[:-1]) or []
     lines = []
     for item in items:
-        name = str(item.get("name") or "?")
+        name = escape_mrkdwn(str(item.get("name") or "?"))
         if kind != "artists":
-            name += f" by {(item.get('artist') or {}).get('name') or '?'}"
+            name += f" by {escape_mrkdwn(str((item.get('artist') or {}).get('name') or '?'))}"
         lines.append(f"{name} ({item.get('playcount') or '?'} plays)")
     return lines
 

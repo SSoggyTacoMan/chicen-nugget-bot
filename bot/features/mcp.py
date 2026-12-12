@@ -7,6 +7,7 @@ import logging
 from typing import Any
 
 from bot.ai import mcp
+from bot.utils.text import escape_mrkdwn, inline_code
 from bot.runtime import runtime
 from bot.slack_api import post_ephemeral
 
@@ -197,8 +198,8 @@ async def cmd_mcp(ack, command, client) -> None:
         for tool in tools[:40]:
             read_only = "read" if mcp.tool_is_read_only(tool) else "write"
             lines.append(
-                f"• `{tool.get('name')}` · {read_only} · "
-                f"{str(tool.get('description') or '')[:120]}"
+                f"• `{inline_code(str(tool.get('name') or ''))}` · {read_only} · "
+                f"{escape_mrkdwn(str(tool.get('description') or '')[:120])}"
             )
         await post_ephemeral(client, channel_id, user_id, "\n".join(lines))
         return
