@@ -372,3 +372,13 @@ def test_user_content_stores_are_length_capped(tmp_path):
     assert len(row["name"]) == 100
     assert len(row["status"]) == 50
     assert len(row["error"]) == 500
+
+    rid = db.add_reminder(
+        "U1", "dm:U1", "x" * 100, datetime(2030, 1, 1, tzinfo=timezone.utc), "r" * 9000
+    )
+    row = db._one("SELECT recurrence FROM reminders WHERE id = ?", (rid,))
+    assert len(row["recurrence"]) == 200
+
+    db.kv_set("k" * 9000, "v" * 200000)
+    assert len(db.kv_prefix("k")[0][0]) == 200
+    assert len(db.kv_get("k" * 200)) == 100000
