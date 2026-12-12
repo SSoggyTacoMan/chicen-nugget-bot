@@ -1,6 +1,7 @@
 import asyncio
 from unittest.mock import AsyncMock, patch
 
+from bot.db import Database
 from bot.features import huddles
 
 
@@ -86,3 +87,62 @@ def test_credentials_require_xoxc_and_cookie(monkeypatch):
         ),
     )
     assert huddles._credentials() is None
+
+
+def test_cmd_huddle_disarms_broadcasts_in_summary(tmp_path, monkeypatch):
+    """A participant typing <!channel> must not ping anyone via the summary."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from bot.runtime import runtime
+
+    db = Database(str(tmp_path / "huddle.db"))
+    db.init()
+    old = (runtime.db, runtime.settings)
+    runtime.db, runtime.settings = db, SimpleNamespace(
+        slack_web_token="xoxc-x",
+        slack_web_cookie="d=y",
+        slack_user_token="",
+        slack_user_cookie="",
+        owner_user_id="U_OWNER",
+        private_access=lambda user: user == "U_OWNER",
+    )
+    posted = []
+
+    async def fake_ephemeral(client, channel, user, text, **kw):
+        posted.append(text)
+        return True
+
+    try:
+        monkeypatch.setattr(huddles, "post_ephemeral", fake_ephemeral)
+        monkeypatch.setattr(
+            huddles,
+            "latest_huddle",
+            AsyncMock(return_value={"date_start": 1700000000, "transcript_file_id": "F1"}),
+        )
+        monkeypatch.setattr(
+            huddles, "fetch_transcript", AsyncMock(return_value=[{"user_id": "U2", "contents": "hi"}])
+        )
+
+        async def fake_user_info(client, user_id):
+            return {"profile": {"display_name": "bob"}}
+
+        monkeypatch.setattr(huddles, "user_info", fake_user_info)
+        monkeypatch.setattr(
+            huddles,
+            "summarize",
+            AsyncMock(return_value="everyone said <!channel> and <@U999> loudly"),
+        )
+        asyncio.run(
+            huddles.cmd_huddle(
+                AsyncMock(),
+                {"channel_id": "C1", "user_id": "U_OWNER", "text": ""},
+                AsyncMock(),
+            )
+        )
+        summary = posted[-1]
+        assert "<!channel>" not in summary
+        assert "@channel" in summary
+    finally:
+        runtime.db, runtime.settings = old
