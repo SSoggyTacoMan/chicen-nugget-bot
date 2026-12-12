@@ -17,6 +17,8 @@ import httpx
 from slack_sdk.errors import SlackApiError
 from slack_sdk.web.async_client import AsyncWebClient
 
+from bot.utils.text import MAX_SLACK_TEXT, chunk_text
+
 logger = logging.getLogger(__name__)
 
 
@@ -292,6 +294,28 @@ async def post(
     conversation list and accessibility, so secret chats don't leak their
     content into previews.
     """
+    # Without blocks, `text` is the whole message and Slack rejects it past
+    # ~4000 chars, so split oversized plain-text posts into numbered parts.
+    # (Block-based posts keep their per-block 3000-char budget instead.)
+    if blocks is None and len(text or "") > MAX_SLACK_TEXT:
+        # leave room for the "(n/m)\n" label so a chunk never re-triggers splitting
+        chunks = chunk_text(text, MAX_SLACK_TEXT - 16)
+        last: dict[str, Any] | None = None
+        for index, chunk in enumerate(chunks):
+            label = chunk if len(chunks) == 1 else f"({index + 1}/{len(chunks)})\n{chunk}"
+            last = await post(
+                client,
+                channel,
+                label,
+                blocks=None,
+                thread_ts=thread_ts,
+                unfurl_links=unfurl_links,
+                username=username,
+                icon_url=icon_url,
+                notification_text=notification_text if index == 0 else None,
+            )
+        return last
+
     extra: dict[str, Any] = {}
     if username:
         extra["username"] = username
@@ -341,6 +365,15 @@ async def post_ephemeral(
     *,
     blocks: list[dict[str, Any]] | None = None,
 ) -> bool:
+    # Ephemeral text allows more than a normal post, but a long list (e.g. 200
+    # snippets) still overflows it, so split oversized plain-text ephemerals too.
+    if blocks is None and len(text or "") > MAX_SLACK_TEXT:
+        chunks = chunk_text(text, MAX_SLACK_TEXT - 16)
+        ok = True
+        for index, chunk in enumerate(chunks):
+            label = chunk if len(chunks) == 1 else f"({index + 1}/{len(chunks)})\n{chunk}"
+            ok = await post_ephemeral(client, channel, user, label) and ok
+        return ok
     try:
         await client.chat_postEphemeral(channel=channel, user=user, text=text, blocks=blocks)
         return True
