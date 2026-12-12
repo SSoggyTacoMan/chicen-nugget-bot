@@ -183,3 +183,56 @@ def test_welcome_without_auto_add_offers_join(monkeypatch):
         for block in dm_call.kwargs["blocks"]
         for element in block.get("elements") or []
     )
+
+
+def test_welcome_escapes_member_display_name(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from bot.features import welcomer
+
+    db = MagicMock()
+    db.kv_get.return_value = None
+    db.was_welcomed.return_value = False
+    db.member.return_value = {"joins": 1}
+    client = AsyncMock()
+    runtime = SimpleNamespace(
+        db=db,
+        settings=SimpleNamespace(bot_name="nugget", access_enabled=False),
+        user_client=None,
+        bot_user_id="UBOT",
+    )
+    cfg = _cfg(
+        public=True,
+        message="welcome {name} ({user}) to {channel}",
+        dm_enabled=False,
+        prompt=False,
+        auto_add=False,
+        ping_button=False,
+        thread_reply=False,
+    )
+    post = AsyncMock(side_effect=[{"ts": "1.0"}])
+
+    monkeypatch.setattr(welcomer, "runtime", runtime)
+    monkeypatch.setattr(welcomer, "welcome_config", lambda: cfg)
+    monkeypatch.setattr(
+        welcomer,
+        "user_info",
+        AsyncMock(return_value={"profile": {"display_name": "<!channel> <@U999>"}}),
+    )
+    monkeypatch.setattr(welcomer, "post", post)
+    monkeypatch.setattr(welcomer, "_log", AsyncMock())
+    monkeypatch.setattr(welcomer, "_send_welcome_dm", AsyncMock())
+
+    asyncio.run(
+        welcomer.on_member_joined(
+            {"channel": "C1", "user": "U1", "user_type": "member"}, client
+        )
+    )
+
+    text = post.await_args_list[0].args[2]
+    assert "<!channel>" not in text and "<@U999>" not in text
+    assert "&lt;!channel&gt;" in text and "&lt;@U999&gt;" in text
+    # the intentional user mention stays a real mention
+    assert "<@U1>" in text

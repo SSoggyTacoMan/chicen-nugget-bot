@@ -15,7 +15,7 @@ from bot.slack_api import (
     user_info,
     usergroup_members,
 )
-from bot.utils.text import display_name
+from bot.utils.text import display_name, escape_mrkdwn
 
 logger = logging.getLogger(__name__)
 
@@ -217,8 +217,8 @@ async def on_member_joined(event: dict[str, Any], client) -> None:
             message,
             user=f"<@{user_id}>",
             channel=f"<#{channel}>",
-            bot=settings.bot_name,
-            name=name,
+            bot=escape_mrkdwn(settings.bot_name),
+            name=escape_mrkdwn(name),
         )
         if cfg.ping:
             text = f"{text}\n\n{cfg.ping}"
@@ -237,8 +237,8 @@ async def on_member_joined(event: dict[str, Any], client) -> None:
                 cfg.thread_text,
                 user=f"<@{user_id}>",
                 channel=f"<#{channel}>",
-                bot=settings.bot_name,
-                name=name,
+                bot=escape_mrkdwn(settings.bot_name),
+                name=escape_mrkdwn(name),
             ).strip()
             if thread_text or button is not None:
                 await post(
@@ -323,8 +323,8 @@ async def _send_welcome_dm(
     values = dict(
         user=f"<@{user_id}>",
         channel=f"<#{channel}>" if channel else "this channel",
-        bot=settings.bot_name,
-        name=name,
+        bot=escape_mrkdwn(settings.bot_name),
+        name=escape_mrkdwn(name),
     )
     parts: list[str] = []
     if want_welcome:
