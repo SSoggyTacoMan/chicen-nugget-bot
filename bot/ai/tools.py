@@ -5236,7 +5236,7 @@ class Toolbox:
                 resp = await http.delete(f"{events_url}/{quote(event_id, safe='')}")
             if resp.status_code not in {200, 204}:
                 return _google_api_error("Google Calendar", resp)
-            return f"deleted calendar event `{event_id}`."
+            return f"deleted calendar event `{inline_code(str(event_id))}`."
 
         if action in {"freebusy", "find_slot"}:
             try:
@@ -6289,7 +6289,7 @@ class Toolbox:
                 return f"completed Google Task '{((resp.json() or {}).get('title')) or task_id}'."
             if resp.status_code not in {200, 204}:
                 return _google_api_error("Google Tasks", resp)
-            return f"deleted Google Task `{task_id}`."
+            return f"deleted Google Task `{inline_code(str(task_id))}`."
 
         return _error(f"unknown google_tasks action: {action}")
 
@@ -8345,7 +8345,7 @@ class Toolbox:
         if risky:
             return _error(
                 "refusing to push: the sandbox git config sets "
-                + ", ".join(f"`{key}`" for key in risky[:6])
+                + ", ".join(f"`{inline_code(str(key))}`" for key in risky[:6])
                 + ", which can redirect the credential. remove it and try again."
             )
 
@@ -8396,7 +8396,7 @@ class Toolbox:
         if push.code != 0:
             return _error(f"git push failed: {(push.stderr or push.stdout)[:1000]}")
 
-        result = f"pushed `{branch}` to `{repo}`."
+        result = f"pushed `{inline_code(str(branch))}` to `{inline_code(str(repo))}`."
         if bool(args.get("open_pr", False)):
             pr = await self._tool_github_write(
                 {
@@ -9006,7 +9006,7 @@ class Toolbox:
                         thread_ts=ctx.thread_ts,
                         file=data,
                         filename=safe_file,
-                        initial_comment=f":paperclip: `{safe_file}` from sandbox `{name}`",
+                        initial_comment=f":paperclip: `{inline_code(str(safe_file))}` from sandbox `{inline_code(str(name))}`",
                     )
                 except Exception as exc:  # noqa: BLE001
                     return _error(f"couldn't upload {safe_file}: {exc}")
@@ -9739,7 +9739,7 @@ class Toolbox:
                 "ai_router_supports_tools",
                 "ai_router_model_tools",
             }:
-                return f"*{key}* set to `{normalized_val}`. it applies to new turns."
+                return f"*{key}* set to `{inline_code(str(normalized_val))}`. it applies to new turns."
 
             if key == "admin_channel_id":
                 if normalized_val == "dm":
@@ -9792,7 +9792,7 @@ class Toolbox:
                     return "unprompted thread replies off. i'll only answer when tagged in a thread."
                 return "unprompted thread replies on."
 
-            return f"updated *{key}* to `{normalized_val}`."
+            return f"updated *{key}* to `{inline_code(str(normalized_val))}`."
 
         return _error(f"unknown action '{action}'")
 
@@ -9823,7 +9823,7 @@ class Toolbox:
         canonical = command_router.normalize_message_command(raw, allow_bare=True)
         if canonical is None:
             return _error(
-                f"`{raw}` isn't a /nugget command. try `/nugget help` for the list, "
+                f"`{inline_code(str(raw))}` isn't a /nugget command. try `/nugget help` for the list, "
                 "or answer the question directly if this wasn't a command."
             )
         if not canonical:

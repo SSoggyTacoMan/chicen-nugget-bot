@@ -775,7 +775,7 @@ async def cmd_budget(ack, command, client) -> None:
         if runtime.settings.ai_gate_enabled:
             jev_models = [m for _, _, m in jev_fallbacks(runtime.settings, runtime.db)]
             lines.append(
-                "• jev fallback: " + ", ".join(f"`{m}`" for m in jev_models)
+                "• jev fallback: " + ", ".join(f"`{inline_code(str(m))}`" for m in jev_models)
                 if jev_models
                 else "• jev fallback: off"
             )
@@ -1207,7 +1207,7 @@ async def cmd_config(ack, command, client) -> None:
                 await _say(
                     client,
                     command,
-                    f"could not resolve any channels in `{raw_val}`. "
+                    f"could not resolve any channels in `{inline_code(str(raw_val))}`. "
                     "use channel ids or names like `#welcome`.",
                     ephemeral=True,
                 )
@@ -1241,7 +1241,7 @@ async def cmd_config(ack, command, client) -> None:
                 await _say(
                     client,
                     command,
-                    f"could not resolve any channels in `{raw_val}`. "
+                    f"could not resolve any channels in `{inline_code(str(raw_val))}`. "
                     "use channel ids or names like `#general`, `*` for everywhere, or `off`.",
                     ephemeral=True,
                 )
@@ -1331,7 +1331,7 @@ async def cmd_config(ack, command, client) -> None:
             if unknown or not resolved_auto:
                 # Never replace the list because of a typo: that would quietly
                 # drop every channel already on it.
-                missing = ", ".join(f"`{part}`" for part in unknown) or "nothing"
+                missing = ", ".join(f"`{inline_code(str(part))}`" for part in unknown) or "nothing"
                 await _say(
                     client,
                     command,
@@ -1376,7 +1376,7 @@ async def cmd_config(ack, command, client) -> None:
                 await _say(
                     client,
                     command,
-                    f"couldn't match `{raw_val}` to a configured fallback model. "
+                    f"couldn't match `{inline_code(str(raw_val))}` to a configured fallback model. "
                     f"configured: {configured}.",
                     ephemeral=True,
                 )

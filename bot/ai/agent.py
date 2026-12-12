@@ -48,7 +48,7 @@ from bot.db import Database
 from bot.identity import assistant_name
 from bot.runtime import runtime
 from bot.slack_api import channel_info, post, user_info
-from bot.utils.text import display_name, format_mrkdwn
+from bot.utils.text import display_name, format_mrkdwn, inline_code
 from bot.utils.tz import tzinfo
 
 logger = logging.getLogger(__name__)
@@ -1358,12 +1358,12 @@ class Agent:
         if self.db.kv_get(key):
             return
         self.db.kv_set(key, "1")
-        models = ", ".join(f"`{model}`" for model in provider.models)
+        models = ", ".join(f"`{inline_code(str(model))}`" for model in provider.models)
         tool_models = [
             model for model in provider.models if provider.supports_tools_for(model)
         ]
         tool_note = (
-            "tool use is on for " + ", ".join(f"`{model}`" for model in tool_models)
+            "tool use is on for " + ", ".join(f"`{inline_code(str(model))}`" for model in tool_models)
             if tool_models
             else "tool use is off"
         )
@@ -1510,7 +1510,7 @@ class Agent:
                                 "context you already have. Do not claim to use tools. You "
                                 "cannot inspect the repository, commit log, or live status; "
                                 "do not claim or imply that you did. Configured fallback "
-                                f"models: {', '.join(f'`{item}`' for item in provider_models)}. "
+                                f"models: {', '.join(f'`{inline_code(str(item))}`' for item in provider_models)}. "
                                 "If the owner asks to change tool access for one, tell them "
                                 "to run `/nugget config ai_router_model_tools <model>` with a "
                                 "bare model name; that turns tools on only for that model."

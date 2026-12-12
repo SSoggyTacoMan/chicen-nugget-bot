@@ -14,7 +14,7 @@ from bot.api_keys import API_SERVICES, api_key_status
 from bot.config import Settings
 from bot.db import Database
 from bot.identity import assistant_name
-from bot.utils.text import escape_mrkdwn
+from bot.utils.text import escape_mrkdwn, inline_code
 
 SETUP_INTEGRATIONS: tuple[tuple[str, str], ...] = (
     ("google", "Google"),
@@ -396,7 +396,7 @@ def prompt_integration_lines(
         f"- Boi personal user account ({assistant_name(settings, db)} / SLACK_USER_TOKEN): "
         f"{'connected' if assistant_identity else 'not configured (server env only)'}\n"
         f"- Posting in the owner's name: {owner_state}\n"
-        f"- models: bot app `{bot_model}`, Boi `{assistant_model}`"
+        f"- models: bot app `{inline_code(str(bot_model))}`, Boi `{inline_code(str(assistant_model))}`"
     )
 
 
