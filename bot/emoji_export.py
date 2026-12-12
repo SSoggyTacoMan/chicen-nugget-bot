@@ -616,6 +616,9 @@ def render_png(
     """
     try:
         from PIL import Image, UnidentifiedImageError
+
+        # decompression-bomb guard before any frame is decoded
+        Image.MAX_IMAGE_PIXELS = 40_000_000
     except ImportError as exc:  # pragma: no cover - pillow is a hard dependency now
         raise EmojiExportError("image support isn't installed") from exc
 

@@ -29,6 +29,11 @@ from urllib.parse import urljoin, urlparse
 import httpx
 from PIL import Image, ImageSequence
 
+# Pillow's own decompression-bomb guard, tuned below the 150M decoded-pixel
+# budget: a crafted gif/webp can declare huge frame dimensions in a tiny file,
+# and Pillow would otherwise allocate up to its ~179M-pixel default first.
+Image.MAX_IMAGE_PIXELS = 40_000_000
+
 from bot.slack_api import (
     _blocked_address,
     _download_capped,
