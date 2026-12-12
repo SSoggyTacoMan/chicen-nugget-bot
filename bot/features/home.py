@@ -318,7 +318,7 @@ def _attention_blocks(
             return []
         label = "overdue" if seconds < 0 else "due soon"
         emoji = "⚠️" if seconds < 0 else "⏰"
-        text = _short(str(row.get("text") or "reminder"), 60)
+        text = _escape_mrkdwn(_short(str(row.get("text") or "reminder"), 60))
         return [
             {
                 "type": "section",

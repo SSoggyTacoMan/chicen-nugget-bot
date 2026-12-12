@@ -22,6 +22,7 @@ from typing import Any
 
 from bot.db import iso, utcnow
 from bot.runtime import runtime
+from bot.utils.text import escape_mrkdwn
 from bot.slack_api import (
     channel_info,
     error_code,
@@ -575,7 +576,7 @@ async def _list_chats(client, channel: str, user: str) -> None:
     for index, row in enumerate(rows, 1):
         title = row.get("title") or "(untitled)"
         mark = " ← active" if row.get("thread_ts") == active else ""
-        lines.append(f"• {index}. {title}{mark} - {_ago(row.get('last_used_at') or row.get('created_at'))}")
+        lines.append(f"• {index}. {escape_mrkdwn(str(title))}{mark} - {_ago(row.get('last_used_at') or row.get('created_at'))}")
     if not rows:
         lines.append("no saved chats yet. send me a DM and I'll start one.")
     lines.append("")
@@ -650,7 +651,7 @@ async def start_new_chat(client, channel: str, user: str, title: str = "") -> st
     response = await post(
         client,
         channel,
-        f"💬 *{title}*\nreply in this thread. `/nugget chat new` starts another one.",
+        f"💬 *{escape_mrkdwn(str(title))}*\nreply in this thread. `/nugget chat new` starts another one.",
     )
     root = str((response or {}).get("ts") or "")
     if not root:
@@ -659,7 +660,7 @@ async def start_new_chat(client, channel: str, user: str, title: str = "") -> st
     db.add_dm_chat(user, root, title=title)
     db.set_active_dm_chat(user, root)
     db.prune_dm_chats(user, int(getattr(runtime.settings, "dm_chat_max", 50)))
-    await post_ephemeral(client, channel, user, f"started *{title}*. reply in that thread.")
+    await post_ephemeral(client, channel, user, f"started *{escape_mrkdwn(str(title))}*. reply in that thread.")
     return root
 
 

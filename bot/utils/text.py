@@ -250,6 +250,12 @@ def escape_mrkdwn(text: str) -> str:
     )
 
 
+def inline_code(text: str) -> str:
+    """Make user text safe inside backticks: escape mrkdwn and defuse backticks,
+    so a title like ``x` <@U999>`` can't close the code span and ping someone."""
+    return escape_mrkdwn(text).replace("`", "ʼ")
+
+
 def disarm_broadcasts(text: str) -> str:
     """Disarm Slack broadcast mentions (<!channel>, <!everyone>, <!here>, <!subteam^...>) to prevent unwanted pings."""
     return re.sub(r"<!(channel|everyone|here|subteam\^[A-Z0-9]+)(?:\|[^>]*)?>", r"@\1", text or "")

@@ -36,7 +36,7 @@ from bot.slack_api import (
     user_info,
 )
 from bot.utils import dice
-from bot.utils.text import display_name, escape_mrkdwn, extract_id
+from bot.utils.text import display_name, escape_mrkdwn, extract_id, inline_code
 from bot.utils.timeparse import parse_when
 from bot.utils.tz import tzinfo
 
@@ -1619,7 +1619,7 @@ async def cmd_todo(ack, command, client) -> None:
                 ephemeral=True,
             )
             return
-        await _say(client, command, f":white_check_mark: added task `#{task_id}`: {arg}", ephemeral=True)
+        await _say(client, command, f":white_check_mark: added task `#{task_id}`: {inline_code(arg)}", ephemeral=True)
         return
 
     if sub in {"done", "complete", "check", "finish", "x"}:
@@ -1668,7 +1668,7 @@ async def cmd_todo(ack, command, client) -> None:
 
     # Treat bare `/nugget todo buy milk` as adding a task directly
     task_id = runtime.db.add_task(user, text) if runtime.db else 0
-    await _say(client, command, f":white_check_mark: added task `#{task_id}`: {text}", ephemeral=True)
+    await _say(client, command, f":white_check_mark: added task `#{task_id}`: {inline_code(text)}", ephemeral=True)
 
 
 # ------------------------------------------------------------------- helpers
@@ -1736,11 +1736,11 @@ async def cmd_memory(ack, command, client) -> None:
         if not results:
             await _say(client, command, "nothing matching that in semantic memory.", ephemeral=True)
             return
-        lines = [f"*memory matches for* `{arg}`"]
+        lines = [f"*memory matches for* `{inline_code(arg)}`"]
         for item in results:
             lines.append(
-                f"- `{float(item.get('score') or 0):.2f}` {str(item.get('conversation') or '')[:40]}: "
-                f"{(item.get('text') or '')[:180]}"
+                f"- `{float(item.get('score') or 0):.2f}` {inline_code(str(item.get('conversation') or '')[:40])}: "
+                f"{inline_code(str(item.get('text') or '')[:180])}"
             )
         await _say(client, command, "\n".join(lines), ephemeral=True)
         return

@@ -258,3 +258,62 @@ def test_chat_chunks_combines_overflow_into_last_fragment():
     assert chunks[0] == "paragraph 0"
     assert chunks[1] == "paragraph 1"
     assert "paragraph 7" in chunks[2]
+
+
+def test_inline_code_defuses_backticks_and_mentions():
+    from bot.utils.text import inline_code
+
+    nasty = "x` <@U999> & <https://evil.example|pwn>"
+    out = inline_code(nasty)
+    assert "`" not in out
+    assert "<@U999>" not in out
+    assert "&lt;@U999&gt;" in out
+    assert "&amp;" in out
+    assert inline_code("") == ""
+
+
+def test_task_add_echo_escapes_title():
+    """A task title with a backtick + mention must not ping when echoed."""
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from bot.db import Database
+    from bot.features import commands
+    from bot.runtime import runtime
+
+    db = Database(":memory:")
+    db.init()
+    old = (runtime.db, runtime.settings)
+    runtime.db = db
+    runtime.settings = type(
+        "S",
+        (),
+        {
+            "owner_user_id": "U_OWNER",
+            "is_admin": lambda self, u: u == "U_OWNER",
+            "is_moderator": lambda self, u: False,
+            "max_tasks_per_user": 200,
+        },
+    )()
+    posted = []
+
+    async def fake_say(client, command, text, **kw):
+        posted.append(text)
+
+    try:
+        monkeypatch_target = commands._say
+        commands._say = fake_say
+        asyncio.run(
+            commands.cmd_todo(
+                AsyncMock(),
+                {"channel_id": "C1", "user_id": "U_OWNER", "text": "x` <@U999>"},
+                AsyncMock(),
+            )
+        )
+    finally:
+        commands._say = monkeypatch_target
+        runtime.db, runtime.settings = old
+    assert posted
+    assert "<@U999>" not in posted[-1]
+    assert "&lt;@U999&gt;" in posted[-1]
+    assert "`x" not in posted[-1].split("added task")[-1]
