@@ -46,7 +46,7 @@ from bot.owner_posting import (
 )
 from bot.runtime import runtime
 from bot.slack_api import all_channels, error_code, post, post_ephemeral
-from bot.utils.text import inline_code
+from bot.utils.text import escape_mrkdwn, inline_code
 
 logger = logging.getLogger(__name__)
 
@@ -1978,7 +1978,7 @@ async def on_email_submit(ack, body, view, client) -> None:
     _set("imap_user", user)
     _set("imap_password", password)
     if host and user and password:
-        await _dm(client, user_id or "", f"email saved for {user} at {host}. ask me to check your inbox to verify.")
+        await _dm(client, user_id or "", f"email saved for {escape_mrkdwn(str(user))} at {escape_mrkdwn(str(host))}. ask me to check your inbox to verify.")
     else:
         await _dm(client, user_id or "", "email needs a host, address, and app password.")
 
