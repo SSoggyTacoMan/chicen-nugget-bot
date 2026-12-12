@@ -213,3 +213,19 @@ def test_parse_feed_sanitizes_mrkdwn_delimiters_and_schemes():
     # rendering falls back to a plain bullet when there is no link
     assert news._line(by_guid["e2"]) == "• Bad scheme"
     assert news._line(by_guid["e1"]) == "• <https://ok.example/a|Evil title https://evil.examplex>"
+
+
+def test_parse_feed_strips_link_delimiters():
+    from bot.features import news
+
+    xml = (
+        "<rss><channel>"
+        "<item><title>t</title><link>https://x.example/a&gt;|b>c</link><guid>g</guid></item>"
+        "</channel></rss>"
+    ).encode()
+    items = news._parse_feed(xml)
+    assert items[0]["link"] == "https://x.example/a|b>c".replace("|", "").replace(">", "")
+    assert "<" not in items[0]["link"] and ">" not in items[0]["link"] and "|" not in items[0]["link"]
+    line = news._line(items[0])
+    # the rendered bullet must stay a single well-formed link
+    assert line.count("<") == 1 and line.count("|") == 1

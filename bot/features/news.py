@@ -55,6 +55,9 @@ def _parse_feed(content: bytes) -> list[dict[str, str]]:
         title = title.replace("<", "").replace(">", "").replace("|", "").strip()
         if link and urlparse(link).scheme not in {"http", "https"}:
             link = ""
+        # the link lands inside `<link|title>` mrkdwn; delimiters would break
+        # out of the link format
+        link = link.replace("<", "").replace(">", "").replace("|", "")
         if guid and title:
             items.append({"guid": guid, "title": title, "link": link})
     return items
