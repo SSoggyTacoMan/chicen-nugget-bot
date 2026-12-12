@@ -36,7 +36,7 @@ from bot.slack_api import (
     user_info,
 )
 from bot.utils import dice
-from bot.utils.text import MAX_SLACK_TEXT, chunk_text, display_name, escape_mrkdwn, extract_id
+from bot.utils.text import display_name, escape_mrkdwn, extract_id
 from bot.utils.timeparse import parse_when
 from bot.utils.tz import tzinfo
 
@@ -1794,23 +1794,13 @@ async def cmd_storage(ack, command, client) -> None:
 
 
 async def _say(client, command: dict[str, Any], text: str, *, ephemeral: bool = True) -> None:
-    # Slack rejects message text over ~4000 chars, so long output (help,
-    # config list, ...) must be split into Slack-sized messages.
-    chunks = chunk_text(text, MAX_SLACK_TEXT) or [text]
-    for index, chunk in enumerate(chunks):
-        if ephemeral:
-            await post_ephemeral(
-                client,
-                command["channel_id"],
-                command["user_id"],
-                chunk if len(chunks) == 1 else f"({index + 1}/{len(chunks)})\n{chunk}",
-            )
-        else:
-            await post(
-                client,
-                command["channel_id"],
-                chunk if len(chunks) == 1 else f"({index + 1}/{len(chunks)})\n{chunk}",
-            )
+    # post/post_ephemeral split oversized text into labeled Slack-sized
+    # chunks centrally, so long output (help, config list, ...) needs no
+    # special handling here.
+    if ephemeral:
+        await post_ephemeral(client, command["channel_id"], command["user_id"], text)
+    else:
+        await post(client, command["channel_id"], text)
 
 
 

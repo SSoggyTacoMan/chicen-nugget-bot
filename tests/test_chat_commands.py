@@ -710,7 +710,9 @@ def test_bot_config_supports_ping_only_and_ambient_whitelist():
 
 
 def test_help_output_is_chunked_within_slacks_text_limit():
-    """The full HELP text exceeds one Slack message; _say must split it."""
+    """HELP exceeds one Slack message; _say hands it to post_ephemeral whole
+    and slack_api splits it into labeled chunks (covered in
+    test_slack_api_retry.py::test_post_ephemeral_splits_oversized_text)."""
     from unittest.mock import patch
 
     from bot.features.commands import HELP, cmd_help
@@ -733,8 +735,7 @@ def test_help_output_is_chunked_within_slacks_text_limit():
             )
 
     asyncio.run(run())
-    assert len(posted) > 1
-    assert all(len(chunk) <= MAX_SLACK_TEXT + 12 for chunk in posted)  # + "(n/m)\n" prefix
-    joined = "\n".join(posted)
-    assert "`/nugget roll 2d6+3`" in joined
-    assert "`/nugget choose" in joined
+    # one handoff of the formatted help; the central chunker does the split
+    assert len(posted) == 1
+    assert "`/nugget roll 2d6+3`" in posted[0]
+    assert "`/nugget choose" in posted[0]
