@@ -157,7 +157,7 @@ async def _github_ci() -> None:
         return
     lines = [
         f"- *{escape_mrkdwn(str(run.get('name') or 'workflow'))}* on "
-        f"`{escape_mrkdwn(str(run.get('head_branch') or '?'))}`: {run.get('html_url') or ''}"
+        f"`{escape_mrkdwn(str(run.get('head_branch') or '?'))}`: {escape_mrkdwn(str(run.get('html_url') or ''))}"
         for run in failures[:3]
     ]
     if await _notify(f":warning: *CI failed* in `{escape_mrkdwn(str(repo))}`\n" + "\n".join(lines)):
