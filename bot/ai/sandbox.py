@@ -31,6 +31,7 @@ MAX_WRITE_BYTES = 2_000_000
 MAX_UPLOAD_BYTES = 20_000_000
 MAX_LIST_ENTRIES = 200
 MAX_SEARCH_MATCHES = 60
+MAX_SEARCH_LINE_CHARS = 2000
 # Bounds for a model-supplied regex search: a long pattern or a huge tree can
 # make the walk take minutes, and the pattern itself can backtrack for a very
 # long time on adversarial lines.
@@ -842,6 +843,9 @@ class SandboxManager:
                     continue
                 rel = full.relative_to(info.path)
                 for index, line in enumerate(lines, start=1):
+                    # skip very long lines: bounds regex backtracking work per line
+                    if len(line) > MAX_SEARCH_LINE_CHARS:
+                        continue
                     if rx.search(line):
                         matches.append(f"{rel}:{index}: {line.strip()}")
                         if len(matches) >= MAX_SEARCH_MATCHES:

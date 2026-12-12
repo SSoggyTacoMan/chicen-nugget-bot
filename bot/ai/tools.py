@@ -640,6 +640,47 @@ def _int_arg(args: dict[str, Any], key: str, default: int, lo: int, hi: int) -> 
     return max(lo, min(hi, value))
 
 
+_INSPECT_SKIP_DIRS = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", "data"}
+_INSPECT_MAX_FILE_BYTES = 512_000
+_INSPECT_MAX_MATCHES = 60
+_INSPECT_MAX_LINE_CHARS = 2000
+_INSPECT_SEARCH_TIMEOUT = 25.0
+
+
+def _inspect_search_sync(repo_root: Path, pattern: str, is_forbidden: Any) -> str:
+    """Blocking repo search for inspect_code; always runs in a worker thread."""
+    try:
+        rx = re.compile(pattern, re.IGNORECASE)
+    except re.error:
+        rx = re.compile(re.escape(pattern), re.IGNORECASE)
+    matches: list[str] = []
+    for p in repo_root.rglob("*"):
+        if not p.is_file() or p.is_symlink() or is_forbidden(p):
+            continue
+        rel = p.relative_to(repo_root)
+        if any(bad in set(rel.parts) for bad in _INSPECT_SKIP_DIRS):
+            continue
+        if p.stat().st_size > _INSPECT_MAX_FILE_BYTES:
+            continue
+        try:
+            content_lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+        except Exception:
+            continue
+        for idx, line in enumerate(content_lines, 1):
+            # skip very long lines: bounds regex backtracking work per line
+            if len(line) > _INSPECT_MAX_LINE_CHARS:
+                continue
+            if rx.search(line):
+                matches.append(f"{rel}:{idx}: {line.strip()}")
+                if len(matches) >= _INSPECT_MAX_MATCHES:
+                    break
+        if len(matches) >= _INSPECT_MAX_MATCHES:
+            break
+    if not matches:
+        return f"no matches for pattern: {pattern}"
+    return "\n".join(matches)[:MAX_TOOL_RESULT]
+
+
 def _google_api_error(service: str, response: Any) -> str:
     """A short Google API error with the fix for the two setup failures."""
     body = str(getattr(response, "text", "") or "")
@@ -8669,37 +8710,19 @@ class Toolbox:
             pattern = str(args.get("pattern") or "").strip()
             if not pattern:
                 return _error("pattern is required for search")
+            # The walk + regex over the repo is blocking, so it runs in a
+            # worker thread with a hard timeout: a pathological (backtracking)
+            # pattern must not freeze the single-process event loop or hang
+            # the turn forever.
             try:
-                rx = re.compile(pattern, re.IGNORECASE)
-            except re.error:
-                rx = re.compile(re.escape(pattern), re.IGNORECASE)
-            matches = []
-            try:
-                for p in repo_root.rglob("*"):
-                    if not p.is_file() or p.is_symlink() or is_forbidden(p):
-                        continue
-                    rel = p.relative_to(repo_root)
-                    parts = set(rel.parts)
-                    if any(bad in parts for bad in {".git", ".venv", "venv", "__pycache__", ".pytest_cache", "data"}):
-                        continue
-                    if p.stat().st_size > 512_000:
-                        continue
-                    try:
-                        content_lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
-                        for idx, line in enumerate(content_lines, 1):
-                            if rx.search(line):
-                                matches.append(f"{rel}:{idx}: {line.strip()}")
-                                if len(matches) >= 60:
-                                    break
-                    except Exception:
-                        continue
-                    if len(matches) >= 60:
-                        break
+                return (await asyncio.wait_for(
+                    asyncio.to_thread(_inspect_search_sync, repo_root, pattern, is_forbidden),
+                    timeout=_INSPECT_SEARCH_TIMEOUT,
+                ))[:MAX_TOOL_RESULT]
+            except TimeoutError:
+                return _error("search timed out (the pattern may be too complex)")
             except Exception as exc:
                 return _error(f"search failed: {exc}")
-            if not matches:
-                return f"no matches for pattern: {pattern}"
-            return "\n".join(matches)[:MAX_TOOL_RESULT]
 
         return _error(f"unknown action: {action}")
 
@@ -8784,11 +8807,18 @@ class Toolbox:
                         limit=_int_arg(args, "limit", 150, 1, 1000),
                     )[:MAX_TOOL_RESULT]
                 if action == "search":
-                    # In a worker thread: a slow/backtracking regex must not
-                    # freeze the single-process event loop.
-                    return (await asyncio.to_thread(
-                        manager.search, "repo", str(args.get("pattern") or "")
-                    ))[:MAX_TOOL_RESULT]
+                    # In a worker thread with a hard timeout: a slow or
+                    # backtracking regex must neither freeze the single-process
+                    # event loop nor hang this turn forever.
+                    try:
+                        return (await asyncio.wait_for(
+                            asyncio.to_thread(
+                                manager.search, "repo", str(args.get("pattern") or "")
+                            ),
+                            timeout=20.0,
+                        ))[:MAX_TOOL_RESULT]
+                    except TimeoutError:
+                        return _error("search timed out (the pattern may be too complex)")
             except SandboxError as exc:
                 return _error(str(exc))
             return _error(f"unknown action: {action}")

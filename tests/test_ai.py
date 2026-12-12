@@ -3707,3 +3707,59 @@ def test_eight_ball_has_the_full_classic_set():
 
     assert len(EIGHT_BALL_ANSWERS) == 20
     assert len(set(EIGHT_BALL_ANSWERS)) == 20
+
+
+def test_inspect_search_sync_matches_caps_and_forbidden(tmp_path):
+    from bot.ai.tools import _inspect_search_sync
+
+    (tmp_path / "a.py").write_text("hello world\nneedle here\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("needle in secret\n", encoding="utf-8")
+    (tmp_path / "big.txt").write_text("needle " + "x" * 5000 + "\n", encoding="utf-8")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "b.py").write_text("needle nested\n", encoding="utf-8")
+
+    def is_forbidden(p):
+        return p.name == ".env"
+
+    out = _inspect_search_sync(tmp_path, "needle", is_forbidden)
+    assert "a.py:2: needle here" in out
+    assert "sub/b.py:1: needle nested" in out
+    assert ".env" not in out  # forbidden file skipped
+    assert "big.txt" not in out  # line over the cap is skipped
+    assert "no matches" in _inspect_search_sync(tmp_path, "absent", is_forbidden)
+    # invalid regex falls back to a literal search
+    out = _inspect_search_sync(tmp_path, "nee(dle", is_forbidden)
+    assert "no matches" in out
+
+
+def test_inspect_code_search_runs_off_loop_with_timeout(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+
+    import bot.ai.tools as tools_mod
+    from bot.ai.tools import Toolbox, ToolContext
+
+    async def slow_to_thread(*_args, **_kwargs):
+        await asyncio.sleep(30)
+        return "too late"
+
+    # the search runs in a worker thread; simulate a worker that never returns
+    monkeypatch.setattr(tools_mod.asyncio, "to_thread", lambda *_a, **_k: slow_to_thread())
+    monkeypatch.setattr(tools_mod, "_INSPECT_SEARCH_TIMEOUT", 0.05)
+
+    box = Toolbox(MagicMock())
+    ctx = ToolContext(
+        db=MagicMock(),
+        settings=MagicMock(),
+        client=AsyncMock(),
+        user_client=None,
+        bot_user_id="U_BOT",
+        user_id="U_OWNER",
+        channel_id="D1",
+        thread_ts=None,
+        is_dm=True,
+        is_owner=True,
+        is_admin=True,
+    )
+    out = asyncio.run(box._tool_inspect_code({"action": "search", "pattern": "x"}, ctx))
+    assert "timed out" in out
