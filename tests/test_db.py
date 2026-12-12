@@ -309,3 +309,36 @@ def test_optouts_are_durable(tmp_path):
     assert reopened.opt_in("U1") is False
 
 
+
+
+def test_user_content_stores_are_length_capped(tmp_path):
+    db = Database(str(tmp_path / "caps.db"))
+    db.init()
+    from datetime import datetime, timezone
+
+    rid = db.add_reminder(
+        "U1", "dm:U1", "x" * 9000, datetime(2030, 1, 1, tzinfo=timezone.utc), None
+    )
+    assert len(db._one("SELECT text FROM reminders WHERE id = ?", (rid,))["text"]) == 2000
+
+    nid = db.add_note("U1", "y" * 9000)
+    assert len(db.get_note(nid)["text"]) == 4000
+
+    fid = db.add_faq("q" * 9000, "a" * 9000)
+    row = db._one("SELECT question, answer FROM faq_entries WHERE id = ?", (fid,))
+    assert len(row["question"]) == 500
+    assert len(row["answer"]) == 4000
+
+    tid = db.add_scheduled_task(
+        user_id="U1", channel_id="C1", thread_ts=None, prompt="p" * 9000,
+        next_run=1.0, recurrence=None,
+    )
+    row = db._one("SELECT prompt FROM scheduled_tasks WHERE id = ?", (tid,))
+    assert len(row["prompt"]) == 6000
+
+    aid = db.create_anchor_proposal("C1", "t" * 9000, "U1", None)
+    row = db.anchor_proposal(aid)
+    assert len(row["text"]) == 3000
+
+    db.set_ping_rule("C1", "S0123456789", "m" * 9000, created_by="U1")
+    assert len(db.ping_rule("C1", "S0123456789")["message"]) == 1000

@@ -870,7 +870,7 @@ class Database:
         return self._write(
             "INSERT INTO reminders (user_id, target, text, next_run, recurrence, kind, created_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (user_id, target, text, next_run.timestamp(), recurrence, kind, iso()),
+            (user_id, target, text[:2000], next_run.timestamp(), recurrence, kind, iso()),
         )
 
     def due_reminders(self, now: datetime | None = None) -> list[dict[str, Any]]:
@@ -1281,7 +1281,7 @@ class Database:
     def add_note(self, user_id: str, text: str) -> int:
         return self._write(
             "INSERT INTO notes (user_id, text, created_at) VALUES (?, ?, ?)",
-            (user_id, text, iso()),
+            (user_id, text[:4000], iso()),
         )
 
     def get_note(self, note_id: int) -> dict[str, Any] | None:
@@ -1732,7 +1732,13 @@ class Database:
         return self._write(
             "INSERT INTO faq_entries (question, answer, section_id, created_by, created_at) "
             "VALUES (?, ?, ?, ?, ?)",
-            (question.strip(), answer.strip(), section_id or "", created_by or "", iso()),
+            (
+                question.strip()[:500],
+                answer.strip()[:4000],
+                section_id or "",
+                created_by or "",
+                iso(),
+            ),
         )
 
     def list_faq(self, limit: int = 200) -> list[dict[str, Any]]:
@@ -1815,7 +1821,7 @@ class Database:
         return self._write(
             "INSERT INTO scheduled_tasks (user_id, channel_id, thread_ts, prompt, "
             "recurrence, next_run, created_at, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, 1)",
-            (user_id, channel_id, thread_ts, prompt, recurrence, next_run, iso()),
+            (user_id, channel_id, thread_ts, prompt[:6000], recurrence, next_run, iso()),
         )
 
     def due_scheduled_tasks(self, now: float) -> list[dict[str, Any]]:
@@ -2053,7 +2059,7 @@ class Database:
         return self._write(
             "INSERT INTO anchor_proposals (channel_id, text, proposed_by, status, "
             "created_at, expires_at) VALUES (?, ?, ?, 'pending', ?, ?)",
-            (channel_id, text, proposed_by, iso(), expires_at),
+            (channel_id, text[:3000], proposed_by, iso(), expires_at),
         )
 
     def anchor_proposal(self, proposal_id: int) -> dict[str, Any] | None:
@@ -2166,7 +2172,7 @@ class Database:
             "INSERT INTO ping_rules (channel_id, target, message, enabled, created_by, created_at) "
             "VALUES (?, ?, ?, 1, ?, ?) ON CONFLICT(channel_id, target) DO UPDATE SET "
             "message = excluded.message",
-            (channel_id, target, message or None, created_by or "", iso()),
+            (channel_id, target, message[:1000] if message else None, created_by or "", iso()),
         )
         return existing is None
 
