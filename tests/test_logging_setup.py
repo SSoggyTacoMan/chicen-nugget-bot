@@ -7,6 +7,7 @@ from bot import logging_setup
 def test_setup_logging_is_idempotent_and_writes_a_file(tmp_path, monkeypatch):
     root = logging.getLogger()
     old_handlers = list(root.handlers)
+    old_filters = list(root.filters)
     old_level = root.level
     old_configured = logging_setup._CONFIGURED
     old_levels = {
@@ -21,11 +22,16 @@ def test_setup_logging_is_idempotent_and_writes_a_file(tmp_path, monkeypatch):
             logging_setup, "settings", SimpleNamespace(log_dir=tmp_path)
         )
 
+        filters_before = len(root.filters)
         logging_setup.setup_logging()
         added = [handler for handler in root.handlers if handler not in old_handlers]
         assert len(added) == 2
         assert logging_setup._CONFIGURED is True
         assert (tmp_path / "bot.log").exists()
+        # the secret-redacting filter is installed exactly once
+        assert len(root.filters) == filters_before + 1
+        logging_setup.setup_logging()
+        assert len(root.filters) == filters_before + 1
 
         logging.getLogger("bot.test").info("hello from the test")
         assert "hello from the test" in (tmp_path / "bot.log").read_text(
@@ -46,6 +52,9 @@ def test_setup_logging_is_idempotent_and_writes_a_file(tmp_path, monkeypatch):
         for handler in old_handlers:
             if handler not in root.handlers:
                 root.addHandler(handler)
+        for f in list(root.filters):
+            if f not in old_filters:
+                root.removeFilter(f)
         root.setLevel(old_level)
         logging_setup._CONFIGURED = old_configured
         for name, level in old_levels.items():

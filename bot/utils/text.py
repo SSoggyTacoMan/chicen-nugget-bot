@@ -95,6 +95,11 @@ _SECRETISH = re.compile(
 )
 
 
+def redact_secrets(text: str) -> str:
+    """Remove anything key-shaped (tokens, bearer headers, long ids) from text."""
+    return _SECRETISH.sub("[redacted]", str(text or ""))
+
+
 def redact_error(text: str, limit: int = 200) -> str:
     """One short line of an error, with anything key-shaped removed.
 
@@ -102,7 +107,7 @@ def redact_error(text: str, limit: int = 200) -> str:
     prefix), so this runs before an error reaches Slack or the log.
     """
     line = " ".join(str(text or "").split()).replace("`", "'")
-    line = _SECRETISH.sub("[redacted]", line)
+    line = redact_secrets(line)
     return line if len(line) <= limit else line[: limit - 1] + "…"
 
 

@@ -4,8 +4,22 @@ import logging
 from logging.handlers import RotatingFileHandler
 
 from bot.config import settings
+from bot.utils.text import redact_secrets
 
 _CONFIGURED = False
+
+
+class _RedactSecretsFilter(logging.Filter):
+    """Backstop: no log line may carry a key-shaped token, even by accident."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+        except Exception:  # noqa: BLE001 - logging must never raise
+            return True
+        record.msg = redact_secrets(message)
+        record.args = ()
+        return True
 
 
 def setup_logging() -> None:
@@ -21,6 +35,7 @@ def setup_logging() -> None:
 
     root = logging.getLogger()
     root.setLevel(logging.INFO)
+    root.addFilter(_RedactSecretsFilter())
 
     console = logging.StreamHandler()
     console.setFormatter(fmt)

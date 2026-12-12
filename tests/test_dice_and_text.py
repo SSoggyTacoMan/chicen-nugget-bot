@@ -353,3 +353,22 @@ def test_redact_error_strips_key_shaped_tokens():
     # collapses whitespace/newlines and caps length
     long = redact_error("line1\nline2 " + "y" * 500, 100)
     assert "\n" not in long and len(long) <= 100
+
+
+def test_logging_filter_redacts_key_shaped_tokens(tmp_path):
+    import logging
+
+    from bot.logging_setup import _RedactSecretsFilter
+
+    record = logging.LogRecord(
+        "t", logging.WARNING, __file__, 1, "token xoxb-abcdefgh12345 leaked", (), None
+    )
+    assert _RedactSecretsFilter().filter(record) is True
+    assert "xoxb-abcdefgh12345" not in record.getMessage()
+    assert "[redacted]" in record.getMessage()
+    assert record.args == ()
+
+    # normal messages pass through untouched
+    record2 = logging.LogRecord("t", logging.INFO, __file__, 1, "hello %s", ("world",), None)
+    _RedactSecretsFilter().filter(record2)
+    assert record2.getMessage() == "hello world"
