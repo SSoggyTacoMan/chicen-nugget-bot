@@ -17,7 +17,7 @@ from typing import Any
 import httpx
 from slack_sdk.errors import SlackApiError
 
-from bot.slack_api import error_code, is_slack_file_url
+from bot.slack_api import _download_capped, error_code, is_slack_file_url
 from bot.utils.text import disarm_broadcasts
 from bot.utils.text import inline_code
 
@@ -201,14 +201,16 @@ async def read_canvas(
         raise CanvasError("Slack returned a canvas URL outside its own file hosts; refusing to fetch it.")
     try:
         async with httpx.AsyncClient(timeout=20, follow_redirects=False) as http:
-            response = await http.get(url, headers={"Authorization": f"Bearer {token}"})
+            status, body, _headers = await _download_capped(
+                http, url, MAX_CANVAS_BYTES, {"Authorization": f"Bearer {token}"}
+            )
     except httpx.HTTPError as exc:
         raise CanvasError(f"could not fetch the canvas: {exc}") from exc
-    if response.status_code != 200:
-        raise CanvasError(f"could not fetch the canvas (HTTP {response.status_code}).")
-    if len(response.content) > MAX_CANVAS_BYTES:
+    if status != 200:
+        raise CanvasError(f"could not fetch the canvas (HTTP {status}).")
+    if body is None:
         raise CanvasError("that canvas is too large to read in one go.")
-    html = response.text
+    html = body.decode("utf-8", errors="replace")
     return {
         "id": canvas_id,
         "title": str(file.get("title") or ""),
