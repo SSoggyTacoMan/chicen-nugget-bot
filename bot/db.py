@@ -356,6 +356,22 @@ CREATE TABLE IF NOT EXISTS feedback (
 );
 CREATE INDEX IF NOT EXISTS idx_feedback_created ON feedback (created_at);
 CREATE INDEX IF NOT EXISTS idx_feedback_kind ON feedback (kind, created_at);
+
+CREATE TABLE IF NOT EXISTS emoji_uploads (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL DEFAULT '',
+    user_id TEXT NOT NULL DEFAULT '',
+    channel_id TEXT NOT NULL DEFAULT '',
+    message_ts TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',
+    animated INTEGER NOT NULL DEFAULT 0,
+    bytes INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'added',
+    error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_emoji_uploads_created ON emoji_uploads (created_at);
+CREATE INDEX IF NOT EXISTS idx_emoji_uploads_name ON emoji_uploads (name);
 """
 
 
@@ -2257,6 +2273,74 @@ class Database:
                 (message_ts, user_id, kind),
             )
             > 0
+        )
+
+    # --------------------------------------------------------- emoji uploads
+    def add_emoji_upload(
+        self,
+        *,
+        name: str,
+        user_id: str,
+        channel_id: str = "",
+        message_ts: str = "",
+        source: str = "",
+        animated: bool = False,
+        size_bytes: int = 0,
+        status: str = "added",
+        error: str = "",
+    ) -> int:
+        return self._write(
+            "INSERT INTO emoji_uploads (name, user_id, channel_id, message_ts, source, "
+            "animated, bytes, status, error, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                name or "",
+                user_id or "",
+                channel_id or "",
+                message_ts or "",
+                source or "",
+                1 if animated else 0,
+                int(size_bytes or 0),
+                status or "added",
+                error or "",
+                iso(),
+            ),
+        )
+
+    def update_emoji_upload(self, row_id: int, *, status: str, error: str = "") -> None:
+        self._execute(
+            "UPDATE emoji_uploads SET status = ?, error = ? WHERE id = ?",
+            (status or "", error or "", int(row_id)),
+        )
+
+    def emoji_uploads(
+        self,
+        *,
+        name: str = "",
+        user_id: str = "",
+        limit: int = 20,
+        status: str = "",
+        not_status: str = "",
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        if not_status:
+            clauses.append("status != ?")
+            params.append(not_status)
+        if name:
+            clauses.append("name = ?")
+            params.append(name)
+        if user_id:
+            clauses.append("user_id = ?")
+            params.append(user_id)
+        where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+        params.append(max(1, min(200, int(limit or 20))))
+        return self._all(
+            f"SELECT * FROM emoji_uploads {where}ORDER BY id DESC LIMIT ?",
+            params,
         )
 
     def feedback_answer(self, message_ts: str) -> dict[str, Any] | None:
