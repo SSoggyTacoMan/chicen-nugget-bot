@@ -409,12 +409,23 @@ async def unreact(client: AsyncWebClient, channel: str, ts: str, emoji: str) -> 
 
 
 async def user_info(client: AsyncWebClient, user_id: str) -> dict[str, Any] | None:
+    # profiles change rarely; a short TTL cache keeps per-turn label lookups
+    # off the API. Failures are never cached.
+    key = (_client_cache_key(client), "user", user_id)
+    now = time.monotonic()
+    _sweep_caches(now)
+    cached = _info_cache.get(key)
+    if cached and now - cached[0] < _INFO_TTL:
+        return cached[1]
     try:
         response = await client.users_info(user=user_id)
-        return response.get("user")
+        user = response.get("user")
     except Exception as exc:  # noqa: BLE001
         logger.info("users_info failed for %s: %s", user_id, error_code(exc))
         return None
+    if isinstance(user, dict):
+        _info_cache[key] = (now, user)
+    return user
 
 
 async def user_label(client: AsyncWebClient, user_id: str) -> str:
@@ -428,7 +439,14 @@ async def user_label(client: AsyncWebClient, user_id: str) -> str:
 
 
 _display_cache: dict[str, tuple[float, dict[str, str]]] = {}
+_info_cache: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
+_INFO_TTL = 300.0
 _CACHE_MAX = 1024
+
+
+def _client_cache_key(client: Any) -> str:
+    token = getattr(client, "token", "")
+    return token if isinstance(token, str) and token else str(id(client))
 
 
 def _sweep_caches(now: float) -> None:
@@ -438,6 +456,7 @@ def _sweep_caches(now: float) -> None:
         (_scope_cache, _TOKEN_INFO_TTL),
         (_app_id_cache, None),
         (_users_cache, _USERS_CACHE_TTL),
+        (_info_cache, _INFO_TTL),
     ):
         if len(cache) <= _CACHE_MAX:
             continue
@@ -457,8 +476,11 @@ def clear_display_cache(user_id: str | None = None) -> None:
     """Forget cached names after a profile change."""
     if user_id:
         _display_cache.pop(user_id, None)
+        for key in [k for k in _info_cache if k[1] == "user" and k[2] == user_id]:
+            _info_cache.pop(key, None)
     else:
         _display_cache.clear()
+        _info_cache.clear()
 
 
 async def granted_scopes(client: AsyncWebClient | None) -> set[str] | None:
@@ -554,18 +576,32 @@ async def user_display(client: AsyncWebClient, user_id: str) -> dict[str, str]:
     return display
 
 
-async def channel_info(client: AsyncWebClient, channel_id: str) -> dict[str, Any] | None:
+async def channel_info(
+    client: AsyncWebClient, channel_id: str, *, use_cache: bool = True
+) -> dict[str, Any] | None:
+    # cached like user_info; ensure_public_member passes use_cache=False because
+    # is_member must be fresh right before a join decision.
+    key = (_client_cache_key(client), "channel", channel_id)
+    now = time.monotonic()
+    if use_cache:
+        _sweep_caches(now)
+        cached = _info_cache.get(key)
+        if cached and now - cached[0] < _INFO_TTL:
+            return cached[1]
     try:
         response = await client.conversations_info(channel=channel_id)
-        return response.get("channel")
+        channel = response.get("channel")
     except Exception as exc:  # noqa: BLE001
         logger.info("conversations_info failed for %s: %s", channel_id, error_code(exc))
         return None
+    if use_cache and isinstance(channel, dict):
+        _info_cache[key] = (now, channel)
+    return channel
 
 
 async def ensure_public_member(client: AsyncWebClient, channel_id: str) -> str:
     """Join a public channel if needed. Returns member/joined/private/failed/missing_scope."""
-    info = await channel_info(client, channel_id)
+    info = await channel_info(client, channel_id, use_cache=False)
     if not info:
         return "failed"
     if info.get("is_member"):

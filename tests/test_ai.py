@@ -2008,7 +2008,7 @@ def test_send_dm_and_post_message_as_user():
     from unittest.mock import AsyncMock, MagicMock
 
     from bot.ai.tools import Toolbox, ToolContext
-    from bot.slack_api import _display_cache
+    from bot.slack_api import clear_display_cache
 
     settings = MagicMock()
     settings.owner_user_id = "U0OWNER01"
@@ -2062,7 +2062,7 @@ def test_send_dm_and_post_message_as_user():
         )
 
     async def run():
-        _display_cache.clear()
+        clear_display_cache()
         ctx = make_ctx(native=False)
 
         # 1. send_dm default (as bot)
@@ -2164,7 +2164,7 @@ def test_send_dm_and_post_message_as_user():
 
         # 6. profile lookup failure is a clear error, not a silent fallback
         bot_client.chat_postMessage.reset_mock()
-        _display_cache.clear()
+        clear_display_cache()
         bot_client.users_info = AsyncMock(side_effect=RuntimeError("missing_scope"))
         err = await box.execute(
             "post_message", {"channel": "C123456789", "text": "hi", "as_user": True}, ctx

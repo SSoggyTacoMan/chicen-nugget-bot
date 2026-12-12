@@ -221,6 +221,59 @@ def test_channel_info_and_ensure_public_member_paths():
     assert run(ensure_public_member(FakeClient(conversations_info=info_boom), "C9")) == "failed"
 
 
+def test_user_info_and_channel_info_are_ttl_cached():
+    calls = {"n": 0}
+
+    def users_info(**kw):
+        calls["n"] += 1
+        return {"user": {"id": kw["user"], "profile": {"display_name": "Al"}}}
+
+    client = FakeClient(users_info=users_info)
+    assert run(user_info(client, "U1"))["id"] == "U1"
+    assert run(user_info(client, "U1"))["id"] == "U1"
+    assert calls["n"] == 1  # second read served from the cache
+    assert run(user_info(client, "U2"))["id"] == "U2"
+    assert calls["n"] == 2
+
+    ccalls = {"n": 0}
+
+    def conversations_info(**kw):
+        ccalls["n"] += 1
+        return {"channel": {"id": kw["channel"], "name": "general"}}
+
+    cclient = FakeClient(conversations_info=conversations_info)
+    assert run(channel_info(cclient, "C1"))["name"] == "general"
+    assert run(channel_info(cclient, "C1"))["name"] == "general"
+    assert ccalls["n"] == 1
+
+    # failures are never cached
+    async def boom(**kw):
+        raise api_error("user_not_found")
+
+    failing = FakeClient(users_info=boom)
+    assert run(user_info(failing, "U9")) is None
+    assert run(user_info(failing, "U9")) is None
+    assert failing.names().count("users_info") == 2
+
+    # ensure_public_member must not trust a cached is_member
+    seen = {"n": 0}
+
+    def info(**kw):
+        seen["n"] += 1
+        return {"channel": {"id": "C1", "is_member": True}}
+
+    member = FakeClient(conversations_info=info)
+    assert run(ensure_public_member(member, "C1")) == "member"
+    assert run(ensure_public_member(member, "C1")) == "member"
+    assert seen["n"] == 2  # both checks went to the API
+
+    # profile-change hook drops the raw info cache too
+    run(user_info(client, "U1"))
+    clear_display_cache("U1")
+    run(user_info(client, "U1"))
+    assert calls["n"] == 3
+
+
 def test_usergroup_member_helpers():
     client = FakeClient(
         usergroups_users_list=lambda **kw: {"users": ["U1", "U2"]},
