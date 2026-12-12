@@ -276,7 +276,8 @@ async def _urls() -> None:
             state = {}
     except (TypeError, ValueError):
         state = {}
-    updated = dict(state)
+    # keep only currently-configured urls so removed ones don't accumulate
+    updated = {url: bool(state[url]) for url in cfg["urls"] if url in state}
     for url in cfg["urls"]:
         if not url.startswith(("http://", "https://")):
             continue

@@ -403,3 +403,47 @@ def test_fetch_unseen_skips_unusable_fetches_and_logout_errors(monkeypatch):
     uids, messages = watchers._fetch_unseen("imap.example", 993, "u", "p", 5)
     assert uids == ["1"]
     assert messages == []
+
+
+def test_url_watcher_prunes_state_for_removed_urls(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    old = (runtime.db, runtime.settings)
+    runtime.db, runtime.settings = db, _settings(
+        watch_urls=("https://a.example", "https://b.example")
+    )
+    try:
+        # stale entry for a url that is no longer configured
+        db.kv_set(
+            watchers.URL_STATE_KEY,
+            json.dumps(
+                {
+                    "https://a.example": True,
+                    "https://gone.example": False,
+                }
+            ),
+        )
+        monkeypatch.setattr(watchers, "_last_urls", -1e9)
+        monkeypatch.setattr(watchers, "_url_up", AsyncMock(return_value=True))
+        notify = AsyncMock(return_value=True)
+        monkeypatch.setattr(watchers, "_notify", notify)
+
+        asyncio.run(watchers._urls())
+
+        state = json.loads(db.kv_get(watchers.URL_STATE_KEY) or "{}")
+        assert "https://gone.example" not in state
+        assert state == {"https://a.example": True, "https://b.example": True}
+        # a.example stayed up, so no notification; b.example is new (baseline)
+        assert notify.await_count == 0
+
+        # now a.example goes down -> one down notification, state updated
+        monkeypatch.setattr(watchers, "_last_urls", -1e9)
+        async def flaky(url, timeout):
+            return url != "https://a.example"
+        monkeypatch.setattr(watchers, "_url_up", flaky)
+        asyncio.run(watchers._urls())
+        assert notify.await_count == 1
+        assert ":warning:" in notify.await_args.args[0]
+        state = json.loads(db.kv_get(watchers.URL_STATE_KEY) or "{}")
+        assert state["https://a.example"] is False
+    finally:
+        runtime.db, runtime.settings = old
