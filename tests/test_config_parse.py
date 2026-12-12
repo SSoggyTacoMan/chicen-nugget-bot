@@ -42,6 +42,25 @@ def test_numeric_limits_are_clamped(monkeypatch):
     assert s.imap_port == 65535
 
 
+def test_channel_id_lists_are_normalized_to_uppercase(monkeypatch):
+    from bot.config import load_settings
+
+    monkeypatch.setenv("AI_CHANNELS", "c123,g456,*")
+    monkeypatch.setenv("AI_AMBIENT_CHANNELS", "c789")
+    monkeypatch.setenv("AI_THREAD_SUMMARY_CHANNELS", "cabc")
+    monkeypatch.setenv("WATCHED_CHANNEL_IDS", "cdef")
+    monkeypatch.setenv("AUTO_JOIN_CHANNELS", "c111")
+    s = load_settings()
+    assert s.ai_channels == frozenset({"C123", "G456", "*"})
+    assert s.ai_ambient_channels == frozenset({"C789"})
+    assert s.ai_thread_summary_channels == frozenset({"CABC"})
+    assert s.watched_channel_ids == frozenset({"CDEF"})
+    assert s.auto_join_channels == frozenset({"C111"})
+    # lookups are case-insensitive too
+    assert s.ai_allowed("c123") is True
+    assert s.thread_summary_allowed("cabc") is True
+
+
 def test_every_config_env_var_is_documented_in_env_example():
     import re
     from pathlib import Path

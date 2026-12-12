@@ -353,13 +353,16 @@ class Settings:
     def ai_allowed(self, channel_id: str | None) -> bool:
         if not channel_id:
             return False
-        return self.ai_everywhere or channel_id in self.ai_channels
+        return self.ai_everywhere or channel_id.upper() in self.ai_channels
 
     def thread_summary_allowed(self, channel_id: str | None) -> bool:
         """May non-owner members ask for a thread TLDR in this channel?"""
         if not channel_id or not self.ai_thread_summary_channels:
             return False
-        return "*" in self.ai_thread_summary_channels or channel_id in self.ai_thread_summary_channels
+        return (
+            "*" in self.ai_thread_summary_channels
+            or channel_id.upper() in self.ai_thread_summary_channels
+        )
 
     def missing_required(self) -> list[str]:
         problems: list[str] = []
@@ -425,7 +428,7 @@ def load_settings() -> Settings:
         moderator_user_ids=frozenset(moderators),
         admin_private_access=_bool("ADMIN_PRIVATE_ACCESS", False),
         timezone=_str("TIMEZONE", "UTC") or "UTC",
-        auto_join_channels=frozenset(_list("AUTO_JOIN_CHANNELS")),
+        auto_join_channels=frozenset(c.upper() for c in _list("AUTO_JOIN_CHANNELS")),
         data_dir=data_dir,
         log_dir=_path("LOG_DIR", "logs"),
         ai_api_key=_str("AI_API_KEY") or None,
@@ -471,7 +474,7 @@ def load_settings() -> Settings:
         ai_router_model_tools=_str("AI_ROUTER_MODEL_TOOLS"),
         ai_max_tokens=max(1, min(65536, _int("AI_MAX_TOKENS", 1200))),
         ai_history_limit=max(1, min(500, _int("AI_HISTORY_LIMIT", 24))),
-        ai_channels=frozenset(_list("AI_CHANNELS", ("*",))),
+        ai_channels=frozenset(c.upper() for c in _list("AI_CHANNELS", ("*",))),
         ai_allow_admins=_bool("AI_ALLOW_ADMINS", True),
         ai_rate_limit_per_minute=max(0, _int("AI_RATE_LIMIT_PER_MINUTE", 12)),
         ai_global_rate_limit_per_minute=max(0, _int("AI_GLOBAL_RATE_LIMIT_PER_MINUTE", 30)),
@@ -489,10 +492,12 @@ def load_settings() -> Settings:
         ai_gate_safety_threshold=max(
             0.0, min(1.0, _float("AI_GATE_SAFETY_THRESHOLD", 0.5))
         ),
-        ai_ambient_channels=frozenset(_list("AI_AMBIENT_CHANNELS")),
+        ai_ambient_channels=frozenset(c.upper() for c in _list("AI_AMBIENT_CHANNELS")),
         ai_ambient_cooldown=max(0, _int("AI_AMBIENT_COOLDOWN", 120)),
         ai_thread_cooldown=max(0, _int("AI_THREAD_COOLDOWN", 120)),
-        ai_thread_summary_channels=frozenset(_list("AI_THREAD_SUMMARY_CHANNELS")),
+        ai_thread_summary_channels=frozenset(
+            c.upper() for c in _list("AI_THREAD_SUMMARY_CHANNELS")
+        ),
         thread_summary_max_messages=max(100, min(5000, _int("THREAD_SUMMARY_MAX_MESSAGES", 2000))),
         thread_summary_chunk_chars=max(
             4_000, _int("THREAD_SUMMARY_CHUNK_CHARS", 14_000)
@@ -547,7 +552,7 @@ def load_settings() -> Settings:
         tts_style=_str("TTS_STYLE") or None,
         tts_max_chars=max(50, min(1500, _int("TTS_MAX_CHARS", 500))),
         tts_cost_per_1k_chars=max(0.0, _float("TTS_COST_PER_1K_CHARS", 0.02)),
-        watched_channel_ids=frozenset(_list("WATCHED_CHANNEL_IDS")),
+        watched_channel_ids=frozenset(c.upper() for c in _list("WATCHED_CHANNEL_IDS")),
         welcome_public=_bool("WELCOME_PUBLIC", True),
         welcome_message=_str(
             "WELCOME_MESSAGE",
