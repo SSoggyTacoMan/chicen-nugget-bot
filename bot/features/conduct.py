@@ -13,7 +13,7 @@ import time
 from bot.features import mutes
 from bot.runtime import runtime
 from bot.slack_api import all_channels, post, post_ephemeral
-from bot.utils.text import disarm_broadcasts, extract_id
+from bot.utils.text import disarm_broadcasts, escape_mrkdwn, extract_id
 
 logger = logging.getLogger(__name__)
 
@@ -191,7 +191,7 @@ async def cmd_report(ack, command, client) -> None:
 
     message = (
         f":rotating_light: *conduct report* from <@{reporter}> in <#{channel}>\n"
-        f"{disarm_broadcasts(body) if body else '_no details given_'}\n\n"
+        f"{escape_mrkdwn(disarm_broadcasts(body)) if body else '_no details given_'}\n\n"
         "this is a relay, not a ruling. keep the reporter's identity private and "
         "follow the code of conduct: <https://hackclub.com/conduct>."
     )
