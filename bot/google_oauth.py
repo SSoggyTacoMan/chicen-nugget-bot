@@ -230,7 +230,8 @@ async def _token_request(payload: dict[str, str]) -> dict[str, Any]:
             body = response.json()
             detail = str(body.get("error_description") or body.get("error") or "")
         except Exception:  # noqa: BLE001
-            detail = response.text[:200]
+            # never log the raw body: it could echo a secret sent in the request
+            detail = ""
         raise GoogleOAuthError(
             f"Google rejected the authorization ({response.status_code})"
             + (f": {detail}" if detail else ".")
