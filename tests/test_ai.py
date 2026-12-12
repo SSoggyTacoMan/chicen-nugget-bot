@@ -3763,3 +3763,38 @@ def test_inspect_code_search_runs_off_loop_with_timeout(monkeypatch):
     )
     out = asyncio.run(box._tool_inspect_code({"action": "search", "pattern": "x"}, ctx))
     assert "timed out" in out
+
+
+def test_remember_caps_note_file_size(tmp_path, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+
+    import bot.ai.tools as tools_mod
+    from bot.ai.tools import Toolbox, ToolContext
+    from bot.db import Database
+
+    monkeypatch.setattr(tools_mod, "MAX_NOTE_FILE_CHARS", 2000)
+    db = Database(str(tmp_path / "cap.db"))
+    db.init()
+    settings = MagicMock()
+    settings.data_dir = tmp_path
+    box = Toolbox(settings)
+    ctx = ToolContext(
+        db=db, settings=settings, client=AsyncMock(), user_client=None,
+        bot_user_id="U_BOT", user_id="U_OWNER", channel_id="D1", thread_ts=None,
+        is_dm=True, is_owner=True, is_admin=True,
+    )
+
+    async def run():
+        for i in range(50):
+            out = await box._tool_remember({"text": f"bullet number {i} " + "y" * 40}, ctx)
+            assert "saved note" in out
+
+    asyncio.run(run())
+    note = tmp_path / "notes" / "general.md"
+    content = note.read_text(encoding="utf-8")
+    assert len(content) <= 2000 + 200  # cap plus header slack from the last append
+    assert content.startswith("---\ndescription:")
+    # newest bullets survive, oldest were dropped
+    assert "bullet number 49" in content
+    assert "bullet number 0 " not in content

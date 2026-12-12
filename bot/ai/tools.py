@@ -99,6 +99,10 @@ from bot.utils.tz import tzinfo
 logger = logging.getLogger(__name__)
 
 MAX_TOOL_RESULT = 7000
+# Notes files are append-only markdown per topic; cap the file so a long-lived
+# instance cannot grow them forever, and cap per-file reads during recall.
+MAX_NOTE_FILE_CHARS = 100_000
+MAX_NOTE_READ_CHARS = 65_536
 
 
 FETCH_WINDOW = 6000
@@ -243,6 +247,12 @@ WEATHER_CODES = {
 }
 
 
+def _read_capped(path: Path, limit: int) -> str:
+    """Read at most `limit` chars of a text file without loading it whole."""
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        return fh.read(limit)
+
+
 def _notes_dir(settings: Settings) -> Path:
     p = settings.data_dir / "notes"
     p.mkdir(parents=True, exist_ok=True)
@@ -306,6 +316,11 @@ def prune_note_bullets(settings: Settings, needle: str) -> int:
     pruned = 0
     for f in _list_note_files(settings):
         try:
+            # never load a pathological legacy file whole; skip it instead of
+            # truncating (rewriting would drop the unseen tail)
+            if f.stat().st_size > 1_000_000:
+                logger.warning("skipping oversized note file %s during prune", f.name)
+                continue
             lines = f.read_text(encoding="utf-8").splitlines()
             had_bullets = any(line.strip().startswith("- ") for line in lines)
             kept = [
@@ -4645,7 +4660,15 @@ class Toolbox:
                     count=1,
                     flags=re.MULTILINE,
                 )
-            note_file.write_text(existing.rstrip() + f"\n{bullet}", encoding="utf-8")
+            existing = existing.rstrip() + f"\n{bullet}"
+            if len(existing) > MAX_NOTE_FILE_CHARS:
+                # drop the oldest bullets until the file fits, keeping the header
+                head, _, body = existing.partition("\n\n")
+                bullets = [b for b in body.splitlines() if b.startswith("- ")]
+                while bullets and len(head) + len("\n\n") + len("\n".join(bullets)) > MAX_NOTE_FILE_CHARS:
+                    bullets.pop(0)
+                existing = head + "\n\n" + "\n".join(bullets)
+            note_file.write_text(existing, encoding="utf-8")
 
         return f"saved note #{note_id} to notes/{topic}.md."
 
@@ -4659,7 +4682,7 @@ class Toolbox:
             topic = _sanitize_topic(topic_arg)
             note_file = _notes_dir(ctx.settings) / f"{topic}.md"
             if note_file.exists():
-                content = note_file.read_text(encoding="utf-8")[:MAX_TOOL_RESULT]
+                content = _read_capped(note_file, MAX_NOTE_READ_CHARS)[:MAX_TOOL_RESULT]
                 return f"content of notes/{topic}.md:\n{content}"
             return f"no note file found for topic '{topic}'."
 
@@ -4668,7 +4691,7 @@ class Toolbox:
             q_lower = query.lower()
             for f in _list_note_files(ctx.settings):
                 try:
-                    for line in f.read_text(encoding="utf-8").splitlines():
+                    for line in _read_capped(f, MAX_NOTE_READ_CHARS).splitlines():
                         if q_lower in line.lower():
                             clean_line = line.strip()
                             if clean_line:
