@@ -779,3 +779,39 @@ def test_router_has_flip_alias():
     assert handler is not None
     handler, rest = router.resolve("coinflip")
     assert handler is not None
+
+
+def test_whois_escapes_profile_fields(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+
+    from bot.features import commands
+
+    user = {
+        "id": "U1",
+        "name": "evil",
+        "tz": "Europe/Berlin",
+        "tz_label": "CET <!channel>",
+        "is_bot": False,
+        "is_admin": False,
+        "profile": {"display_name": "bad <@U999>", "title": "dev <!here>"},
+    }
+    said = []
+
+    async def fake_say(client, command, text, **kw):
+        said.append(text)
+
+    with patch.object(commands, "user_info", new=AsyncMock(return_value=user)), patch.object(
+        commands, "_say", new=fake_say
+    ):
+        asyncio.run(
+            commands.cmd_whois(
+                AsyncMock(),
+                {"text": "@U1", "channel_id": "C1", "user_id": "U9"},
+                AsyncMock(),
+            )
+        )
+    out = said[-1]
+    assert "<@U999>" not in out and "<!channel>" not in out and "<!here>" not in out
+    assert "&lt;@U999&gt;" in out and "&lt;!channel&gt;" in out and "&lt;!here&gt;" in out
+    assert "<@U1>" in out  # the intentional mention stays

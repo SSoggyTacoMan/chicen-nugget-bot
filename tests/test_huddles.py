@@ -146,3 +146,15 @@ def test_cmd_huddle_disarms_broadcasts_in_summary(tmp_path, monkeypatch):
         assert "@channel" in summary
     finally:
         runtime.db, runtime.settings = old
+
+
+def test_format_transcript_escapes_display_name():
+    lines = [{"user_id": "U1", "start_time_ms": 0, "contents": "hi"}]
+
+    async def fake_user_info(client, user_id):
+        return {"profile": {"display_name": "evil <!channel> <@U999>"}}
+
+    with patch.object(huddles, "user_info", new=fake_user_info):
+        text = asyncio.run(huddles.format_transcript(lines, AsyncMock()))
+    assert "<!channel>" not in text and "<@U999>" not in text
+    assert "&lt;!channel&gt;" in text and "&lt;@U999&gt;" in text

@@ -437,11 +437,11 @@ async def cmd_whois(ack, command, client) -> None:
         return
     profile = user.get("profile") or {}
     lines = [
-        f"*{display_name(user)}* (<@{user.get('id')}>)",
-        f"• id: `{user.get('id')}`",
-        f"• username: `{user.get('name')}`",
-        f"• title: {profile.get('title') or '-'}",
-        f"• timezone: `{user.get('tz') or '-'}` ({user.get('tz_label') or '-'})",
+        f"*{escape_mrkdwn(display_name(user))}* (<@{user.get('id')}>)",
+        f"• id: `{inline_code(str(user.get('id') or ''))}`",
+        f"• username: `{inline_code(str(user.get('name') or ''))}`",
+        f"• title: {escape_mrkdwn(str(profile.get('title') or '-'))}",
+        f"• timezone: `{inline_code(str(user.get('tz') or '-'))}` ({escape_mrkdwn(str(user.get('tz_label') or '-'))})",
         f"• bot: `{str(user.get('is_bot')).lower()}` · admin: `{str(user.get('is_admin')).lower()}`",
     ]
     await _say(client, command, "\n".join(lines), ephemeral=True)

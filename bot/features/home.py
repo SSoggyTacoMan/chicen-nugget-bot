@@ -24,6 +24,7 @@ from bot.reminders import confirmation_text, create_reminder, dm_target
 from bot.runtime import runtime
 from bot import nonai
 from bot.slack_api import post, post_ephemeral
+from bot.utils.text import escape_mrkdwn
 from bot.utils.timeparse import describe_recurrence, format_when, parse_when
 from bot.utils.tz import tzinfo
 
@@ -1263,7 +1264,7 @@ def _greeting_blocks(
     display_name: str = "",
     now: datetime,
 ) -> list[dict[str, Any]]:
-    name = _first_name(display_name)
+    name = escape_mrkdwn(_first_name(display_name))
     headline = f"*{_greeting(now)}, {name}* 👋" if name else f"*{_greeting(now)}* 👋"
     summary = _day_summary(db, user_id, now)
     return [

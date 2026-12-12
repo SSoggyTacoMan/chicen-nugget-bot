@@ -16,7 +16,7 @@ import httpx
 
 from bot.runtime import runtime
 from bot.slack_api import post_ephemeral, user_info
-from bot.utils.text import disarm_broadcasts
+from bot.utils.text import disarm_broadcasts, escape_mrkdwn
 from bot.utils.tz import tzinfo
 
 logger = logging.getLogger(__name__)
@@ -180,7 +180,7 @@ async def format_transcript(
         else:
             merged.append((user_id, stamp, [text]))
     return "\n".join(
-        f"*{names.get(user_id, 'someone')}* [{stamp}]: {' '.join(parts)}"
+        f"*{escape_mrkdwn(names.get(user_id, 'someone'))}* [{stamp}]: {' '.join(parts)}"
         for user_id, stamp, parts in merged
     )
 

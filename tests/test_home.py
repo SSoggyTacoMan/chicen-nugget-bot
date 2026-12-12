@@ -1419,3 +1419,16 @@ def test_home_gag_and_identity_selects_write_config(tmp_path):
             runtime.db, runtime.settings = old
 
     asyncio.run(main())
+
+
+def test_greeting_escapes_display_name():
+    from datetime import datetime, UTC
+
+    from bot.features import home
+
+    blocks = home._greeting_blocks(
+        None, "U1", display_name="<!here><@U999>", now=datetime.now(UTC)
+    )
+    text = blocks[0]["text"]["text"]
+    assert "<!here>" not in text and "<@U999>" not in text
+    assert "&lt;!here&gt;" in text and "&lt;@U999&gt;" in text
