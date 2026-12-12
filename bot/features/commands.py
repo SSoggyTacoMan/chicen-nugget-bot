@@ -236,7 +236,7 @@ async def cmd_ping(ack, command, client) -> None:
     await post(
         client,
         command["channel_id"],
-        f":ping_pong: pong - {settings.bot_name} is awake "
+        f":ping_pong: pong - {escape_mrkdwn(settings.bot_name)} is awake "
         f"({elapsed:.0f} ms api round trip, up {format_uptime(runtime.started_at)}). ai: {ai}",
     )
 
