@@ -152,3 +152,29 @@ def test_registry_bounds_to_one_turn_per_conversation():
     reg = TurnRegistry()
     assert reg.all() == []
     reg.reset()
+
+
+def test_registry_sweeps_finished_turns_past_the_cap():
+    async def main():
+        reg = TurnRegistry()
+
+        async def quick():
+            return 1
+
+        async def block():
+            await asyncio.Event().wait()
+
+        blocker = asyncio.create_task(block())
+        reg.register("ch:active", blocker, user_id="U1", channel_id="C1", thread_ts=None)
+        for i in range(reg._MAX_TRACKED + 5):
+            task = asyncio.create_task(quick())
+            await task
+            reg.register(f"ch:done{i}", task, user_id="U1", channel_id="C1", thread_ts=None)
+        # the sweep keeps the registry bounded and never drops a live turn
+        assert reg.get("ch:active") is not None
+        assert len(reg._turns) <= reg._MAX_TRACKED
+        blocker.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await blocker
+
+    asyncio.run(main())

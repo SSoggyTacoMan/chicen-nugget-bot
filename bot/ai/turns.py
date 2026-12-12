@@ -36,6 +36,10 @@ class TurnRegistry:
     def __init__(self) -> None:
         self._turns: dict[str, ActiveTurn] = {}
 
+    # Hard bound on tracked turns; finished turns are dropped lazily, so a
+    # burst of one-off conversations cannot grow the registry forever.
+    _MAX_TRACKED = 512
+
     def register(
         self,
         conversation: str,
@@ -45,6 +49,10 @@ class TurnRegistry:
         channel_id: str,
         thread_ts: str | None,
     ) -> ActiveTurn:
+        if len(self._turns) >= self._MAX_TRACKED:
+            for key, turn in list(self._turns.items()):
+                if turn.task.done():
+                    self._turns.pop(key, None)
         existing = self._turns.get(conversation)
         if existing is not None and not existing.task.done():
             # The per-conversation lock normally prevents this. If it happens
