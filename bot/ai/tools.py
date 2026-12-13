@@ -7042,12 +7042,23 @@ class Toolbox:
             headers = {"Authorization": f"Bearer {bridge_token}"} if bridge_token else {}
             try:
                 async with httpx.AsyncClient(timeout=20, headers=headers) as http:
-                    resp = await http.post(f"{bridge_url.rstrip('/')}/action", json=args)
-                if resp.status_code != 200:
-                    return _error(f"mac bridge error ({resp.status_code}): {resp.text[:300]}")
-                return resp.text[:4000]
+                    # stream so a misbehaving bridge cannot make the bot buffer
+                    # an unbounded response before the truncation below
+                    async with http.stream(
+                        "POST", f"{bridge_url.rstrip('/')}/action", json=args
+                    ) as resp:
+                        status = resp.status_code
+                        buf = bytearray()
+                        async for chunk in resp.aiter_bytes():
+                            buf.extend(chunk)
+                            if len(buf) > 64_000:
+                                break
+                text = bytes(buf).decode("utf-8", errors="replace")
+                if status != 200:
+                    return _error(f"mac bridge error ({status}): {text[:300]}")
+                return text[:4000]
             except Exception as exc:  # noqa: BLE001
-                return _error(f"mac bridge request failed: {exc}")
+                return _error(f"mac bridge request failed: {redact_error(str(exc), 160)}")
 
         if sys.platform != "darwin":
             return _error("Mac link unavailable: not running on macOS and MAC_BRIDGE_URL is not configured.")
