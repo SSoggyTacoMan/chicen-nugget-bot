@@ -458,3 +458,11 @@ def test_approval_card_shows_long_args_up_to_the_slack_limit():
     assert len(detail) <= 2900
     assert len(detail) > 1100  # long payloads are shown, not cut at 400/900
     assert "sha256:" in blocks[3]["elements"][0]["text"]
+
+
+def test_canvas_create_and_channel_join_get_cards():
+    assert approvals.approval_reason("canvas_create", {}) == "create a shared canvas"
+    assert approvals.approval_reason("canvas_edit", {}) == "edit a shared canvas"
+    assert approvals.approval_reason("manage_channel", {"action": "join"}) == "channel join"
+    assert approvals.approval_reason("manage_channel", {"action": "leave"}) == "channel leave"
+    assert approvals.approval_reason("manage_channel", {"action": "topic"}) is None

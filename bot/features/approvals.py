@@ -210,6 +210,8 @@ def approval_reason(
         return None
     if name == "forget":
         return "delete stored memory"
+    if name == "canvas_create":
+        return "create a shared canvas"
     if name == "canvas_edit":
         return "edit a shared canvas"
     if name == "sandbox":
@@ -247,6 +249,7 @@ def approval_reason(
             if action
             in {
                 "leave",
+                "join",
                 "create",
                 "kick",
                 "remove",
@@ -289,6 +292,8 @@ def _summary(name: str, args: dict[str, Any]) -> str:
         return f"{str(args.get('method') or 'GET').upper()} {args.get('url') or ''}".strip()
     if name == "forget":
         return f"delete memory ({args.get('scope') or 'this chat'})"
+    if name == "canvas_create":
+        return f"create canvas {args.get('title') or ''}".strip()
     if name == "canvas_edit":
         return f"edit canvas {args.get('canvas_id') or ''}".strip()
     if name == "mcp_call":

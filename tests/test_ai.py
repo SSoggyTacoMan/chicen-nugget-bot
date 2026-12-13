@@ -3828,3 +3828,56 @@ def test_fetch_message_skips_oversized_bodies():
     # the full body was never requested
     assert not any(f == "(RFC822)" for f in big.fetches)
     assert any("HEADER" in f for f in big.fetches)
+
+
+def test_sandbox_search_rejects_nested_quantifier_patterns(tmp_path):
+    import asyncio
+
+    from bot.ai.tools import Toolbox
+
+    box = Toolbox(_sandbox_ctx(tmp_path).settings)
+    ctx = _sandbox_ctx(tmp_path)
+
+    async def run():
+        await box.execute("sandbox", {"action": "create", "name": "rx"}, ctx)
+        await box.execute(
+            "sandbox",
+            {"action": "write", "name": "rx", "path": "a.txt", "content": "aaaa"},
+            ctx,
+        )
+        bad = await box.execute(
+            "sandbox", {"action": "search", "name": "rx", "pattern": "(a+)+$"}, ctx
+        )
+        assert "nested quantifier" in bad
+        ok = await box.execute(
+            "sandbox", {"action": "search", "name": "rx", "pattern": "(aa)+"}, ctx
+        )
+        assert "a.txt" in ok
+
+    asyncio.run(run())
+
+
+def test_sandbox_caps_running_background_jobs_per_workspace(tmp_path):
+    import asyncio
+
+    from bot.ai.tools import Toolbox
+
+    box = Toolbox(_sandbox_ctx(tmp_path).settings)
+    ctx = _sandbox_ctx(tmp_path)
+
+    async def run():
+        await box.execute("sandbox", {"action": "create", "name": "cap"}, ctx)
+        for _ in range(3):
+            await box.execute(
+                "sandbox",
+                {"action": "exec", "name": "cap", "command": "sleep 30", "background": True},
+                ctx,
+            )
+        fourth = await box.execute(
+            "sandbox",
+            {"action": "exec", "name": "cap", "command": "sleep 30", "background": True},
+            ctx,
+        )
+        assert "background jobs running" in fourth
+
+    asyncio.run(run())
