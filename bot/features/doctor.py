@@ -86,7 +86,8 @@ async def cmd_doctor(ack, command, client) -> None:
         else:
             state = "not joined"
         lines.append(
-            f"{ok if state == 'joined' else warn} control: <#{control_id}> ({name}, {state})"
+            f"{ok if state == 'joined' else warn} control: <#{control_id}> "
+            f"({escape_mrkdwn(str(name))}, {state})"
         )
 
     settings = runtime.settings
