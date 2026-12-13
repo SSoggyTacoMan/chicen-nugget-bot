@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import json
 import logging
 import re
 import time
@@ -610,6 +611,10 @@ async def cmd_forget(ack, command, client) -> None:
 
 
 # ------------------------------------------------------------------ /imagine
+# inline-base64 image completions can be several MB; cap the buffered body
+MAX_IMAGE_RESPONSE_BYTES = 12_000_000
+
+
 class ImageError(Exception):
     def __init__(self, status: int, message: str) -> None:
         super().__init__(message)
@@ -933,22 +938,31 @@ async def _generate_image(prompt: str, ratio: str) -> tuple[bytes, str]:
         }
         try:
             async with httpx.AsyncClient(timeout=120) as http:
-                response = await http.post(
+                # stream so an inline-base64 image response is still capped
+                async with http.stream(
+                    "POST",
                     f"{settings.ai_base_url}/chat/completions",
                     headers={"Authorization": f"Bearer {settings.ai_api_key}"},
                     json=payload,
-                )
+                ) as response:
+                    status = response.status_code
+                    buf = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        buf.extend(chunk)
+                        if len(buf) > MAX_IMAGE_RESPONSE_BYTES:
+                            break
+            text = bytes(buf).decode("utf-8", errors="replace")
         except Exception as exc:  # noqa: BLE001
-            last = ImageError(0, f"request failed: {exc}")
+            last = ImageError(0, f"request failed: {redact_error(str(exc), 160)}")
             logger.warning("image model %s failed: %s", model, redact_error(str(exc), 160))
             continue
-        if response.status_code != 200:
-            last = ImageError(response.status_code, response.text[:400])
+        if status != 200:
+            last = ImageError(status, text[:400])
             logger.warning(
-                "image model %s returned %s: %s", model, response.status_code, response.text[:200]
+                "image model %s returned %s: %s", model, status, redact_error(text, 200)
             )
             continue
-        message = (((response.json().get("choices") or [{}])[0]).get("message") or {})
+        message = (((json.loads(text).get("choices") or [{}])[0]).get("message") or {}) if text else {}
         images = message.get("images") or []
         if not images:
             last = ImageError(502, "the model returned no image")
