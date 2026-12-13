@@ -13,7 +13,6 @@ import secrets
 import time
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlparse
 
 import httpx
 
@@ -46,7 +45,7 @@ from bot.owner_posting import (
 )
 from bot.runtime import runtime
 from bot.slack_api import all_channels, error_code, post, post_ephemeral
-from bot.utils.text import escape_mrkdwn, inline_code
+from bot.utils.text import check_http_url, check_repo_url, escape_mrkdwn, inline_code
 
 logger = logging.getLogger(__name__)
 
@@ -1082,6 +1081,11 @@ async def on_google_credentials_submit(ack, body, view, client) -> None:
     if not client_id or not secret:
         await _dm(client, user_id or "", "google needs both a client id and a client secret.")
         return
+    if redirect:
+        err = check_http_url(redirect, http_loopback_only=True)
+        if err:
+            await _dm(client, user_id or "", f"the google redirect URI {err} (https, or http on localhost).")
+            return
 
     changed = client_id != current["client_id"] or secret != current["client_secret"]
     _set("google_client_id", client_id)
@@ -1933,6 +1937,11 @@ async def on_github_submit(ack, body, view, client) -> None:
     username = _merge(values.get("username", ""), current["username"])
     token = _merge(values.get("token", ""), current["token"])
     repo = _merge(values.get("repo_url", ""), current["repo"])
+    if repo:
+        err = check_repo_url(repo)
+        if err:
+            await _dm(client, user_id or "", f"repo_url {err}. nothing saved.")
+            return
 
     warning = ""
     if token and token != current["token"]:
@@ -2261,8 +2270,15 @@ async def on_watchers_submit(ack, body, view, client) -> None:
     for key in ("watch_github_ci", "watch_github_notifications", "watch_email"):
         _set(key, "true" if key in checked else "false")
     raw_urls = values.get("watch_urls", "")
-    if raw_urls:
-        _set("watch_urls", "" if raw_urls.strip() == "-" else raw_urls.strip())
+    if raw_urls and raw_urls.strip() != "-":
+        urls = [tok for tok in re.split(r"[,\s]+", raw_urls.strip()) if tok]
+        bad = next((tok for tok in urls if check_http_url(tok, https_only=True)), "")
+        if bad:
+            await _dm(client, user_id or "", f"watch URLs must be https links; `{inline_code(bad)}` is not. nothing saved.")
+            return
+        _set("watch_urls", ",".join(urls))
+    elif raw_urls:
+        _set("watch_urls", "")
     for key in (
         "watch_github_ci_interval",
         "watch_github_notifications_interval",
@@ -2315,25 +2331,13 @@ async def on_mac_submit(ack, body, view, client) -> None:
     url = _merge(values.get("url", ""), current["url"])
     token = _merge(values.get("token", ""), current["token"])
     if url:
-        parsed = urlparse(url)
-        if (
-            parsed.scheme not in {"http", "https"}
-            or not parsed.hostname
-            or parsed.username
-            or parsed.password
-        ):
-            await _dm(client, user_id or "", "the mac bridge URL must be a plain http(s) URL.")
-            return
-        if parsed.scheme != "https" and parsed.hostname not in {
-            "localhost",
-            "127.0.0.1",
-            "::1",
-        }:
+        err = check_http_url(url, http_loopback_only=True)
+        if err:
             await _dm(
                 client,
                 user_id or "",
-                "use https for a remote bridge (cloudflared/ngrok); plain http is only "
-                "allowed for loopback.",
+                f"the mac bridge URL {err}. use https for a remote bridge "
+                "(cloudflared/ngrok); plain http is only allowed for loopback.",
             )
             return
     _set("mac_bridge_url", url)

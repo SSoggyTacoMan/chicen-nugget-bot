@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from urllib.parse import urlparse
 
 MAX_SLACK_TEXT = 3900
 # A short reply should arrive as one message even when it has paragraphs.
@@ -383,3 +384,61 @@ def format_mrkdwn(text: str) -> str:
     return "".join(out)
 
 
+
+
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def check_http_url(
+    url: str,
+    *,
+    https_only: bool = False,
+    http_loopback_only: bool = False,
+) -> str | None:
+    """Return an error message when ``url`` is not a safe plain web URL, else None.
+
+    Only http(s) URLs with a host and no embedded credentials pass, so a
+    configured endpoint can never smuggle a ``file:``/``gopher:`` scheme or a
+    ``user:pass@host`` login into a request. ``https_only`` rejects plain http
+    outright; ``http_loopback_only`` allows plain http on loopback only (the
+    Mac bridge and the OAuth loopback redirect run there).
+    """
+    parsed = urlparse((url or "").strip())
+    host = (parsed.hostname or "").lower()
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not host
+        or parsed.username
+        or parsed.password
+    ):
+        return "must be a plain http(s) URL without embedded credentials"
+    if parsed.scheme == "http":
+        if https_only:
+            return "must use https"
+        if http_loopback_only and host not in _LOOPBACK_HOSTS:
+            return "plain http is only allowed for loopback; use https for remote hosts"
+    return None
+
+
+_GIT_SHORTHAND_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+_REPO_SHELL_META = (";", "&", "|", "`", "$", "\n")
+
+
+def check_repo_url(url: str) -> str | None:
+    """Syntactic check for a cloneable repo URL: ``owner/repo`` or an http(s) URL.
+
+    Mirrors what the clone tool accepts; the private-host check still happens
+    at clone time, where DNS is available.
+    """
+    raw = (url or "").strip()
+    if not raw:
+        return "repo_url is required"
+    if any(ch.isspace() for ch in raw):
+        return "must not contain whitespace"
+    if raw.startswith("-") or any(ch in raw for ch in _REPO_SHELL_META):
+        return "must not start with '-' or contain shell metacharacters"
+    if _GIT_SHORTHAND_RE.fullmatch(raw):
+        return None
+    if check_http_url(raw):
+        return "only 'owner/repo' or http(s) repository URLs are allowed"
+    return None

@@ -36,7 +36,15 @@ from bot.slack_api import (
     user_info,
 )
 from bot.utils import dice
-from bot.utils.text import display_name, escape_mrkdwn, extract_id, inline_code, redact_error
+from bot.utils.text import (
+    check_http_url,
+    check_repo_url,
+    display_name,
+    escape_mrkdwn,
+    extract_id,
+    inline_code,
+    redact_error,
+)
 from bot.utils.timeparse import parse_when
 from bot.utils.tz import tzinfo
 
@@ -86,6 +94,22 @@ FREE_TEXT_CONFIG_KEYS = frozenset(
         "welcome_ping",
         "welcome_thread_text",
     }
+)
+
+# Settings that hold a single endpoint URL or a URL list. "off" clears them
+# (storing the literal "false" would make request code treat it as a host).
+_URL_CONFIG_KEYS = frozenset(
+    {
+        "ai_router_base_url",
+        "google_redirect_uri",
+        "mac_bridge_url",
+        "repo_url",
+        "watch_urls",
+    }
+)
+
+_CLEAR_WORDS = frozenset(
+    {"none", "off", "false", "no", "disable", "disabled", "0", "clear", "-"}
 )
 
 _background_tasks: set[asyncio.Task] = set()
@@ -1382,6 +1406,55 @@ async def cmd_config(ack, command, client) -> None:
                     ephemeral=True,
                 )
                 return
+    elif key in {"ai_router_base_url", "mac_bridge_url", "google_redirect_uri"}:
+        # Endpoint URLs get a scheme/host sanity check at set time so a typo
+        # fails here instead of as a cryptic request error (or a key sent to
+        # a non-web scheme). Plain http is fine for the local router; the Mac
+        # bridge and the OAuth redirect allow it on loopback only.
+        if val_lower in _CLEAR_WORDS:
+            norm = ""
+        else:
+            err = check_http_url(
+                raw_val,
+                http_loopback_only=key in {"mac_bridge_url", "google_redirect_uri"},
+            )
+            if err:
+                await _say(client, command, f"`{key}` {err}.", ephemeral=True)
+                return
+            norm = raw_val.strip()
+    elif key == "watch_urls":
+        if val_lower in _CLEAR_WORDS:
+            norm = ""
+        else:
+            urls: list[str] = []
+            bad = ""
+            for token in re.split(r"[,\s]+", raw_val):
+                if not token:
+                    continue
+                err = check_http_url(token, https_only=True)
+                if err:
+                    bad = f"`{inline_code(str(token))}` {err}"
+                    break
+                if token not in urls:
+                    urls.append(token)
+            if bad:
+                await _say(
+                    client,
+                    command,
+                    f"`watch_urls`: {bad}. use comma-separated https links.",
+                    ephemeral=True,
+                )
+                return
+            norm = ",".join(urls)
+    elif key == "repo_url":
+        if val_lower in _CLEAR_WORDS:
+            norm = ""
+        else:
+            err = check_repo_url(raw_val)
+            if err:
+                await _say(client, command, f"`repo_url` {err}.", ephemeral=True)
+                return
+            norm = raw_val.strip()
     elif key in FREE_TEXT_CONFIG_KEYS:
         # Free-text settings: "off" means clear, not the word "false".
         norm = (
@@ -1532,6 +1605,13 @@ async def cmd_config(ack, command, client) -> None:
         except Exception:
             pass
         await _say(client, command, ":white_check_mark: daily digest enabled.", ephemeral=True)
+        return
+
+    if key in _URL_CONFIG_KEYS:
+        if norm:
+            await _say(client, command, f":white_check_mark: *{key}* set to `{inline_code(str(norm))}`.", ephemeral=True)
+        else:
+            await _say(client, command, f":white_check_mark: *{key}* cleared; back to the default.", ephemeral=True)
         return
 
     await _say(client, command, f":white_check_mark: updated *{key}* to `{inline_code(str(norm))}`.", ephemeral=True)
