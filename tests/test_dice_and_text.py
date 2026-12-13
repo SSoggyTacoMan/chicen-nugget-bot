@@ -372,3 +372,19 @@ def test_logging_filter_redacts_key_shaped_tokens(tmp_path):
     record2 = logging.LogRecord("t", logging.INFO, __file__, 1, "hello %s", ("world",), None)
     _RedactSecretsFilter().filter(record2)
     assert record2.getMessage() == "hello world"
+
+
+def test_format_mrkdwn_disarms_mentions_broadcasts_and_odd_schemes():
+    res = format_mrkdwn("ping <@U123> in <#C456> via <!channel> and <javascript:alert(1)>")
+    assert "&lt;@U123&gt;" in res
+    assert "&lt;#C456&gt;" in res
+    assert "@channel" in res  # broadcasts render as a harmless name, never a ping
+    assert "<!channel>" not in res
+    assert "&lt;javascript:alert(1)&gt;" in res
+    # web links survive
+    assert "<https://example.com|x>" in format_mrkdwn("see <https://example.com|x>")
+    assert "<mailto:a@b.c>" in format_mrkdwn("mail <mailto:a@b.c>")
+    # code spans render literally, so entities inside stay untouched
+    assert "`<@U123>`" in format_mrkdwn("run `<@U123>`")
+    # markdown links still convert
+    assert "<https://a.b|site>" in format_mrkdwn("[site](https://a.b)")

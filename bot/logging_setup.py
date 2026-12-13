@@ -35,10 +35,14 @@ def setup_logging() -> None:
 
     root = logging.getLogger()
     root.setLevel(logging.INFO)
-    root.addFilter(_RedactSecretsFilter())
+    # A logger-level filter never runs for records that propagate up from the
+    # module loggers, so the redaction backstop must live on the handlers,
+    # which see every record that is actually emitted.
+    redact = _RedactSecretsFilter()
 
     console = logging.StreamHandler()
     console.setFormatter(fmt)
+    console.addFilter(redact)
     root.addHandler(console)
 
     try:
@@ -49,6 +53,7 @@ def setup_logging() -> None:
             encoding="utf-8",
         )
         file.setFormatter(fmt)
+        file.addFilter(redact)
         root.addHandler(file)
     except OSError:
         pass  # console-only is fine

@@ -607,7 +607,7 @@ async def _decide(ack, body: dict[str, Any], client, approve: bool) -> None:
         await post(
             client,
             channel,
-            disarm_broadcasts(f"the approved action failed: {redact_error(str(exc))}"),
+            escape_mrkdwn(disarm_broadcasts(f"the approved action failed: {redact_error(str(exc))}")),
             thread_ts=result_thread,
         )
         await _update_card(client, channel, message_ts, "failed. nothing else ran.", token)

@@ -28,15 +28,33 @@ def test_setup_logging_is_idempotent_and_writes_a_file(tmp_path, monkeypatch):
         assert len(added) == 2
         assert logging_setup._CONFIGURED is True
         assert (tmp_path / "bot.log").exists()
-        # the secret-redacting filter is installed exactly once
-        assert len(root.filters) == filters_before + 1
+        # logger-level filters never run for propagated records, so the
+        # secret-redacting backstop must sit on every handler, not the root logger
+        assert len(root.filters) == filters_before
+        for handler in added:
+            assert any(
+                isinstance(f, logging_setup._RedactSecretsFilter)
+                for f in handler.filters
+            )
         logging_setup.setup_logging()
-        assert len(root.filters) == filters_before + 1
+        added_again = [h for h in root.handlers if h not in old_handlers]
+        assert len(added_again) == 2
+        for handler in added_again:
+            assert sum(
+                isinstance(f, logging_setup._RedactSecretsFilter)
+                for f in handler.filters
+            ) == 1
 
         logging.getLogger("bot.test").info("hello from the test")
         assert "hello from the test" in (tmp_path / "bot.log").read_text(
             encoding="utf-8"
         )
+        # a secret logged through a child logger is redacted in the file too
+        logging.getLogger("bot.test").warning("leak sk-abcdefgh12345678 here")
+        logged = (tmp_path / "bot.log").read_text(encoding="utf-8")
+        assert "sk-abcdefgh12345678" not in logged
+        assert "[redacted]" in logged
+        assert "leak" in logged
 
         logging_setup.setup_logging()
         assert len([handler for handler in root.handlers if handler not in old_handlers]) == 2

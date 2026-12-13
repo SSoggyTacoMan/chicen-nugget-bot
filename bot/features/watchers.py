@@ -358,13 +358,25 @@ def _save_seen(key: str, ids: list[str], seen: set[str]) -> None:
     runtime.db.kv_set(key, json.dumps((ids + list(seen))[:300]))
 
 
+def _safe_decode(payload: bytes, charset: str | None) -> str:
+    """Decode with the declared charset, falling back on unknown codecs.
+
+    RFC 2047 lets the sender pick any charset name; an unknown one raises
+    LookupError, which must not abort the whole watcher tick.
+    """
+    try:
+        return payload.decode(charset or "utf-8", errors="replace")
+    except LookupError:
+        return payload.decode("utf-8", errors="replace")
+
+
 def _decode_header(value: str | None) -> str:
     if not value:
         return ""
     parts = []
     for chunk, charset in email.header.decode_header(value):
         if isinstance(chunk, bytes):
-            parts.append(chunk.decode(charset or "utf-8", errors="replace"))
+            parts.append(_safe_decode(chunk, charset))
         else:
             parts.append(chunk)
     return " ".join(parts).strip()[:200]
@@ -377,12 +389,12 @@ def _email_snippet(message: Any, max_len: int = 300) -> str:
             if part.get_content_type() == "text/plain":
                 payload = part.get_payload(decode=True)
                 if payload:
-                    body = payload.decode(part.get_content_charset() or "utf-8", errors="replace")
+                    body = _safe_decode(payload, part.get_content_charset())
                     break
     else:
         payload = message.get_payload(decode=True)
         if payload:
-            body = payload.decode(message.get_content_charset() or "utf-8", errors="replace")
+            body = _safe_decode(payload, message.get_content_charset())
     return " ".join(body.split())[:max_len]
 
 

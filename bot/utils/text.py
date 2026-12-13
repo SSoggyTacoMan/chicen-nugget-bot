@@ -284,11 +284,47 @@ def disarm_broadcasts(text: str) -> str:
     return re.sub(r"<!(channel|everyone|here|subteam\^[A-Z0-9]+)(?:\|[^>]*)?>", r"@\1", text or "")
 
 
+_SLACK_ENTITY_RE = re.compile(r"<([^<>\n]*)>")
+_ENTITY_SCHEME_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*):")
+_BROADCAST_RE = re.compile(
+    r"!(channel|everyone|here|subteam\^[A-Z0-9]+)(?:\|[^>]*)?", re.IGNORECASE
+)
+_KEPT_SCHEMES = {"http", "https", "mailto"}
+
+
+def _disarm_entities(text: str) -> str:
+    """Neutralize Slack entities (mentions, broadcasts, odd-scheme links).
+
+    Model output can contain `<@U...>` / `<#C...>` / `<!...>` or
+    `<scheme:...>` pasted from a fetched page, and Slack would render those
+    as live mentions/links. Web links stay intact; code spans are protected
+    by the caller (they render literally).
+    """
+
+    def repl(match: re.Match[str]) -> str:
+        inner = match.group(1)
+        if inner.startswith("!"):
+            # same rendering as disarm_broadcasts: a harmless @name, never a ping
+            broadcast = _BROADCAST_RE.match(inner)
+            if broadcast:
+                return "@" + broadcast.group(1)
+            return "&lt;" + inner + "&gt;"
+        if inner.startswith(("@", "#")):
+            return "&lt;" + inner + "&gt;"
+        scheme = _ENTITY_SCHEME_RE.match(inner)
+        if scheme and scheme.group(1).lower() not in _KEPT_SCHEMES:
+            return "&lt;" + inner + "&gt;"
+        return match.group(0)
+
+    return _SLACK_ENTITY_RE.sub(repl, text)
+
+
 def format_mrkdwn(text: str) -> str:
     """Normalize common Markdown constructs (bold, links, headings, dashes) to Slack mrkdwn.
 
     Protects fenced code blocks and inline code spans from modification, strips
-    unsupported code block language tags, and auto-closes dangling code fences.
+    unsupported code block language tags, auto-closes dangling code fences, and
+    neutralizes mention/broadcast entities so pasted text cannot ping anyone.
     """
     if not text:
         return ""
@@ -316,6 +352,7 @@ def format_mrkdwn(text: str) -> str:
         t = re.sub(r"~~(.+?)~~", r"~\1~", t)
         t = re.sub(r"\[([^\]\n]+)\]\((https?://[^\)\s]+)\)", r"<\2|\1>", t)
         t = re.sub(r"(?m)^#{1,6}[ \t]+([^\n]+)$", r"*\1*", t)
+        t = _disarm_entities(t)
         out.append(t)
     return "".join(out)
 

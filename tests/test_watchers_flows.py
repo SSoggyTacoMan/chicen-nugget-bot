@@ -517,3 +517,18 @@ def test_fetch_message_skips_body_of_oversized_mail(monkeypatch):
     msg = watchers._fetch_message(SmallIMAP(), "2")
     assert msg is not None
     assert msg["Subject"] == "small"
+
+
+def test_decode_header_survives_an_unknown_charset():
+    # a raw RFC 2047 encoded word with a bogus charset: decoding the chunk
+    # with it would raise LookupError, the fallback must not
+    raw = "=?x-nonsense-codec?b?c3ViamVjdA==?="
+    out = watchers._decode_header(raw)
+    assert out == "subject"
+
+
+def test_email_snippet_survives_an_unknown_part_charset():
+    msg = email.message_from_bytes(
+        b"Content-Type: text/plain; charset=x-nonsense-codec\r\n\r\nhello body"
+    )
+    assert watchers._email_snippet(msg) == "hello body"
