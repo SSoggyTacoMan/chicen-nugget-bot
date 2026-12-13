@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import traceback
 from logging.handlers import RotatingFileHandler
 
 from bot.config import settings
@@ -19,6 +20,15 @@ class _RedactSecretsFilter(logging.Filter):
             return True
         record.msg = redact_secrets(message)
         record.args = ()
+        if record.exc_info:
+            # exc_info is formatted by the handler into a traceback; pre-format
+            # it redacted and cache it in exc_text, which the formatter prefers
+            try:
+                record.exc_text = redact_secrets(
+                    "".join(traceback.format_exception(*record.exc_info))
+                )
+            except Exception:  # noqa: BLE001
+                pass
         return True
 
 

@@ -104,3 +104,22 @@ def test_setup_logging_survives_an_unwritable_log_dir(tmp_path, monkeypatch):
             if handler not in root.handlers:
                 root.addHandler(handler)
         logging_setup._CONFIGURED = old_configured
+
+
+def test_logging_filter_redacts_exception_tracebacks(tmp_path):
+    import logging
+
+    from bot.logging_setup import _RedactSecretsFilter
+
+    try:
+        raise RuntimeError("provider said sk-abcdefgh12345678 loudly")
+    except RuntimeError:
+        import sys
+
+        record = logging.LogRecord(
+            "t", logging.ERROR, __file__, 1, "boom", (), sys.exc_info()
+        )
+    assert _RedactSecretsFilter().filter(record) is True
+    assert "sk-abcdefgh12345678" not in (record.exc_text or "")
+    assert "[redacted]" in (record.exc_text or "")
+    assert "provider said" in (record.exc_text or "")

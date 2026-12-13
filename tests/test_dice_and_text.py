@@ -388,3 +388,25 @@ def test_format_mrkdwn_disarms_mentions_broadcasts_and_odd_schemes():
     assert "`<@U123>`" in format_mrkdwn("run `<@U123>`")
     # markdown links still convert
     assert "<https://a.b|site>" in format_mrkdwn("[site](https://a.b)")
+
+
+def test_chunk_text_never_cuts_inside_an_inline_code_span():
+    from bot.utils.text import chunk_text
+
+    # a mention inside a code span is intentional literal text; splitting there
+    # would move it into plain prose of another chunk
+    body = "a" * 3800 + " `<@U999>` " + "b" * 3800
+    chunks = chunk_text(body, limit=3900)
+    assert sum(len(c) for c in chunks) >= len(body.strip())
+    for chunk in chunks:
+        # every chunk must have balanced backticks
+        assert chunk.count("`") % 2 == 0, chunk[:80]
+
+
+def test_disarm_mentions_can_strip_links_but_keeps_label():
+    from bot.utils.text import disarm_mentions
+
+    assert "<https://x.example|click>" in disarm_mentions("see <https://x.example|click>")
+    out = disarm_mentions("see <https://x.example|click> and <https://y.example>", keep_links=False)
+    assert "click" in out and "https://y.example" in out
+    assert "<https://" not in out

@@ -12,6 +12,7 @@ the one-shot bypass.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import uuid
@@ -285,8 +286,25 @@ def _timeout_minutes(db: Any) -> int:
     return max(1, min(60, value))
 
 
+def _args_fingerprint(args: dict[str, Any]) -> str:
+    """Short sha256 of the exact args that will execute, shown on the card.
+
+    The card truncates long args for display; the fingerprint lets the
+    approver see that the executed payload is a specific, identifiable one.
+    """
+    blob = json.dumps(args, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+
 def _card_blocks(
-    *, tool_name: str, reason: str, summary: str, args: dict[str, Any], user_id: str, minutes: int
+    *,
+    tool_name: str,
+    reason: str,
+    summary: str,
+    args: dict[str, Any],
+    user_id: str,
+    minutes: int,
+    fingerprint: str = "",
 ) -> list[dict[str, Any]]:
     # args render as plain_text, which Slack does not parse as mrkdwn, so no
     # escaping is needed here; disarm anyway in case that ever changes
@@ -322,7 +340,10 @@ def _card_blocks(
             "elements": [
                 {
                     "type": "mrkdwn",
-                    "text": f"only the requester or owner can approve · expires in {minutes}m",
+                    "text": (
+                        f"only the requester or owner can approve · expires in {minutes}m"
+                        + (f" · args sha256:{fingerprint}" if fingerprint else "")
+                    ),
                 }
             ],
         },
@@ -423,6 +444,7 @@ async def maybe_require_approval(
             args=visible_args,
             user_id=str(getattr(ctx, "user_id", "") or ""),
             minutes=minutes,
+            fingerprint=_args_fingerprint(stored_args),
         ),
         token,
     )
@@ -430,7 +452,9 @@ async def maybe_require_approval(
         response = await post(
             client,
             card_channel,
-            f"approval needed: {summary}",
+            # fallback text is parsed as mrkdwn in notifications, so keep it
+            # generic; the blocks carry the (disarmed) details
+            "approval needed — open the card to review and approve",
             blocks=blocks,
             thread_ts=card_thread,
         )

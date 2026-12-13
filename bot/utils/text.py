@@ -29,6 +29,16 @@ def chunk_text(text: str, limit: int = MAX_SLACK_TEXT) -> list[str]:
             cut = window.rfind(" ")
         if cut < limit // 2:
             cut = limit
+        # Never cut inside an inline code span: a mention that format_mrkdwn
+        # intentionally leaves inside `...` must not end up in the plain prose
+        # of another chunk and ping.
+        if remaining[:cut].count("`") % 2 == 1:
+            closing = remaining.find("`", cut)
+            opening = remaining.rfind("`", 0, cut)
+            if closing != -1 and closing - cut <= limit // 2:
+                cut = closing + 1
+            elif opening > limit // 2:
+                cut = opening
         # No rstrip/lstrip here: dropping the separator at the cut would merge
         # words if chunks are ever rejoined ("word" + "word" -> "wordword").
         # Trailing whitespace in a posted message is harmless.
@@ -292,13 +302,13 @@ _BROADCAST_RE = re.compile(
 _KEPT_SCHEMES = {"http", "https", "mailto"}
 
 
-def _disarm_entities(text: str) -> str:
+def _disarm_entities(text: str, *, keep_links: bool = True) -> str:
     """Neutralize Slack entities (mentions, broadcasts, odd-scheme links).
 
     Model output can contain `<@U...>` / `<#C...>` / `<!...>` or
     `<scheme:...>` pasted from a fetched page, and Slack would render those
-    as live mentions/links. Web links stay intact; code spans are protected
-    by the caller (they render literally).
+    as live mentions/links. Web links stay intact unless keep_links is off;
+    code spans are protected by the caller (they render literally).
     """
 
     def repl(match: re.Match[str]) -> str:
@@ -312,21 +322,27 @@ def _disarm_entities(text: str) -> str:
         if inner.startswith(("@", "#")):
             return "&lt;" + inner + "&gt;"
         scheme = _ENTITY_SCHEME_RE.match(inner)
-        if scheme and scheme.group(1).lower() not in _KEPT_SCHEMES:
-            return "&lt;" + inner + "&gt;"
+        if scheme:
+            if scheme.group(1).lower() not in _KEPT_SCHEMES:
+                return "&lt;" + inner + "&gt;"
+            if not keep_links:
+                # keep the visible label (or the bare url), drop the link syntax
+                label = inner.split("|", 1)[1] if "|" in inner else inner
+                return label
         return match.group(0)
 
     return _SLACK_ENTITY_RE.sub(repl, text)
 
 
-def disarm_mentions(text: str) -> str:
+def disarm_mentions(text: str, *, keep_links: bool = True) -> str:
     """Neutralize Slack mention/link entities in stored or model text.
 
     `<@U...>` / `<#C...>` become entity-escaped literals, `<!channel>`
-    renders as `@channel`; web links are kept. Code spans are not special
-    here — callers that protect them run this per prose token.
+    renders as `@channel`; web links are kept unless keep_links is off.
+    Code spans are not special here — callers that protect them run this
+    per prose token.
     """
-    return _disarm_entities(text or "")
+    return _disarm_entities(text or "", keep_links=keep_links)
 
 
 def format_mrkdwn(text: str) -> str:

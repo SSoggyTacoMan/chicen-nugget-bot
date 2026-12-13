@@ -73,7 +73,7 @@ async def build_morning() -> str | None:
             user_id=runtime.settings.owner_user_id or None,
         )
         if text and text.strip():
-            return disarm_mentions(disarm_broadcasts(text.strip()))
+            return disarm_mentions(disarm_broadcasts(text.strip()), keep_links=False)
     return "morning:\n" + "\n".join(f"• {fact}" for fact in facts)
 
 
