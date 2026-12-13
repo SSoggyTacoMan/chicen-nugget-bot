@@ -18,7 +18,7 @@ from bot.db import iso, utcnow
 from bot.features.access import admin_channel_id
 from bot.runtime import runtime
 from bot.slack_api import all_channels, post, post_ephemeral, update
-from bot.utils.text import escape_mrkdwn, disarm_broadcasts, extract_id
+from bot.utils.text import escape_mrkdwn, disarm_broadcasts, disarm_mentions, extract_id
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +128,7 @@ async def _apply(
     posted = await post(
         client,
         channel,
-        disarm_broadcasts(text),
+        disarm_mentions(disarm_broadcasts(text)),
         unfurl_links=False,
     )
     new_ts = posted.get("ts") if isinstance(posted, dict) else None

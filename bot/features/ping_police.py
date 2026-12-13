@@ -34,7 +34,7 @@ from bot.features import mutes
 from bot.features.bans import is_banned
 from bot.runtime import runtime
 from bot.slack_api import error_code, post_ephemeral, usergroup_members
-from bot.utils.text import disarm_broadcasts, inline_code, redact_error
+from bot.utils.text import disarm_broadcasts, disarm_mentions, inline_code, redact_error
 
 logger = logging.getLogger(__name__)
 
@@ -144,7 +144,7 @@ def resolve_message(message: str | None, target: str) -> str:
 
 def render_warning(message: str | None, target: str, count: int | None) -> str:
     count_text = f"{count:,}" if count is not None else "lots of"
-    text = disarm_broadcasts(resolve_message(message, target)).replace(COUNT, count_text)
+    text = disarm_mentions(disarm_broadcasts(resolve_message(message, target))).replace(COUNT, count_text)
     if target != CHANNEL_TARGET:
         text += f" (<!subteam^{target}>)"
     return text

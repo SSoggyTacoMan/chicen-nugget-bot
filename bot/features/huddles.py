@@ -16,7 +16,7 @@ import httpx
 
 from bot.runtime import runtime
 from bot.slack_api import post_ephemeral, user_info
-from bot.utils.text import disarm_broadcasts, escape_mrkdwn, redact_error
+from bot.utils.text import disarm_broadcasts, disarm_mentions, escape_mrkdwn, redact_error
 from bot.utils.tz import tzinfo
 
 logger = logging.getLogger(__name__)
@@ -278,7 +278,7 @@ async def cmd_huddle(ack, command, client) -> None:
         client,
         channel,
         user,
-        f"{header}\n{disarm_broadcasts(summary)}"[:MAX_RESULT_CHARS],
+        f"{header}\n{disarm_mentions(disarm_broadcasts(summary))}"[:MAX_RESULT_CHARS],
     )
 
 

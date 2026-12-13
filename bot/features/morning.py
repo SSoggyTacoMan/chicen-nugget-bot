@@ -8,7 +8,7 @@ import httpx
 
 from bot import almanac, weather
 from bot.runtime import runtime
-from bot.utils.text import disarm_broadcasts, escape_mrkdwn
+from bot.utils.text import disarm_broadcasts, disarm_mentions, escape_mrkdwn
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +73,7 @@ async def build_morning() -> str | None:
             user_id=runtime.settings.owner_user_id or None,
         )
         if text and text.strip():
-            return disarm_broadcasts(text.strip())
+            return disarm_mentions(disarm_broadcasts(text.strip()))
     return "morning:\n" + "\n".join(f"• {fact}" for fact in facts)
 
 

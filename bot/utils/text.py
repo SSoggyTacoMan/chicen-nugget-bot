@@ -319,6 +319,16 @@ def _disarm_entities(text: str) -> str:
     return _SLACK_ENTITY_RE.sub(repl, text)
 
 
+def disarm_mentions(text: str) -> str:
+    """Neutralize Slack mention/link entities in stored or model text.
+
+    `<@U...>` / `<#C...>` become entity-escaped literals, `<!channel>`
+    renders as `@channel`; web links are kept. Code spans are not special
+    here — callers that protect them run this per prose token.
+    """
+    return _disarm_entities(text or "")
+
+
 def format_mrkdwn(text: str) -> str:
     """Normalize common Markdown constructs (bold, links, headings, dashes) to Slack mrkdwn.
 

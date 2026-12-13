@@ -18,7 +18,7 @@ import httpx
 from slack_sdk.errors import SlackApiError
 
 from bot.slack_api import _download_capped, error_code, is_slack_file_url
-from bot.utils.text import disarm_broadcasts
+from bot.utils.text import disarm_broadcasts, disarm_mentions
 from bot.utils.text import inline_code
 
 logger = logging.getLogger(__name__)
@@ -234,7 +234,10 @@ async def create_canvas(
         # Slack rejects oversized canvas documents; clamp instead of failing.
         # Canvas markdown renders mentions, so broadcast pings are disarmed.
         body = markdown if len(markdown) <= MAX_CANVAS_MARKDOWN else markdown[: MAX_CANVAS_MARKDOWN - 1] + "…"
-        payload["document_content"] = {"type": "markdown", "markdown": disarm_broadcasts(body)}
+        payload["document_content"] = {
+            "type": "markdown",
+            "markdown": disarm_mentions(disarm_broadcasts(body)),
+        }
     try:
         if mode == "channel":
             if not channel_id:
@@ -258,7 +261,11 @@ def _disarm_changes(value: Any) -> Any:
     """Disarm broadcast mentions inside canvas change payloads (model text)."""
     if isinstance(value, dict):
         return {
-            key: (disarm_broadcasts(str(item)) if key == "markdown" else _disarm_changes(item))
+            key: (
+                disarm_mentions(disarm_broadcasts(str(item)))
+                if key == "markdown"
+                else _disarm_changes(item)
+            )
             for key, item in value.items()
         }
     if isinstance(value, list):

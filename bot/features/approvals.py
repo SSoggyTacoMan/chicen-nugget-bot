@@ -21,7 +21,7 @@ from typing import Any
 from bot.db import iso, utcnow
 from bot.runtime import runtime
 from bot.slack_api import post, post_ephemeral, update
-from bot.utils.text import disarm_broadcasts, escape_mrkdwn, redact_error
+from bot.utils.text import disarm_broadcasts, disarm_mentions, escape_mrkdwn, redact_error
 
 logger = logging.getLogger(__name__)
 
@@ -391,7 +391,7 @@ async def maybe_require_approval(
     visible_args = dict(args) if isinstance(args, dict) else {}
     # Never trust or display a model-supplied value for the internal key.
     visible_args.pop("__conversation", None)
-    summary = disarm_broadcasts(_summary(name, visible_args))
+    summary = disarm_mentions(disarm_broadcasts(_summary(name, visible_args)))
     stored_args = dict(visible_args)
     conversation = str(getattr(ctx, "conversation", "") or "")
     if conversation:

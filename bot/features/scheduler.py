@@ -12,7 +12,7 @@ from bot.features.stats import build_digest
 from bot.reminders import create_reminder, dm_target
 from bot.runtime import runtime
 from bot.slack_api import post
-from bot.utils.text import disarm_broadcasts, redact_error
+from bot.utils.text import disarm_broadcasts, disarm_mentions, redact_error
 from bot.utils.timeparse import next_occurrence, parse_when
 from bot.utils.tz import tzinfo
 
@@ -415,7 +415,7 @@ async def _deliver(reminder: dict) -> bool:
     else:
         # reminder text is user-written and lands in a channel; never let it
         # broadcast-ping everyone on delivery
-        text = disarm_broadcasts(reminder["text"])
+        text = disarm_mentions(disarm_broadcasts(reminder["text"]))
 
     target = reminder["target"]
     delivered = False
