@@ -12,6 +12,7 @@ router's `/systemone` route (see `bot.ai.providers.jev_fallbacks`).
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import time
@@ -143,6 +144,10 @@ def _cooldown_for(status: int, retry_after: str | None) -> float:
     return _COOLDOWN_SECONDS.get(status, 0.0)
 
 
+# a fallback endpoint is owner-configured, but cap its response anyway
+MAX_JEV_RESPONSE_BYTES = 1_000_000
+
+
 @dataclass(frozen=True)
 class _Target:
     url: str
@@ -244,24 +249,31 @@ class Jev:
         }
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
-                response = await client.post(target.url, headers=headers, json=body)
-            if response.status_code != 200:
-                if _cooldown_for(response.status_code, None) > 0:
-                    self._pause(
-                        target,
-                        response.status_code,
-                        response.headers.get("retry-after"),
-                        response.text,
-                    )
+                # stream the POST so a hostile fallback cannot make the bot
+                # buffer an unbounded body
+                async with client.stream(
+                    "POST", target.url, headers=headers, json=body
+                ) as response:
+                    status = response.status_code
+                    retry_after = response.headers.get("retry-after")
+                    buf = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        buf.extend(chunk)
+                        if len(buf) > MAX_JEV_RESPONSE_BYTES:
+                            break
+            text = bytes(buf).decode("utf-8", errors="replace")
+            if status != 200:
+                if _cooldown_for(status, None) > 0:
+                    self._pause(target, status, retry_after, text)
                 else:
                     logger.warning(
                         "jev %s returned %s: %s",
                         target.model,
-                        response.status_code,
-                        redact_error(response.text, 200),
+                        status,
+                        redact_error(text, 200),
                     )
                 return None
-            payload = response.json()
+            payload = json.loads(text) if text else {}
             if target in self._tripped:
                 self._tripped.discard(target)
                 self._paused.pop(target, None)

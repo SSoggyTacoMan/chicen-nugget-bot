@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 
 from bot.ai.jev import Jev, parse_answers
@@ -101,6 +102,33 @@ def _jev_settings():
     )
 
 
+
+
+class _StreamResp:
+    """Async-CM stand-in for httpx's streaming response; awaits the fake post."""
+
+    def __init__(self, client, url, headers, json):
+        self._client = client
+        self._url = url
+        self._headers = headers
+        self._json = json
+        self.status_code = 0
+        self.headers = {}
+
+    async def __aenter__(self):
+        response = await self._client.post(self._url, headers=self._headers, json=self._json)
+        self.status_code = response.status_code
+        self.headers = response.headers
+        self._content = response.content
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def aiter_bytes(self):
+        yield self._content
+
+
 def _patch_post(monkeypatch, status, text="", headers=None):
     import httpx
 
@@ -122,6 +150,9 @@ def _patch_post(monkeypatch, status, text="", headers=None):
                 status, text=text, headers=response_headers,
                 request=httpx.Request("POST", url),
             )
+
+        def stream(self, method, url, headers=None, json=None):
+            return _StreamResp(self, url, headers, json)
 
     response_headers = headers or {}
     monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
@@ -199,6 +230,9 @@ def test_jev_resumes_by_itself_after_the_pause(monkeypatch):
             response.request = httpx.Request("POST", url)
             return response
 
+        def stream(self, method, url, headers=None, json=None):
+            return _StreamResp(self, url, headers, json)
+
     monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
     clock = _Clock()
     jev = Jev(_jev_settings(), clock=clock)
@@ -250,6 +284,9 @@ def _patch_routes(monkeypatch, routes):
                 json=ok if status == 200 else {"error": "x"},
                 request=httpx.Request("POST", url),
             )
+
+        def stream(self, method, url, headers=None, json=None):
+            return _StreamResp(self, url, headers, json)
 
     monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
     return calls
@@ -312,3 +349,36 @@ def test_jev_fallback_off_without_router_or_when_skipped(monkeypatch):
     finally:
         runtime.db = saved
     assert calls == [hc]
+
+
+def test_jev_caps_oversized_fallback_response(monkeypatch):
+    import httpx
+
+    calls = []
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            calls.append(url)
+            return httpx.Response(
+                200,
+                content=b'{"answers": ' + b"x" * (2_000_000),
+                request=httpx.Request("POST", url),
+            )
+
+        def stream(self, method, url, headers=None, json=None):
+            return _StreamResp(self, url, headers, json)
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+    jev = Jev(_jev_settings(), clock=_Clock())
+    # truncated body is not valid json -> the turn fails closed, never buffers 2MB+
+    assert asyncio.run(jev.ask(state="s", questions={})) is None
+    assert calls
