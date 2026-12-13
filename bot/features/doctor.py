@@ -218,10 +218,11 @@ async def cmd_doctor(ack, command, client) -> None:
                         )
                         push = "write" if permissions.get("push") else "read"
                         lines.append(
-                            f"{ok} github: @{login}, {repo} ({push})"
+                            f"{ok} github: @{escape_mrkdwn(str(login))}, "
+                            f"{escape_mrkdwn(str(repo))} ({push})"
                         )
                     else:
-                        lines.append(f"{ok} github: @{login}, no repo set")
+                        lines.append(f"{ok} github: @{escape_mrkdwn(str(login))}, no repo set")
         except Exception as exc:  # noqa: BLE001
             lines.append(f"{warn} github: {escape_mrkdwn(str(exc))}")
 

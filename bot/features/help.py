@@ -72,8 +72,8 @@ def _faq_text(entries: list[dict[str, Any]]) -> str:
         return "none"
     lines = []
     for index, entry in enumerate(entries, 1):
-        question = " ".join((entry.get("question") or "").split())[:500]
-        answer = " ".join((entry.get("answer") or "").split())[:1200]
+        question = disarm_mentions(" ".join((entry.get("question") or "").split())[:500])
+        answer = disarm_mentions(" ".join((entry.get("answer") or "").split())[:1200])
         lines.append(f"[{index}] Q: {question}\nA: {answer}")
     return "\n\n".join(lines)
 
