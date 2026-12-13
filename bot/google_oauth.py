@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 import httpx
 
 from bot.integrations import google_credentials
+from bot.utils.text import redact_error
 
 logger = logging.getLogger(__name__)
 
@@ -223,12 +224,15 @@ async def _token_request(payload: dict[str, str]) -> dict[str, Any]:
         async with httpx.AsyncClient(timeout=20) as http:
             response = await http.post(GOOGLE_TOKEN_URL, data=payload)
     except Exception as exc:
-        raise GoogleOAuthError(f"could not reach Google: {exc}") from exc
+        # httpx errors can embed the request URL; never echo it raw
+        raise GoogleOAuthError(f"could not reach Google: {redact_error(str(exc), 160)}") from exc
     if response.status_code != 200:
         detail = ""
         try:
             body = response.json()
-            detail = str(body.get("error_description") or body.get("error") or "")
+            detail = redact_error(
+                str(body.get("error_description") or body.get("error") or ""), 200
+            )
         except Exception:  # noqa: BLE001
             # never log the raw body: it could echo a secret sent in the request
             detail = ""
@@ -387,7 +391,7 @@ async def check_apis(access_token: str) -> dict[str, dict[str, Any]]:
                     results[name] = {
                         "ok": False,
                         "status": 0,
-                        "hint": f"could not reach Google ({exc})",
+                        "hint": f"could not reach Google ({redact_error(str(exc), 160)})",
                         "url": "",
                     }
                     continue
@@ -417,7 +421,7 @@ async def check_apis(access_token: str) -> dict[str, dict[str, Any]]:
                     "url": fix,
                 }
     except Exception as exc:  # noqa: BLE001
-        raise GoogleOAuthError(f"Google API check failed: {exc}") from exc
+        raise GoogleOAuthError(f"Google API check failed: {redact_error(str(exc), 160)}") from exc
     return results
 
 

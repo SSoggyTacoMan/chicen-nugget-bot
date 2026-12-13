@@ -1255,7 +1255,7 @@ async def _complete_google_code(client, user_id: str, raw: str) -> str:
     ]
     broken = [(name, check) for name, check in checks.items() if not check.get("ok")]
 
-    who = f" as {email}" if email else ""
+    who = f" as {escape_mrkdwn(str(email))}" if email else ""
     lines = [f"google workspace connected{who}."]
     summary = " · ".join(
         f"{API_SHORT_LABELS.get(name, name)} {'works' if check.get('ok') else 'failed'}"
@@ -1265,9 +1265,10 @@ async def _complete_google_code(client, user_id: str, raw: str) -> str:
         lines.append(summary + ".")
     for name, check in broken:
         label = API_LABELS.get(name, name)
-        hint = check.get("hint") or "the check failed"
-        fix = check.get("url") or ""
-        lines.append(f"• {label}: {hint}." + (f" enable it: {fix}" if fix else ""))
+        # hint can carry Google's raw error message; escape before it is posted
+        hint = escape_mrkdwn(str(check.get("hint") or "the check failed"))
+        fix = escape_mrkdwn(str(check.get("url") or ""))
+        lines.append(f"• {escape_mrkdwn(str(label))}: {hint}." + (f" enable it: {fix}" if fix else ""))
 
     missing = [
         label
