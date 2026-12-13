@@ -310,8 +310,10 @@ async def _url_up(url: str, timeout: int) -> bool:
             timeout=timeout,
             follow_redirects=True,
         ) as http:
-            response = await http.get(url)
-        return response.status_code < 400
+            # Read response headers only: a status check never needs the
+            # body, and a watched page can be many gigabytes.
+            async with http.stream("GET", url) as resp:
+                return resp.status_code < 400
     except Exception:  # noqa: BLE001
         return False
 
