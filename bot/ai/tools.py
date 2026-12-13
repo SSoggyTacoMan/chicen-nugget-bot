@@ -27,7 +27,8 @@ import tempfile
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, time as dt_time, timedelta
+from datetime import datetime, timedelta
+from datetime import time as dt_time
 from email.message import EmailMessage
 from email.utils import parseaddr
 from html.parser import HTMLParser
@@ -38,8 +39,19 @@ from urllib.parse import quote, unquote, urlencode, urlparse
 import httpx
 from slack_sdk.web.async_client import AsyncWebClient
 
-from bot import almanac, ambient, emoji_export, emoji_upload, freedom, games, image_access, integrations, lastfm, message_stats, slack_canvas
-from bot.features import ai_tasks
+from bot import (
+    almanac,
+    ambient,
+    emoji_export,
+    emoji_upload,
+    freedom,
+    games,
+    image_access,
+    integrations,
+    lastfm,
+    message_stats,
+    slack_canvas,
+)
 from bot.ai import images, tts
 from bot.ai.browser import BrowserError, BrowserManager
 from bot.ai.gate import IMAGE_CHECK_DOWN, Gate
@@ -59,8 +71,8 @@ from bot.api_keys import (
 )
 from bot.boi_delivery import boi_customization
 from bot.config import Settings
-from bot.identity import assistant_name
 from bot.db import Database
+from bot.features import ai_tasks
 from bot.features.nuggets import EIGHT_BALL_ANSWERS, random_fact
 from bot.features.stats import (
     collect_system_diagnostics,
@@ -68,6 +80,7 @@ from bot.features.stats import (
     format_system_diagnostics,
 )
 from bot.google_oauth import google_access_token
+from bot.identity import assistant_name
 from bot.owner_posting import deactivate_owner_posting
 from bot.reminders import confirmation_text, create_reminder, dm_target, reminder_line
 from bot.runtime import runtime
@@ -84,15 +97,22 @@ from bot.slack_api import (
     is_private_host,
     is_slack_file_url,
     post,
+    public_http,
     react,
     slack_host_filter,
-    public_http,
     user_display,
     user_info,
 )
 from bot.utils import dice
 from bot.utils.proc import communicate_capped
-from bot.utils.text import disarm_broadcasts, escape_mrkdwn, extract_id, format_mrkdwn, inline_code, redact_error
+from bot.utils.text import (
+    disarm_broadcasts,
+    escape_mrkdwn,
+    extract_id,
+    format_mrkdwn,
+    inline_code,
+    redact_error,
+)
 from bot.utils.timeparse import format_when, parse_when
 from bot.utils.tz import tzinfo
 
@@ -590,7 +610,7 @@ def _sync_imap_op(
     try:
         client = imaplib.IMAP4_SSL(host, port, timeout=15)
     except Exception as exc:
-        return _error(f"failed to connect to imap server {host}:{port}: {exc}")
+        return _error(f"failed to connect to imap server {host}:{port}: {redact_error(str(exc), 160)}")
 
     try:
         typ, _ = client.login(user, password)
@@ -3163,7 +3183,7 @@ class Toolbox:
             return await handler(args, ctx)
         except Exception as exc:
             logger.exception("tool %s failed", name)
-            return _error(f"tool failed: {exc}")
+            return _error(f"tool failed: {redact_error(str(exc), 160)}")
 
     # ------------------------------------------------------------------ tools
     def _canvas_token(self, ctx: ToolContext) -> str:
@@ -3475,7 +3495,7 @@ class Toolbox:
             return await run_subagent(agent, self, kind=kind, task=task, ctx=ctx)
         except Exception as exc:  # noqa: BLE001 - a helper failure is not the turn
             logger.exception("delegate failed")
-            return _error(f"delegated helper failed: {exc}")
+            return _error(f"delegated helper failed: {redact_error(str(exc), 160)}")
 
     async def _tool_submit_feedback(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_owner(ctx):
@@ -3497,7 +3517,7 @@ class Toolbox:
                 body=body[:4000],
             )
         except Exception as exc:  # noqa: BLE001
-            return _error(f"could not save feedback: {exc}")
+            return _error(f"could not save feedback: {redact_error(str(exc), 160)}")
         return _json({"logged": kind, "id": feedback_id})
 
     async def _tool_find_tools(self, args: dict[str, Any], ctx: ToolContext) -> str:
@@ -4162,7 +4182,7 @@ class Toolbox:
                     http, url, 5 * 1024 * 1024
                 )
         except Exception as exc:  # noqa: BLE001
-            return _error(f"couldn't download that profile picture: {exc}")
+            return _error(f"couldn't download that profile picture: {redact_error(str(exc), 160)}")
         if status != 200 or not content:
             return _error(f"couldn't download that profile picture (HTTP {status})")
         mime = _sniff_image_mime(content)
@@ -4193,7 +4213,7 @@ class Toolbox:
                     "white_check_mark",
                 )
         except Exception as exc:  # noqa: BLE001
-            return _error(f"failed to upload the profile picture: {exc}")
+            return _error(f"failed to upload the profile picture: {redact_error(str(exc), 160)}")
         return (
             f"posted <@{user_id}>'s profile picture in the conversation and marked "
             "the request with a checkmark. the image and checkmark are already "
@@ -4897,7 +4917,7 @@ class Toolbox:
                     note_file.unlink()
                     deleted_items.append("a notes file")
                 except OSError as exc:
-                    return _error(f"failed to delete notes/{topic}.md: {exc}")
+                    return _error(f"failed to delete notes/{topic}.md: {redact_error(str(exc), 160)}")
             note_count = ctx.db.delete_notes_for_topic(topic)
             if note_count:
                 deleted_items.append(f"{note_count} database notes")
@@ -5008,7 +5028,7 @@ class Toolbox:
                     }
                 )
             except Exception as exc:  # noqa: BLE001
-                return _error(f"failed to get status: {exc}")
+                return _error(f"failed to get status: {redact_error(str(exc), 160)}")
         if action == "set":
             text = str(args.get("text") or "").strip()
             emoji = str(args.get("emoji") or "").strip()
@@ -5032,7 +5052,7 @@ class Toolbox:
                 await ctx.user_client.users_profile_set(profile=profile)
                 return f"updated Slack status: {emoji} {text}".strip()
             except Exception as exc:  # noqa: BLE001
-                return _error(f"failed to set status: {exc}")
+                return _error(f"failed to set status: {redact_error(str(exc), 160)}")
         if action == "clear":
             try:
                 await ctx.user_client.users_profile_set(
@@ -5040,7 +5060,7 @@ class Toolbox:
                 )
                 return "cleared Slack status."
             except Exception as exc:  # noqa: BLE001
-                return _error(f"failed to clear status: {exc}")
+                return _error(f"failed to clear status: {redact_error(str(exc), 160)}")
         return _error(f"unknown slack_status action: {action}")
 
     async def _tool_slack_dnd(self, args: dict[str, Any], ctx: ToolContext) -> str:
@@ -5061,7 +5081,7 @@ class Toolbox:
                     }
                 )
             except Exception as exc:  # noqa: BLE001
-                return _error(f"failed to get dnd info: {exc}")
+                return _error(f"failed to get dnd info: {redact_error(str(exc), 160)}")
         if action == "snooze":
             try:
                 minutes = _int_arg(args, "minutes", 0, 0, 10080)
@@ -5073,13 +5093,13 @@ class Toolbox:
                 await ctx.user_client.dnd_setSnooze(num_minutes=minutes)
                 return f"snoozed notifications for {minutes} minute(s)."
             except Exception as exc:  # noqa: BLE001
-                return _error(f"failed to set snooze: {exc}")
+                return _error(f"failed to set snooze: {redact_error(str(exc), 160)}")
         if action == "end":
             try:
                 await ctx.user_client.dnd_endSnooze()
                 return "ended DND snooze."
             except Exception as exc:  # noqa: BLE001
-                return _error(f"failed to end snooze: {exc}")
+                return _error(f"failed to end snooze: {redact_error(str(exc), 160)}")
         return _error(f"unknown slack_dnd action: {action}")
 
     async def _tool_slack_react(self, args: dict[str, Any], ctx: ToolContext) -> str:
@@ -6093,7 +6113,7 @@ class Toolbox:
                             http, url, 20 * 1024 * 1024, headers=download_headers
                         )
                 except Exception as exc:  # noqa: BLE001
-                    return _error(f"could not download that file: {exc}")
+                    return _error(f"could not download that file: {redact_error(str(exc), 160)}")
                 if status != 200 or not body:
                     return _error(f"could not download that file (HTTP {status})")
                 if _looks_like_html(body, resp_headers):
@@ -7362,7 +7382,7 @@ class Toolbox:
                 content = (data.get("choices") or [{}])[0].get("message", {}).get("content", "")
                 return _json({"query": query, "answer": content})
         except Exception as exc:  # noqa: BLE001
-            return _error(f"web search failed: {exc}")
+            return _error(f"web search failed: {redact_error(str(exc), 160)}")
 
     async def _tool_generate_image(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not image_access.can_generate(ctx.settings, ctx.db, ctx.user_id):
@@ -7390,7 +7410,7 @@ class Toolbox:
         try:
             image_bytes, mime = await _generate_image(prompt, ratio)
         except Exception as exc:  # noqa: BLE001
-            return _error(f"image generation failed: {exc}")
+            return _error(f"image generation failed: {redact_error(str(exc), 160)}")
         cfg = images.imagine_config(ctx.settings, ctx.db)
         if runtime.budget is not None:
             runtime.budget.record(
@@ -7412,7 +7432,7 @@ class Toolbox:
             )
             return f"image successfully generated and uploaded to conversation for: {prompt}"
         except Exception as exc:  # noqa: BLE001
-            return _error(f"failed to upload image: {exc}")
+            return _error(f"failed to upload image: {redact_error(str(exc), 160)}")
 
     async def _tool_speak(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_owner(ctx):
@@ -7445,7 +7465,7 @@ class Toolbox:
         except tts.TTSError as exc:
             return _error(_tts_error(exc))
         except Exception as exc:  # noqa: BLE001
-            return _error(f"voice generation failed: {exc}")
+            return _error(f"voice generation failed: {redact_error(str(exc), 160)}")
 
         if runtime.budget is not None:
             runtime.budget.record(
@@ -7464,7 +7484,7 @@ class Toolbox:
                 title="voice clip",
             )
         except Exception as exc:  # noqa: BLE001
-            return _error(f"failed to upload voice clip: {exc}")
+            return _error(f"failed to upload voice clip: {redact_error(str(exc), 160)}")
         return f"voice clip uploaded ({len(clipped)} characters spoken)"
 
     async def _tool_make_chart(self, args: dict[str, Any], ctx: ToolContext) -> str:
@@ -7542,7 +7562,7 @@ class Toolbox:
             fig.savefig(buf, format="png")
             plt.close(fig)
         except Exception as exc:  # noqa: BLE001
-            return _error(f"chart rendering failed: {exc}")
+            return _error(f"chart rendering failed: {redact_error(str(exc), 160)}")
 
         try:
             await ctx.client.files_upload_v2(
@@ -7553,7 +7573,7 @@ class Toolbox:
                 initial_comment=f":bar_chart: {escape_mrkdwn(title)}" if title else ":bar_chart: chart",
             )
         except Exception as exc:  # noqa: BLE001
-            return _error(f"failed to upload chart: {exc}")
+            return _error(f"failed to upload chart: {redact_error(str(exc), 160)}")
         return f"chart uploaded ({kind})" + (f": {title}" if title else "")
 
     async def _tool_make_deck(self, args: dict[str, Any], ctx: ToolContext) -> str:
@@ -7599,7 +7619,7 @@ class Toolbox:
             buf = io.BytesIO()
             prs.save(buf)
         except Exception as exc:  # noqa: BLE001
-            return _error(f"deck build failed: {exc}")
+            return _error(f"deck build failed: {redact_error(str(exc), 160)}")
 
         try:
             await ctx.client.files_upload_v2(
@@ -7610,7 +7630,7 @@ class Toolbox:
                 initial_comment=f":bar_chart: {escape_mrkdwn(title)} ({len(raw_slides) + 1} slides)",
             )
         except Exception as exc:  # noqa: BLE001
-            return _error(f"failed to upload deck: {exc}")
+            return _error(f"failed to upload deck: {redact_error(str(exc), 160)}")
         return f"deck uploaded: {title} ({len(raw_slides) + 1} slides)"
 
     async def _tool_add_emoji(self, args: dict[str, Any], ctx: ToolContext) -> str:
@@ -7893,7 +7913,7 @@ class Toolbox:
             return _error(str(exc))
         except Exception as exc:
             logger.exception("emoji export delivery failed")
-            return _error(f"couldn't send the emoji export: {exc}")
+            return _error(f"couldn't send the emoji export: {redact_error(str(exc), 160)}")
 
         where = (
             "this dm"
@@ -7947,7 +7967,7 @@ class Toolbox:
                 resp.raise_for_status()
                 return _json(resp.json())
         except Exception as exc:  # noqa: BLE001
-            return _error(f"flaron lookup failed: {exc}")
+            return _error(f"flaron lookup failed: {redact_error(str(exc), 160)}")
 
     async def _tool_fetch_slack_message(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_private(ctx):
@@ -7981,7 +8001,7 @@ class Toolbox:
                 except Exception as inner_exc:  # noqa: BLE001
                     return _error(f"failed to fetch slack message: {inner_exc}")
             else:
-                return _error(f"failed to fetch slack message: {exc}")
+                return _error(f"failed to fetch slack message: {redact_error(str(exc), 160)}")
         if not msgs:
             return f"no message found in <#{cid}> at {ts}"
         msg = msgs[0]
@@ -8066,7 +8086,7 @@ class Toolbox:
             else:
                 alt = ctx.bot_client or ctx.client
             if not alt or alt is client:
-                return _error(f"failed to read thread: {exc}")
+                return _error(f"failed to read thread: {redact_error(str(exc), 160)}")
             try:
                 digest = await summarize_thread(
                     alt,
@@ -8142,7 +8162,7 @@ class Toolbox:
                     return "ocr returned no readable text"
                 return text[:MAX_TOOL_RESULT]
         except Exception as exc:  # noqa: BLE001
-            return _error(f"ocr failed: {exc}")
+            return _error(f"ocr failed: {redact_error(str(exc), 160)}")
 
     async def _tool_public_holidays(self, args: dict[str, Any], ctx: ToolContext) -> str:
         country = str(args.get("country") or "US").strip().upper()
@@ -8175,7 +8195,7 @@ class Toolbox:
                 lines.append(f"- {date_str}: {label}")
             return "\n".join(lines)
         except Exception as exc:  # noqa: BLE001
-            return _error(f"failed to fetch holidays: {exc}")
+            return _error(f"failed to fetch holidays: {redact_error(str(exc), 160)}")
 
     async def _tool_check_emails(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_private(ctx):
@@ -8228,7 +8248,7 @@ class Toolbox:
             }
             return _json(out)
         except Exception as exc:  # noqa: BLE001
-            return _error(f"failed to fetch hackatime stats: {exc}")
+            return _error(f"failed to fetch hackatime stats: {redact_error(str(exc), 160)}")
 
     async def _tool_github_info(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_private(ctx):
@@ -8276,7 +8296,7 @@ class Toolbox:
                 ]
                 return _json(items) if items else "no unread GitHub notifications."
             except Exception as exc:  # noqa: BLE001
-                return _error(f"github notifications error: {exc}")
+                return _error(f"github notifications error: {redact_error(str(exc), 160)}")
 
         if target and action != "user" and not re.fullmatch(
             r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:#\d+)?", target
@@ -8436,7 +8456,7 @@ class Toolbox:
                     "updated_at": r.get("updated_at"),
                 })
         except Exception as exc:  # noqa: BLE001
-            return _error(f"github api error: {exc}")
+            return _error(f"github api error: {redact_error(str(exc), 160)}")
 
     async def _push_sandbox_branch(
         self,
@@ -8736,7 +8756,7 @@ class Toolbox:
                     }
                 )
         except Exception as exc:  # noqa: BLE001
-            return _error(f"github write failed: {exc}")
+            return _error(f"github write failed: {redact_error(str(exc), 160)}")
 
     async def _tool_run_code(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_private(ctx):
@@ -8776,7 +8796,7 @@ class Toolbox:
                 output += "\n…(output truncated)"
             return output[:MAX_TOOL_RESULT]
         except Exception as exc:  # noqa: BLE001
-            return _error(f"execution failed: {exc}")
+            return _error(f"execution failed: {redact_error(str(exc), 160)}")
 
     async def _tool_inspect_code(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_owner(ctx):
@@ -8826,7 +8846,7 @@ class Toolbox:
             except TimeoutError:
                 return _error("list timed out")
             except Exception as exc:
-                return _error(f"failed to list directory: {exc}")
+                return _error(f"failed to list directory: {redact_error(str(exc), 160)}")
 
         if action == "read":
             if not target_path.exists() or not target_path.is_file():
@@ -8847,7 +8867,7 @@ class Toolbox:
             except TimeoutError:
                 return _error("read timed out")
             except Exception as exc:
-                return _error(f"failed to read file: {exc}")
+                return _error(f"failed to read file: {redact_error(str(exc), 160)}")
 
         if action == "search":
             pattern = str(args.get("pattern") or "").strip()
@@ -8865,7 +8885,7 @@ class Toolbox:
             except TimeoutError:
                 return _error("search timed out (the pattern may be too complex)")
             except Exception as exc:
-                return _error(f"search failed: {exc}")
+                return _error(f"search failed: {redact_error(str(exc), 160)}")
 
         return _error(f"unknown action: {action}")
 
@@ -8920,7 +8940,7 @@ class Toolbox:
                 proc, timeout=timeout, max_bytes=64_000, kill_group=True
             )
         except Exception as exc:  # noqa: BLE001
-            return f"failed to run git clone: {exc}"
+            return f"failed to run git clone: {redact_error(str(exc), 160)}"
         if captured.timed_out:
             return f"git clone timed out after {int(timeout)}s"
         if proc.returncode != 0:
@@ -9189,7 +9209,7 @@ class Toolbox:
                         initial_comment=f":paperclip: `{inline_code(str(safe_file))}` from sandbox `{inline_code(str(name))}`",
                     )
                 except Exception as exc:  # noqa: BLE001
-                    return _error(f"couldn't upload {safe_file}: {exc}")
+                    return _error(f"couldn't upload {safe_file}: {redact_error(str(exc), 160)}")
                 return f"uploaded {safe_file} ({len(data)} bytes)"
 
             if action == "list_files":
@@ -9242,7 +9262,7 @@ class Toolbox:
                             })
                 return _json(stories)
         except Exception as exc:  # noqa: BLE001
-            return _error(f"failed to fetch hacker news: {exc}")
+            return _error(f"failed to fetch hacker news: {redact_error(str(exc), 160)}")
 
     async def _tool_http_status(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_owner(ctx):
@@ -9278,7 +9298,7 @@ class Toolbox:
                         "redirects": len(resp.history),
                     })
         except Exception as exc:  # noqa: BLE001
-            return _error(f"http check failed: {exc}")
+            return _error(f"http check failed: {redact_error(str(exc), 160)}")
 
     async def _tool_dog_fact(self, args: dict[str, Any], ctx: ToolContext) -> str:
         try:
@@ -9293,7 +9313,7 @@ class Toolbox:
                         return f":dog: dog fact: {fact}"
             return "dogs are loyal, intelligent, and awesome companions."
         except Exception as exc:  # noqa: BLE001
-            return _error(f"failed to fetch dog fact: {exc}")
+            return _error(f"failed to fetch dog fact: {redact_error(str(exc), 160)}")
 
     async def _tool_taco_recipe(self, args: dict[str, Any], ctx: ToolContext) -> str:
         theme = str(args.get("theme") or "").lower().strip()
@@ -9366,7 +9386,7 @@ class Toolbox:
                 res += f"\n\n*Example:*\n_{example}_"
             return res[:MAX_TOOL_RESULT]
         except Exception as exc:  # noqa: BLE001
-            return _error(f"urban dictionary lookup failed: {exc}")
+            return _error(f"urban dictionary lookup failed: {redact_error(str(exc), 160)}")
 
     async def _tool_image_access(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_owner_only(ctx):
@@ -10330,7 +10350,7 @@ class Toolbox:
                         initial_comment=":camera: browser screenshot",
                     )
                 except Exception as exc:  # noqa: BLE001
-                    return _error(f"couldn't upload the screenshot: {exc}")
+                    return _error(f"couldn't upload the screenshot: {redact_error(str(exc), 160)}")
                 return f"uploaded {filename}"
             if action == "click":
                 selector = str(args.get("selector") or "").strip()
@@ -10363,7 +10383,7 @@ class Toolbox:
         except BrowserError as exc:
             return _error(str(exc))
         except Exception as exc:  # noqa: BLE001
-            return _error(f"browser failed: {exc}")
+            return _error(f"browser failed: {redact_error(str(exc), 160)}")
 
     async def _tool_daily_briefing(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_private(ctx):
