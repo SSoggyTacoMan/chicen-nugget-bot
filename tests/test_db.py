@@ -456,3 +456,18 @@ def test_kv_cache_is_coherent_across_writes(tmp_path):
     db2.init()
     assert db2.kv_get("config:secret_token") == "s3cr3t-value"
     assert db2.kv_get("config:x") is None
+
+
+def test_prune_dm_chats_keeps_newest_in_one_statement(tmp_path):
+    db = make_db(tmp_path)
+    for i in range(8):
+        db.add_dm_chat("U1", f"T{i}", f"chat {i}")
+        # distinct timestamps so "newest" is deterministic
+        db._execute(
+            "UPDATE dm_chats SET last_used_at = ? WHERE user_id = 'U1' AND thread_ts = ?",
+            (f"2026-12-13T10:{i:02d}:00", f"T{i}"),
+        )
+    removed = db.prune_dm_chats("U1", keep=3)
+    assert removed == 5
+    remaining = {row["thread_ts"] for row in db.dm_chats("U1")}
+    assert remaining == {"T5", "T6", "T7"}

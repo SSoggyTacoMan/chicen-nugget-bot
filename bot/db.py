@@ -1786,20 +1786,15 @@ class Database:
         )
 
     def prune_dm_chats(self, user_id: str, keep: int = 50) -> int:
-        """Drop the oldest chats past the per-user cap."""
+        """Drop the oldest chats past the per-user cap, in one statement."""
         keep = max(1, keep)
-        rows = self._all(
-            "SELECT thread_ts FROM dm_chats WHERE user_id = ? AND archived = 0 "
-            "ORDER BY COALESCE(last_used_at, created_at) DESC",
-            (user_id,),
+        return self._execute(
+            "DELETE FROM dm_chats WHERE user_id = ? AND archived = 0 AND thread_ts NOT IN ("
+            "  SELECT thread_ts FROM dm_chats WHERE user_id = ? AND archived = 0 "
+            "  ORDER BY COALESCE(last_used_at, created_at) DESC LIMIT ?"
+            ")",
+            (user_id, user_id, keep),
         )
-        doomed = [row["thread_ts"] for row in rows[keep:]]
-        for thread_ts in doomed:
-            self._execute(
-                "DELETE FROM dm_chats WHERE user_id = ? AND thread_ts = ?",
-                (user_id, thread_ts),
-            )
-        return len(doomed)
 
     def prune_old_dm_chats(self, days: int) -> int:
         if days <= 0:
