@@ -384,6 +384,32 @@ def _email_snippet(message: Any, max_len: int = 300) -> str:
     return " ".join(body.split())[:max_len]
 
 
+# never download a whole message larger than this; headers only are fetched
+MAX_EMAIL_BYTES = 5_000_000
+
+
+def _fetch_message(client: Any, uid: str) -> Any:
+    """Fetch one message, skipping the body of oversized mail.
+
+    A 100MB attachment must not cross the wire just to read the subject.
+    """
+    try:
+        typ, size_data = client.uid("fetch", uid, "(RFC822.SIZE)")
+        if typ == "OK" and size_data and size_data[0]:
+            m = re.search(rb"RFC822\.SIZE (\d+)", size_data[0])
+            if m and int(m.group(1)) > MAX_EMAIL_BYTES:
+                typ, data = client.uid("fetch", uid, "(BODY.PEEK[HEADER])")
+                if typ == "OK" and data and isinstance(data[0], tuple):
+                    return email.message_from_bytes(data[0][1])
+                return None
+    except Exception:  # noqa: BLE001 - fall through to the plain fetch
+        pass
+    typ, data = client.uid("fetch", uid, "(RFC822)")
+    if typ == "OK" and data and isinstance(data[0], tuple):
+        return email.message_from_bytes(data[0][1])
+    return None
+
+
 def _fetch_unseen(
     host: str, port: int, user: str, password: str, limit: int
 ) -> tuple[list[str], list[dict[str, str]]]:
@@ -401,10 +427,9 @@ def _fetch_unseen(
         uids = [item.decode("ascii", errors="replace") for item in (data[0].split() if data else [])]
         messages: list[dict[str, str]] = []
         for uid in reversed(uids[-limit:]):
-            typ, fetched = client.uid("fetch", uid, "(RFC822)")
-            if typ != "OK" or not fetched or not isinstance(fetched[0], tuple):
+            msg = _fetch_message(client, uid)
+            if msg is None:
                 continue
-            msg = email.message_from_bytes(fetched[0][1])
             messages.append(
                 {
                     "uid": uid,

@@ -1,4 +1,5 @@
 import asyncio
+import email
 import json
 from email.message import EmailMessage
 from types import SimpleNamespace
@@ -483,3 +484,36 @@ def test_github_notification_escapes_mentions_and_links_in_subject(tmp_path, mon
         assert "&lt;https://evil.example|pwn&gt;" in text
     finally:
         runtime.db, runtime.settings = old
+
+
+def test_fetch_message_skips_body_of_oversized_mail(monkeypatch):
+    calls: list[tuple] = []
+
+    class FakeIMAP:
+        def uid(self, command, *args):
+            calls.append((command, args))
+            if args and args[-1] == "(RFC822.SIZE)":
+                return "OK", [b"1 (UID 1 RFC822.SIZE 99999999)"]
+            if args and args[-1] == "(BODY.PEEK[HEADER])":
+                msg = email.message_from_bytes(
+                    b"Subject: huge mail\r\nFrom: big@example.com\r\n\r\n"
+                )
+                return "OK", [(b"1 (BODY[HEADER])", msg.as_bytes())]
+            return "OK", [(b"1 (RFC822)", b"Subject: small\r\n\r\nbody")]
+
+    client = FakeIMAP()
+    msg = watchers._fetch_message(client, "1")
+    assert msg is not None
+    assert msg["Subject"] == "huge mail"
+    assert calls[-1][1][-1] == "(BODY.PEEK[HEADER])"
+
+    # a small message still gets the full RFC822 fetch
+    class SmallIMAP:
+        def uid(self, command, *args):
+            if args and args[-1] == "(RFC822.SIZE)":
+                return "OK", [b"1 (UID 2 RFC822.SIZE 1234)"]
+            return "OK", [(b"2 (RFC822)", b"Subject: small\r\n\r\nbody")]
+
+    msg = watchers._fetch_message(SmallIMAP(), "2")
+    assert msg is not None
+    assert msg["Subject"] == "small"
