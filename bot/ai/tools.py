@@ -10249,7 +10249,7 @@ class Toolbox:
                             )
                     content = bytes(buf)
         except Exception as exc:  # noqa: BLE001
-            return _error(f"{preset['label']} request failed: {exc}")
+            return _error(f"{preset['label']} request failed: {redact_error(str(exc), 160)}")
 
         try:
             parsed = json.loads(content.decode("utf-8", errors="replace"))
