@@ -8771,6 +8771,10 @@ class Toolbox:
         # ponytail: for multi-tenant code execution, upgrade to Sandbox SDK or gVisor container.
         env = safe_env()
         env["PYTHONPATH"] = ""
+        # Point HOME at an empty dir so host-run snippets cannot read the bot
+        # user's real home (ssh keys, cloud credentials, the repo's .env).
+        empty_home = tempfile.mkdtemp(prefix="nugget-home-")
+        env["HOME"] = empty_home
         try:
             proc = await asyncio.create_subprocess_exec(
                 sys.executable,
@@ -8780,7 +8784,7 @@ class Toolbox:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=env,
-                cwd=tempfile.gettempdir(),
+                cwd=empty_home,
                 start_new_session=True,
                 preexec_fn=make_child_limits(cpu_seconds=10),
             )
@@ -8800,6 +8804,8 @@ class Toolbox:
             return output[:MAX_TOOL_RESULT]
         except Exception as exc:  # noqa: BLE001
             return _error(f"execution failed: {redact_error(str(exc), 160)}")
+        finally:
+            shutil.rmtree(empty_home, ignore_errors=True)
 
     async def _tool_inspect_code(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_owner(ctx):
