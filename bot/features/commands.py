@@ -463,7 +463,7 @@ async def cmd_emoji(ack, command, client) -> None:
         emoji_export.parse_background(options.background)
     except emoji_export.EmojiExportError as exc:
         await ack()
-        await _say(client, command, str(exc), ephemeral=True)
+        await _say(client, command, escape_mrkdwn(redact_error(str(exc), 200)), ephemeral=True)
         return
     if not options.names:
         await ack()

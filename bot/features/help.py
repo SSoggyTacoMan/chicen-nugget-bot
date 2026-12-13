@@ -33,6 +33,7 @@ from bot.utils.text import (
     format_mrkdwn,
     inline_code,
     is_ignored_message,
+    redact_error,
 )
 
 logger = logging.getLogger(__name__)
@@ -197,7 +198,9 @@ async def cmd_faq(ack, command, client) -> None:
         try:
             data = await read_canvas(client, canvas_id, token=token)
         except CanvasError as exc:
-            await post_ephemeral(client, channel_id, user_id, str(exc))
+            await post_ephemeral(
+                client, channel_id, user_id, escape_mrkdwn(redact_error(str(exc), 200))
+            )
             return
         entries = parse_faq_html(data.get("html", ""))
         if not entries:

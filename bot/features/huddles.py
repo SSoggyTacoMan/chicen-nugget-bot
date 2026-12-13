@@ -65,7 +65,7 @@ async def _call(
             files=files,
         )
     except httpx.HTTPError as exc:
-        raise HuddleError(f"slack request failed: {exc}") from exc
+        raise HuddleError(f"slack request failed: {redact_error(str(exc), 160)}") from exc
     if response.status_code in {401, 403}:
         raise HuddleError("slack web session expired; refresh xoxc/xoxd")
     if response.status_code == 429:

@@ -7,7 +7,18 @@ import logging
 from contextlib import suppress
 from datetime import datetime
 
-from bot.features import ai_tasks, hackatime_watch, morning, news, recaps, retention, sky, watchers, weekly, wrapup
+from bot.features import (
+    ai_tasks,
+    hackatime_watch,
+    morning,
+    news,
+    recaps,
+    retention,
+    sky,
+    watchers,
+    weekly,
+    wrapup,
+)
 from bot.features.stats import build_digest
 from bot.reminders import create_reminder, dm_target
 from bot.runtime import runtime
@@ -336,7 +347,7 @@ async def _tick() -> None:
             delivered = await _deliver(reminder)
         except Exception as exc:  # noqa: BLE001
             delivered = False
-            error = str(exc)
+            error = redact_error(str(exc), 500)
             logger.warning("reminder %s failed: %s", reminder["id"], redact_error(str(exc), 160))
         if not delivered:
             # A one-shot is already marked done, so keep the failure visible

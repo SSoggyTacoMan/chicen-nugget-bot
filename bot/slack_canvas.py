@@ -18,7 +18,7 @@ import httpx
 from slack_sdk.errors import SlackApiError
 
 from bot.slack_api import _download_capped, error_code, is_slack_file_url
-from bot.utils.text import disarm_broadcasts, disarm_mentions, inline_code
+from bot.utils.text import disarm_broadcasts, disarm_mentions, inline_code, redact_error
 
 logger = logging.getLogger(__name__)
 
@@ -204,7 +204,7 @@ async def read_canvas(
                 http, url, MAX_CANVAS_BYTES, {"Authorization": f"Bearer {token}"}
             )
     except httpx.HTTPError as exc:
-        raise CanvasError(f"could not fetch the canvas: {exc}") from exc
+        raise CanvasError(f"could not fetch the canvas: {redact_error(str(exc), 160)}") from exc
     if status != 200:
         raise CanvasError(f"could not fetch the canvas (HTTP {status}).")
     if body is None:

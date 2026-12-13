@@ -584,7 +584,7 @@ async def _download(url: str) -> bytes:
     except EmojiExportError:
         raise
     except Exception as exc:
-        raise EmojiExportError(f"couldn't download that emoji: {exc}") from exc
+        raise EmojiExportError(f"couldn't download that emoji: {redact_error(str(exc), 160)}") from exc
 
 
 async def _download_standard(codepoints: str) -> tuple[bytes, str]:
@@ -636,7 +636,7 @@ def render_png(
     except EmojiExportError:
         raise
     except Exception as exc:
-        raise EmojiExportError(f"couldn't read that emoji image: {exc}") from exc
+        raise EmojiExportError(f"couldn't read that emoji image: {redact_error(str(exc), 160)}") from exc
 
     if frame.width < 1 or frame.height < 1:
         raise EmojiExportError("that emoji image is empty")
@@ -800,7 +800,7 @@ async def deliver_export(
         file_id = _file_id(uploaded)
     except Exception as exc:
         raise EmojiExportError(
-            f"couldn't save the emoji export to their dms: {exc}"
+            f"couldn't save the emoji export to their dms: {redact_error(str(exc), 160)}"
         ) from exc
     if not file_id:
         raise EmojiExportError("slack uploaded the emoji but didn't return a file id")

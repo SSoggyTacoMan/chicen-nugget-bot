@@ -21,7 +21,7 @@ from bot.slack_api import (
     error_code,
     post_ephemeral,
 )
-from bot.utils.text import escape_mrkdwn, extract_id, inline_code
+from bot.utils.text import escape_mrkdwn, extract_id, inline_code, redact_error
 
 logger = logging.getLogger(__name__)
 
@@ -216,7 +216,7 @@ async def _invite(client, channel: str, users: list[str]) -> str:
             code = error_code(exc)
             if code in {"already_in_channel", "cant_invite_self"}:
                 continue
-            errors.append(code or str(exc)[:120])
+            errors.append(code or redact_error(str(exc), 120)[:120])
     return "; ".join(errors)
 
 

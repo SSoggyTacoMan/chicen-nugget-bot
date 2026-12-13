@@ -881,7 +881,7 @@ async def _download_generated_image(url: str) -> tuple[bytes, str]:
                 http, url, MAX_IMAGE_BYTES
             )
     except Exception as exc:  # noqa: BLE001
-        raise ImageError(502, f"could not download the generated image: {exc}") from exc
+        raise ImageError(502, f"could not download the generated image: {redact_error(str(exc), 160)}") from exc
     if status != 200 or not raw:
         raise ImageError(502, f"the generated image download returned HTTP {status}")
     ctype = (headers.get("content-type") or "").split(";")[0].strip().lower()
@@ -987,7 +987,7 @@ async def _generate_image(prompt: str, ratio: str) -> tuple[bytes, str]:
                 raise ImageError(502, "the model returned an image in an unsupported form")
             return _validate_generated_image(raw, mime)
         except (ValueError, TypeError) as exc:
-            last = ImageError(502, f"could not decode the image: {exc}")
+            last = ImageError(502, f"could not decode the image: {redact_error(str(exc), 160)}")
         except ImageError as exc:
             last = exc
     if last:

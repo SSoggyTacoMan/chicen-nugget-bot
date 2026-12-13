@@ -433,7 +433,7 @@ async def maybe_require_approval(
     except Exception as exc:  # noqa: BLE001 - fail closed
         logger.exception("could not create pending action")
         return json.dumps(
-            {"error": f"could not create an approval request ({exc}); the action was not run"}
+            {"error": f"could not create an approval request ({redact_error(str(exc), 160)}); the action was not run"}
         )
 
     blocks = _token_blocks(
