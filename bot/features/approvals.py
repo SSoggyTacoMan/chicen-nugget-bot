@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -30,6 +31,16 @@ _SECRET_MARKERS = ("token", "secret", "password", "cookie", "api_key")
 _ACTIONS = {"nugget_approve": True, "nugget_deny": False}
 
 
+# Tool names that read as mutating even when a server under-annotates them.
+_MUTATING_TOOL_RE = re.compile(
+    r"(delete|remove|drop|truncate|write|update|create|send|post|put|patch|"
+    r"exec|run|kill|clear|move|rename|trash|archive|label|star|reply|draft|"
+    r"enable|disable|ban|mute|pin|invite|kick|leave|close|merge|push|commit|"
+    r"deploy|restart|shutdown|approve|deny)",
+    re.IGNORECASE,
+)
+
+
 def _mcp_reason(args: dict[str, Any], ctx: Any) -> str:
     if ctx is None or getattr(ctx, "db", None) is None:
         return "call an MCP tool"
@@ -43,7 +54,15 @@ def _mcp_reason(args: dict[str, Any], ctx: Any) -> str:
     wanted = str(args.get("tool") or "").strip()
     for tool in tools:
         if isinstance(tool, dict) and tool.get("name") == wanted:
-            if (tool.get("annotations") or {}).get("readOnlyHint") is True:
+            annotations = tool.get("annotations") or {}
+            # The server declares its own hints, so only skip the card when
+            # the tool claims read-only, does not claim destructive, and its
+            # name is not a mutating verb.
+            if (
+                annotations.get("readOnlyHint") is True
+                and annotations.get("destructiveHint") is not True
+                and not _MUTATING_TOOL_RE.search(wanted)
+            ):
                 return ""
             return "call a mutating MCP tool"
     return "call an MCP tool"
@@ -168,6 +187,16 @@ def approval_reason(
             or (head == "chat" and rest.lower().startswith("close"))
         ):
             return "run a destructive bot command"
+        # Card on the canonical handler, not the literal word: aliases like
+        # "settings" (and any future alias of config) must not slip past.
+        try:
+            from bot.features.router import SUBCOMMANDS
+
+            config_handler = SUBCOMMANDS.get("config")
+            if config_handler is not None and SUBCOMMANDS.get(head) is config_handler:
+                return "run a bot configuration command"
+        except Exception:  # noqa: BLE001 - fall back to the literal-word check
+            pass
         words = set(command_text.lower().split())
         if "config" in words or "disconnect" in words:
             return "run a bot configuration command"
@@ -241,7 +270,7 @@ def _clean(value: Any, key: str = "") -> Any:
     if isinstance(value, list):
         return [_clean(item) for item in value[:20]]
     text = str(value)
-    return text[:400] + ("…" if len(text) > 400 else "")
+    return text[:1200] + ("…" if len(text) > 1200 else "")
 
 
 def _summary(name: str, args: dict[str, Any]) -> str:
@@ -309,8 +338,10 @@ def _card_blocks(
     # args render as plain_text, which Slack does not parse as mrkdwn, so no
     # escaping is needed here; disarm anyway in case that ever changes
     detail = disarm_broadcasts(json.dumps(_clean(args), ensure_ascii=False, default=str))
-    if len(detail) > 900:
-        detail = detail[:899] + "…"
+    # Slack section text caps at 3000 chars; show as much of the payload as
+    # fits so the approver is not authorizing a truncated prefix.
+    if len(detail) > 2900:
+        detail = detail[:2899] + "…"
     safe_reason = escape_mrkdwn(disarm_broadcasts(reason))
     safe_summary = escape_mrkdwn(disarm_broadcasts(summary))
     return [

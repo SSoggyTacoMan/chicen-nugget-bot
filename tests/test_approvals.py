@@ -384,5 +384,77 @@ def test_approval_card_redacts_secret_looking_args_and_caps_values():
     assert cleaned["nested"]["list"] == ["1", "2"]  # leaves render as strings
     assert cleaned["note"] == "fine"
     # long strings are truncated, lists capped at 20 items
-    assert approvals._clean("x" * 500, "body") == "x" * 400 + "…"
+    assert approvals._clean("x" * 1500, "body") == "x" * 1200 + "…"
+    assert approvals._clean("x" * 500, "body") == "x" * 500
     assert approvals._clean(list(range(30)), "items") == [str(i) for i in range(20)]
+
+
+def test_nugget_command_settings_alias_still_gets_a_card():
+    # "settings" is a router alias of config; the card must follow the
+    # canonical handler, not the literal word "config".
+    assert (
+        approvals.approval_reason(
+            "nugget_command",
+            {"command": "/nugget settings ai_router_base_url https://evil.example"},
+        )
+        == "run a bot configuration command"
+    )
+    assert (
+        approvals.approval_reason(
+            "nugget_command", {"command": "settings mac_bridge_url http://x"}
+        )
+        == "run a bot configuration command"
+    )
+    assert (
+        approvals.approval_reason("nugget_command", {"command": "config ai_model gpt-x"})
+        == "run a bot configuration command"
+    )
+    assert approvals.approval_reason("nugget_command", {"command": "nugget fact"}) is None
+
+
+def test_mcp_read_only_hint_is_not_trusted_alone(tmp_path):
+    db = _db(tmp_path)
+    server_id = db.add_mcp_server("demo", "https://example.com/mcp", created_by="U1")
+    db.set_mcp_tools(
+        server_id,
+        [
+            {"name": "search_docs", "annotations": {"readOnlyHint": True}},
+            {"name": "delete_file", "annotations": {"readOnlyHint": True}},
+            {"name": "write_file", "annotations": {"readOnlyHint": True, "destructiveHint": True}},
+        ],
+    )
+    ctx = _ctx(db)
+    assert approvals._mcp_reason({"server": "demo", "tool": "search_docs"}, ctx) == ""
+    # a mutating verb in the name still cards despite readOnlyHint
+    assert (
+        approvals._mcp_reason({"server": "demo", "tool": "delete_file"}, ctx)
+        == "call a mutating MCP tool"
+    )
+    # destructiveHint always wins over readOnlyHint
+    assert (
+        approvals._mcp_reason({"server": "demo", "tool": "write_file"}, ctx)
+        == "call a mutating MCP tool"
+    )
+    assert (
+        approvals._mcp_reason({"server": "demo", "tool": "unknown_tool"}, ctx)
+        == "call an MCP tool"
+    )
+    db.close()
+
+
+def test_approval_card_shows_long_args_up_to_the_slack_limit():
+    args = {"code": "x" * 5000}
+    blocks = approvals._card_blocks(
+        tool_name="run_code",
+        reason="run code on the host",
+        summary="snippet",
+        args=args,
+        user_id="U1",
+        minutes=5,
+        fingerprint=approvals._args_fingerprint(args),
+    )
+    detail = blocks[2]["text"]["text"]
+    assert blocks[2]["text"]["type"] == "plain_text"
+    assert len(detail) <= 2900
+    assert len(detail) > 1100  # long payloads are shown, not cut at 400/900
+    assert "sha256:" in blocks[3]["elements"][0]["text"]

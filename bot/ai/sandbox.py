@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from bot.utils.proc import communicate_capped
+from bot.utils.proc import communicate_capped, make_child_limits
 
 MAX_NAME_LENGTH = 48
 MAX_READ_BYTES = 512_000
@@ -329,6 +329,7 @@ class SandboxManager:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
+            preexec_fn=make_child_limits(cpu_seconds=timeout_s + 10),
         )
         captured = await communicate_capped(
             proc,
@@ -510,6 +511,9 @@ class SandboxManager:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
+            # inherited by the nohup'd job; no CPU cap, the job's own
+            # `timeout` wrapper bounds its wall time
+            preexec_fn=make_child_limits(cpu_seconds=None),
         )
         started = await communicate_capped(proc, timeout=10, max_bytes=64_000)
         if started.timed_out:

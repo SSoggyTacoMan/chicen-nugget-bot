@@ -104,7 +104,7 @@ from bot.slack_api import (
     user_info,
 )
 from bot.utils import dice
-from bot.utils.proc import communicate_capped
+from bot.utils.proc import communicate_capped, make_child_limits
 from bot.utils.text import (
     disarm_broadcasts,
     escape_mrkdwn,
@@ -8766,6 +8766,8 @@ class Toolbox:
         code = str(args.get("code") or "").strip()
         if not code:
             return _error("code is required")
+        if len(code) > 20_000:
+            return _error("code is too long (max 20000 characters)")
         # ponytail: for multi-tenant code execution, upgrade to Sandbox SDK or gVisor container.
         env = safe_env()
         env["PYTHONPATH"] = ""
@@ -8780,6 +8782,7 @@ class Toolbox:
                 env=env,
                 cwd=tempfile.gettempdir(),
                 start_new_session=True,
+                preexec_fn=make_child_limits(cpu_seconds=10),
             )
             captured = await communicate_capped(
                 proc, timeout=5.0, max_bytes=64_000, kill_group=True

@@ -332,3 +332,16 @@ def test_sandbox_write_refuses_when_disk_is_full(tmp_path, monkeypatch):
     # with room again, writes work
     monkeypatch.setattr(mgr, "disk_free", lambda: 100 * 1024**3)
     assert "wrote 5 bytes" in mgr.write("ws", "a.txt", "hello")
+
+
+def test_make_child_limits_returns_a_safe_preexec():
+    from bot.utils.proc import make_child_limits
+
+    fn = make_child_limits(cpu_seconds=10)
+    assert fn is None or callable(fn)
+    if fn is not None:
+        fn()  # must not raise even if the platform refuses a limit
+    job_fn = make_child_limits(cpu_seconds=None)
+    assert job_fn is None or callable(job_fn)
+    if job_fn is not None:
+        job_fn()
