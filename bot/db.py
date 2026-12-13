@@ -1658,29 +1658,29 @@ class Database:
             ),
         )
 
-    def ai_spend(self, day: str, user_id: str | None = None) -> float:
+    def ai_usage_summary(self, day: str, user_id: str | None = None) -> tuple[float, int]:
+        """(spent_usd, calls) for a day in one indexed query."""
         if user_id is None:
             row = self._one(
-                "SELECT COALESCE(SUM(cost_usd), 0) AS total FROM ai_usage WHERE day = ?",
+                "SELECT COALESCE(SUM(cost_usd), 0) AS total, COUNT(*) AS n "
+                "FROM ai_usage WHERE day = ?",
                 (day,),
             )
         else:
             row = self._one(
-                "SELECT COALESCE(SUM(cost_usd), 0) AS total FROM ai_usage "
-                "WHERE day = ? AND user_id = ?",
+                "SELECT COALESCE(SUM(cost_usd), 0) AS total, COUNT(*) AS n "
+                "FROM ai_usage WHERE day = ? AND user_id = ?",
                 (day, user_id),
             )
-        return float(row["total"]) if row else 0.0
+        if not row:
+            return 0.0, 0
+        return float(row["total"]), int(row["n"])
+
+    def ai_spend(self, day: str, user_id: str | None = None) -> float:
+        return self.ai_usage_summary(day, user_id)[0]
 
     def ai_calls(self, day: str, user_id: str | None = None) -> int:
-        if user_id is None:
-            row = self._one("SELECT COUNT(*) AS n FROM ai_usage WHERE day = ?", (day,))
-        else:
-            row = self._one(
-                "SELECT COUNT(*) AS n FROM ai_usage WHERE day = ? AND user_id = ?",
-                (day, user_id),
-            )
-        return int(row["n"]) if row else 0
+        return self.ai_usage_summary(day, user_id)[1]
 
     def ai_usage(self, day: str, user_id: str | None = None) -> list[dict[str, Any]]:
         where = "day = ?" if user_id is None else "day = ? AND user_id = ?"

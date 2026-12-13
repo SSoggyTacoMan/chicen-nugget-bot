@@ -157,11 +157,12 @@ class Budget:
 
     def status(self) -> BudgetStatus:
         day = utc_day()
+        spent, calls = self.db.ai_usage_summary(day)
         return BudgetStatus(
             day=day,
-            spent=self.db.ai_spend(day),
+            spent=spent,
             limit=self.settings.ai_daily_budget_usd,
-            calls=self.db.ai_calls(day),
+            calls=calls,
         )
 
     def user_status(self, user_id: str) -> BudgetStatus:
@@ -169,11 +170,12 @@ class Budget:
         day = utc_day()
         owner = getattr(self.settings, "owner_user_id", "")
         limit = 0.0 if user_id and user_id == owner else self.settings.ai_user_daily_budget_usd
+        spent, calls = self.db.ai_usage_summary(day, user_id=user_id) if user_id else (0.0, 0)
         return BudgetStatus(
             day=day,
-            spent=self.db.ai_spend(day, user_id=user_id) if user_id else 0.0,
+            spent=spent,
             limit=limit,
-            calls=self.db.ai_calls(day, user_id=user_id) if user_id else 0,
+            calls=calls,
         )
 
     def exhausted(self) -> bool:
