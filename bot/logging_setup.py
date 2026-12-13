@@ -27,7 +27,7 @@ class _RedactSecretsFilter(logging.Filter):
                 record.exc_text = redact_secrets(
                     "".join(traceback.format_exception(*record.exc_info))
                 )
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001,S110 - logging must never raise
                 pass
         return True
 

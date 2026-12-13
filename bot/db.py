@@ -1790,9 +1790,9 @@ class Database:
         keep = max(1, keep)
         return self._execute(
             "DELETE FROM dm_chats WHERE user_id = ? AND archived = 0 AND thread_ts NOT IN ("
-            "  SELECT thread_ts FROM dm_chats WHERE user_id = ? AND archived = 0 "
-            "  ORDER BY COALESCE(last_used_at, created_at) DESC LIMIT ?"
-            ")",
+            + "  SELECT thread_ts FROM dm_chats WHERE user_id = ? AND archived = 0 "
+            + "  ORDER BY COALESCE(last_used_at, created_at) DESC LIMIT ?"
+            + ")",
             (user_id, user_id, keep),
         )
 

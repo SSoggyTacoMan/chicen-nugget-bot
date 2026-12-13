@@ -13,9 +13,9 @@ import httpx
 from bot import integrations
 from bot.features import control as control_channel
 from bot.identity import read_profile_names
-from bot.utils.text import inline_code, escape_mrkdwn
 from bot.runtime import runtime
 from bot.slack_api import channel_info, granted_scopes, post_ephemeral
+from bot.utils.text import escape_mrkdwn, inline_code
 
 logger = logging.getLogger(__name__)
 

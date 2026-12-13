@@ -9,7 +9,6 @@ from typing import Any
 import httpx
 
 from bot.slack_api import fetch_json_capped
-
 from bot.utils.tz import tzinfo
 
 logger = logging.getLogger(__name__)

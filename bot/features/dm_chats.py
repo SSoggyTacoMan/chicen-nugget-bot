@@ -22,7 +22,6 @@ from typing import Any
 
 from bot.db import iso, utcnow
 from bot.runtime import runtime
-from bot.utils.text import escape_mrkdwn
 from bot.slack_api import (
     channel_info,
     error_code,
@@ -30,6 +29,7 @@ from bot.slack_api import (
     post,
     post_ephemeral,
 )
+from bot.utils.text import escape_mrkdwn
 
 logger = logging.getLogger(__name__)
 

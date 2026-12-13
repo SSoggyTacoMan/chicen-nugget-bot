@@ -32,13 +32,13 @@ from bot.slack_api import (
     public_http,
 )
 from bot.utils.text import (
-    redact_error,
     chat_chunks,
     chunk_options,
     disarm_broadcasts,
     escape_mrkdwn,
     format_mrkdwn,
     inline_code,
+    redact_error,
 )
 from bot.utils.tz import tzinfo
 
@@ -937,14 +937,13 @@ async def _generate_image(prompt: str, ratio: str) -> tuple[bytes, str]:
             "stream": False,
         }
         try:
-            async with httpx.AsyncClient(timeout=120) as http:
-                # stream so an inline-base64 image response is still capped
-                async with http.stream(
-                    "POST",
-                    f"{settings.ai_base_url}/chat/completions",
-                    headers={"Authorization": f"Bearer {settings.ai_api_key}"},
-                    json=payload,
-                ) as response:
+            # stream so an inline-base64 image response is still capped
+            async with httpx.AsyncClient(timeout=120) as http, http.stream(
+                "POST",
+                f"{settings.ai_base_url}/chat/completions",
+                headers={"Authorization": f"Bearer {settings.ai_api_key}"},
+                json=payload,
+            ) as response:
                     status = response.status_code
                     buf = bytearray()
                     async for chunk in response.aiter_bytes():

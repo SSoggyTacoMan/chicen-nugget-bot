@@ -12,9 +12,9 @@ Inspired by noodle's "shut up noodle" thread/channel mute
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from bot.utils.text import inline_code
-from typing import Any
 
 logger = logging.getLogger(__name__)
 

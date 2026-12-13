@@ -7041,12 +7041,11 @@ class Toolbox:
                 return _error("the Mac bridge URL must use https unless it is loopback")
             headers = {"Authorization": f"Bearer {bridge_token}"} if bridge_token else {}
             try:
-                async with httpx.AsyncClient(timeout=20, headers=headers) as http:
-                    # stream so a misbehaving bridge cannot make the bot buffer
-                    # an unbounded response before the truncation below
-                    async with http.stream(
-                        "POST", f"{bridge_url.rstrip('/')}/action", json=args
-                    ) as resp:
+                # stream so a misbehaving bridge cannot make the bot buffer
+                # an unbounded response before the truncation below
+                async with httpx.AsyncClient(timeout=20, headers=headers) as http, http.stream(
+                    "POST", f"{bridge_url.rstrip('/')}/action", json=args
+                ) as resp:
                         status = resp.status_code
                         buf = bytearray()
                         async for chunk in resp.aiter_bytes():
@@ -9260,14 +9259,13 @@ class Toolbox:
             return _error("private IP addresses are blocked")
         try:
             start = time.perf_counter()
+            # Read response headers only. A status check never needs the
+            # body, and a large body should not be buffered here.
             async with public_http(
                 timeout=15,
                 follow_redirects=True,
                 headers={"User-Agent": "chicen-nugget-bot/1.0"},
-            ) as http:
-                # Read response headers only. A status check never needs the
-                # body, and a large body should not be buffered here.
-                async with http.stream("GET", raw) as resp:
+            ) as http, http.stream("GET", raw) as resp:
                     duration_ms = round((time.perf_counter() - start) * 1000)
                     return _json({
                         "url": raw,
@@ -10238,16 +10236,15 @@ class Toolbox:
             **auth_headers(service, token),
         }
         try:
-            async with httpx.AsyncClient(timeout=20.0) as http:
-                # stream and cap while reading: a non-streaming request would
-                # buffer the whole body before the size check below
-                async with http.stream(
-                    method,
-                    url,
-                    params=query or None,
-                    json=body if method != "GET" else None,
-                    headers=headers,
-                ) as response:
+            # stream and cap while reading: a non-streaming request would
+            # buffer the whole body before the size check below
+            async with httpx.AsyncClient(timeout=20.0) as http, http.stream(
+                method,
+                url,
+                params=query or None,
+                json=body if method != "GET" else None,
+                headers=headers,
+            ) as response:
                     status = response.status_code
                     ok = response.is_success
                     buf = bytearray()

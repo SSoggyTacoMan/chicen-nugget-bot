@@ -17,9 +17,7 @@ from typing import Any
 from bot.db import Database, iso, utcnow
 from bot.runtime import runtime
 from bot.slack_api import post_ephemeral
-from bot.utils.text import escape_mrkdwn
-from bot.utils.text import inline_code
-from bot.utils.text import disarm_broadcasts
+from bot.utils.text import disarm_broadcasts, escape_mrkdwn, inline_code
 
 logger = logging.getLogger(__name__)
 

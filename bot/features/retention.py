@@ -65,7 +65,7 @@ def _cfg_float(db: Database | None, key: str, default: float) -> float:
     except (TypeError, ValueError):
         return default
     # non-finite values would make the low-disk comparison meaningless
-    if value != value or value in (float("inf"), float("-inf")):
+    if value != value or value in (float("inf"), float("-inf")):  # noqa: PLR0124 - intentional NaN check
         return default
     return max(0.0, value)
 

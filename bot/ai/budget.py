@@ -201,7 +201,7 @@ class Budget:
         )
         # a provider-reported NaN would poison the spend sum and silently
         # disable the budget (NaN >= limit is always False)
-        if cost != cost or cost in (float("inf"), float("-inf")):
+        if cost != cost or cost in (float("inf"), float("-inf")):  # noqa: PLR0124 - intentional NaN check
             cost = estimate_cost(model, prompt_tokens, completion_tokens)
         cost = max(0.0, cost)
         day = utc_day()

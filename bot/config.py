@@ -47,7 +47,7 @@ def _float(name: str, default: float) -> float:
     except ValueError:
         return default
     # "1e999" parses to inf, which would silently disable a budget cap
-    if value != value or value in (float("inf"), float("-inf")):
+    if value != value or value in (float("inf"), float("-inf")):  # noqa: PLR0124 - intentional NaN check
         return default
     return value
 

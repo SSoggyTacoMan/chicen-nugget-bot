@@ -14,8 +14,7 @@ from zoneinfo import ZoneInfo
 
 from bot.config import BASE_DIR, Settings
 from bot.db import Database
-from bot.utils.text import escape_mrkdwn
-from bot.utils.text import inline_code
+from bot.utils.text import escape_mrkdwn, inline_code
 
 
 def collect_stats(db: Database) -> dict[str, int]:

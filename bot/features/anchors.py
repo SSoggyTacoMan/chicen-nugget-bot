@@ -18,7 +18,7 @@ from bot.db import iso, utcnow
 from bot.features.access import admin_channel_id
 from bot.runtime import runtime
 from bot.slack_api import all_channels, post, post_ephemeral, update
-from bot.utils.text import escape_mrkdwn, disarm_broadcasts, disarm_mentions, extract_id
+from bot.utils.text import disarm_broadcasts, disarm_mentions, escape_mrkdwn, extract_id
 
 logger = logging.getLogger(__name__)
 

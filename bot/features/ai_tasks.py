@@ -15,9 +15,9 @@ from bot.ai.turns import run_turn
 from bot.features.feedback import record_answer
 from bot.runtime import runtime
 from bot.slack_api import post_ephemeral
+from bot.utils.text import escape_mrkdwn, redact_error
 from bot.utils.timeparse import next_occurrence, parse_when
 from bot.utils.tz import tzinfo
-from bot.utils.text import escape_mrkdwn, redact_error
 
 logger = logging.getLogger(__name__)
 

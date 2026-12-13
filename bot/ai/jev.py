@@ -248,12 +248,11 @@ class Jev:
             "Content-Type": "application/json",
         }
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                # stream the POST so a hostile fallback cannot make the bot
-                # buffer an unbounded body
-                async with client.stream(
-                    "POST", target.url, headers=headers, json=body
-                ) as response:
+            # stream the POST so a hostile fallback cannot make the bot
+            # buffer an unbounded body
+            async with httpx.AsyncClient(timeout=timeout) as client, client.stream(
+                "POST", target.url, headers=headers, json=body
+            ) as response:
                     status = response.status_code
                     retry_after = response.headers.get("retry-after")
                     buf = bytearray()

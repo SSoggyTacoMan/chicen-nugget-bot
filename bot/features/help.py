@@ -25,7 +25,15 @@ from bot.slack_api import (
     react,
 )
 from bot.slack_canvas import CanvasError, parse_faq_html, read_canvas
-from bot.utils.text import disarm_broadcasts, disarm_mentions, escape_mrkdwn, extract_id, format_mrkdwn, inline_code, is_ignored_message
+from bot.utils.text import (
+    disarm_broadcasts,
+    disarm_mentions,
+    escape_mrkdwn,
+    extract_id,
+    format_mrkdwn,
+    inline_code,
+    is_ignored_message,
+)
 
 logger = logging.getLogger(__name__)
 

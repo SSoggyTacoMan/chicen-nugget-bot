@@ -18,8 +18,7 @@ import httpx
 from slack_sdk.errors import SlackApiError
 
 from bot.slack_api import _download_capped, error_code, is_slack_file_url
-from bot.utils.text import disarm_broadcasts, disarm_mentions
-from bot.utils.text import inline_code
+from bot.utils.text import disarm_broadcasts, disarm_mentions, inline_code
 
 logger = logging.getLogger(__name__)
 

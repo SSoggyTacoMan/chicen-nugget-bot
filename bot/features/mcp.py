@@ -7,9 +7,9 @@ import logging
 from typing import Any
 
 from bot.ai import mcp
-from bot.utils.text import escape_mrkdwn, inline_code, redact_error
 from bot.runtime import runtime
 from bot.slack_api import post_ephemeral
+from bot.utils.text import escape_mrkdwn, inline_code, redact_error
 
 logger = logging.getLogger(__name__)
 

@@ -7,8 +7,8 @@ import logging
 from bot.features import control as control_channel
 from bot.features import dm_chats
 from bot.runtime import runtime
-from bot.utils.text import escape_mrkdwn
 from bot.slack_api import post_ephemeral
+from bot.utils.text import escape_mrkdwn
 
 logger = logging.getLogger(__name__)
 

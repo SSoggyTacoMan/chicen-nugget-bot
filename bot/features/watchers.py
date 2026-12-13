@@ -15,10 +15,10 @@ from typing import Any
 import httpx
 
 from bot import integrations
-from bot.utils.text import escape_mrkdwn
 from bot.features.proactive import is_quiet_now, note_proactive, proactive_available
 from bot.runtime import runtime
 from bot.slack_api import post, public_http
+from bot.utils.text import escape_mrkdwn
 
 logger = logging.getLogger(__name__)
 
@@ -306,14 +306,13 @@ async def _urls() -> None:
 
 async def _url_up(url: str, timeout: int) -> bool:
     try:
+        # Read response headers only: a status check never needs the
+        # body, and a watched page can be many gigabytes.
         async with public_http(
             timeout=timeout,
             follow_redirects=True,
-        ) as http:
-            # Read response headers only: a status check never needs the
-            # body, and a watched page can be many gigabytes.
-            async with http.stream("GET", url) as resp:
-                return resp.status_code < 400
+        ) as http, http.stream("GET", url) as resp:
+            return resp.status_code < 400
     except Exception:  # noqa: BLE001
         return False
 
@@ -416,7 +415,7 @@ def _fetch_message(client: Any, uid: str) -> Any:
                 if typ == "OK" and data and isinstance(data[0], tuple):
                     return email.message_from_bytes(data[0][1])
                 return None
-    except Exception:  # noqa: BLE001 - fall through to the plain fetch
+    except Exception:  # noqa: BLE001,S110 - fall through to the plain fetch
         pass
     typ, data = client.uid("fetch", uid, "(RFC822)")
     if typ == "OK" and data and isinstance(data[0], tuple):
