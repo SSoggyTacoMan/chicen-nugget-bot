@@ -403,6 +403,8 @@ change them at runtime:
 
 endpoint-affecting settings are owner-only even when the caller is an admin: `ai_router_base_url`, the router model/tool switches, `mac_bridge_url`, `imap_host`/`imap_port`/`imap_user`, `repo_url`, `github_username`, `google_client_id`, `google_redirect_uri` and the recap channels. those decide where the owner's prompts, mail, Mac bridge, GitHub pushes or personal recaps go, so an admin cannot redirect them.
 
+URL-valued settings (`ai_router_base_url`, `mac_bridge_url`, `google_redirect_uri`, `watch_urls`, `repo_url`) are checked when you set them, in both `/nugget config` and `/nugget setup`: plain http(s) only with no credentials in the URL, https required for remote bridge/redirect/watch links (loopback may use http), and `repo_url` also accepts the `owner/repo` shorthand. `off` clears a URL setting instead of storing a placeholder.
+
 ```text
 /nugget config ai_model ...
 /nugget config ai_assistant_model ...
