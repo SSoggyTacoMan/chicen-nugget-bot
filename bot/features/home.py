@@ -23,7 +23,7 @@ from bot.identity import assistant_name
 from bot.reminders import confirmation_text, create_reminder, dm_target
 from bot.runtime import runtime
 from bot import nonai
-from bot.slack_api import post, post_ephemeral
+from bot.slack_api import post, post_ephemeral, user_info
 from bot.utils.text import disarm_broadcasts, escape_mrkdwn, inline_code
 from bot.utils.timeparse import describe_recurrence, format_when, parse_when
 from bot.utils.tz import tzinfo
@@ -78,8 +78,7 @@ def _short(text: str, limit: int = 120) -> str:
     return clean if len(clean) <= limit else clean[: limit - 1].rstrip() + "…"
 
 
-_NAME_CACHE: dict[str, tuple[float, str]] = {}
-_NAME_TTL = 600.0
+
 
 
 def _first_name(name: str) -> str:
@@ -88,18 +87,10 @@ def _first_name(name: str) -> str:
 
 
 async def _display_name(client: Any, user_id: str) -> str:
-    """The caller's Slack name, cached so republishes stay cheap."""
+    """The caller's Slack name; user_info's TTL cache keeps republishes cheap."""
     if not user_id:
         return ""
-    now = time.monotonic()
-    cached = _NAME_CACHE.get(user_id)
-    if cached and now - cached[0] < _NAME_TTL:
-        return cached[1]
-    try:
-        response = await client.users_info(user=user_id)
-    except Exception:  # noqa: BLE001 - a greeting without a name is fine
-        return ""
-    user = response.get("user") if isinstance(response, dict) else None
+    user = await user_info(client, user_id)
     if not isinstance(user, dict):
         return ""
     profile = user.get("profile") or {}
@@ -110,8 +101,6 @@ async def _display_name(client: Any, user_id: str) -> str:
         or user.get("name")
         or ""
     ).strip()
-    if name:
-        _NAME_CACHE[user_id] = (now, name)
     return name
 
 
