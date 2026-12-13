@@ -6001,7 +6001,7 @@ class Toolbox:
                     },
                 )
             if resp.status_code != 200:
-                return _error(f"drive API error ({resp.status_code}): {resp.text[:300]}")
+                return _error(f"drive API error ({resp.status_code}): {redact_error(resp.text, 300)}")
             files = resp.json().get("files") or []
             if not files:
                 return "no matching Drive files found."
@@ -6017,7 +6017,7 @@ class Toolbox:
                     params={"fields": "id,name,mimeType"},
                 )
                 if meta.status_code != 200:
-                    return _error(f"drive metadata error ({meta.status_code}): {meta.text[:300]}")
+                    return _error(f"drive metadata error ({meta.status_code}): {redact_error(meta.text, 300)}")
                 info = meta.json()
                 mime = info.get("mimeType") or ""
                 export_map = {
@@ -6224,7 +6224,7 @@ class Toolbox:
                     if inserted.status_code != 200:
                         return _error(
                             "doc created but writing it failed "
-                            f"({inserted.status_code}): {inserted.text[:300]}"
+                            f"({inserted.status_code}): {redact_error(inserted.text, 300)}"
                         )
             link = f"https://docs.google.com/document/d/{doc_id}/edit"
             return f"created Google Doc '{title}' ({link})."
@@ -6331,7 +6331,7 @@ class Toolbox:
                     if wrote.status_code != 200:
                         return _error(
                             "sheet created but writing headers failed "
-                            f"({wrote.status_code}): {wrote.text[:300]}"
+                            f"({wrote.status_code}): {redact_error(wrote.text, 300)}"
                         )
             return f"created spreadsheet '{title}' ({link})."
 
@@ -6616,7 +6616,7 @@ class Toolbox:
                     if updated.status_code != 200:
                         return _error(
                             "presentation created but adding slides failed "
-                            f"({updated.status_code}): {updated.text[:300]}"
+                            f"({updated.status_code}): {redact_error(updated.text, 300)}"
                         )
                 if wanted:
                     detail = await http.get(f"{base}/{quote(presentation_id)}")
@@ -6661,7 +6661,7 @@ class Toolbox:
                             if filled.status_code != 200:
                                 return _error(
                                     "presentation created but writing slide text failed "
-                                    f"({filled.status_code}): {filled.text[:300]}"
+                                    f"({filled.status_code}): {redact_error(filled.text, 300)}"
                                 )
             link = f"https://docs.google.com/presentation/d/{presentation_id}/edit"
             return (
@@ -6779,7 +6779,7 @@ class Toolbox:
                 data = {}
             status = str(data.get("status") or "")
             if resp.status_code != 200 or status != "OK":
-                detail = data.get("error_message") or resp.text[:200]
+                detail = data.get("error_message") or redact_error(resp.text, 200)
                 return _error(f"maps directions error ({status or resp.status_code}): {detail}")
             routes = data.get("routes") or []
             if not routes:
@@ -6809,7 +6809,7 @@ class Toolbox:
                 data = {}
             status = str(data.get("status") or "")
             if resp.status_code != 200 or status not in {"OK", "ZERO_RESULTS"}:
-                detail = data.get("error_message") or resp.text[:200]
+                detail = data.get("error_message") or redact_error(resp.text, 200)
                 return _error(f"places error ({status or resp.status_code}): {detail}")
             results = data.get("results") or []
             if not results:
@@ -8150,7 +8150,7 @@ class Toolbox:
                     },
                 )
                 if response.status_code != 200:
-                    return _error(f"ocr failed with http {response.status_code}: {response.text[:200]}")
+                    return _error(f"ocr failed with http {response.status_code}: {redact_error(response.text, 200)}")
                 data = response.json()
                 pages = [
                     (p.get("markdown") or "").strip()
@@ -8734,7 +8734,7 @@ class Toolbox:
                     return _error(f"unknown action: {action}")
 
                 if resp.status_code >= 400:
-                    detail = resp.text[:500]
+                    detail = redact_error(resp.text, 500)
                     return _error(f"github {action} failed ({resp.status_code}): {detail}")
                 data = resp.json() if getattr(resp, "content", b"") else {}
                 if action in {"create_pr", "create_issue"}:
