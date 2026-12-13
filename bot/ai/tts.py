@@ -213,7 +213,7 @@ async def synthesize(
         except httpx.HTTPError as exc:
             raise TTSError(0, f"tts request failed: {redact_error(str(exc), 160)}") from exc
         if response.status_code not in {200, 201}:
-            detail = response.text[:400]
+            detail = redact_error(response.text, 400)
             raise TTSError(response.status_code, detail or "tts request failed")
         try:
             payload = response.json()
