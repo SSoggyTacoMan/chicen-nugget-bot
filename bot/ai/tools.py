@@ -8896,6 +8896,10 @@ class Toolbox:
                 str(dest),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                # own process group, so a timed-out clone takes its
+                # git-remote-https child down with it instead of leaving it
+                # running and writing into the sandbox
+                start_new_session=True,
                 env={
                     **safe_env(),
                     "GIT_TERMINAL_PROMPT": "0",
@@ -8903,7 +8907,7 @@ class Toolbox:
                 },
             )
             captured = await communicate_capped(
-                proc, timeout=timeout, max_bytes=64_000, kill_group=False
+                proc, timeout=timeout, max_bytes=64_000, kill_group=True
             )
         except Exception as exc:  # noqa: BLE001
             return f"failed to run git clone: {exc}"
