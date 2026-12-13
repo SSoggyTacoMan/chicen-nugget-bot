@@ -465,7 +465,7 @@ owner and admin checks happen in code against the real slack sender. the prompt 
 
 `sandbox` is a persistent workspace for actual dev work. create one, clone a repo, run commands, edit files and keep reading across turns. it stays on disk until you delete it. `clone_repo` is just a one-shot peek.
 
-owner/admin only, dm only. it's a workspace boundary, not a security boundary: commands run as the same os user as the bot.
+owner/admin only, dm only. it's a workspace boundary, not a security boundary: commands run as the same os user as the bot. they still get rlimit caps (cpu, 1GB memory, 256 fds, 64MB files), a scrubbed environment and an empty `HOME`, and `run_code` additionally needs an approval card showing the code plus a sha256 fingerprint of the exact args.
 
 | action | what it does |
 |---|---|
