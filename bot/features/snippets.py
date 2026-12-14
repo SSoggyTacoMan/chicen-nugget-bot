@@ -14,7 +14,7 @@ import re
 from bot.features.bans import is_banned
 from bot.runtime import runtime
 from bot.slack_api import post, post_ephemeral
-from bot.utils.text import disarm_broadcasts, is_ignored_message
+from bot.utils.text import disarm_broadcasts, disarm_mentions, escape_mrkdwn, is_ignored_message
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +76,7 @@ async def cmd_snippet(ack, command, client) -> None:
             return
         lines = [f"*snippets · {len(rows)}*"]
         lines += [
-            f"• `?{row['name']}` · {row['uses']} uses · {row['body'][:100]}"
+            f"• `?{row['name']}` · {row['uses']} uses · {escape_mrkdwn(str(row['body'])[:100])}"
             for row in rows
         ]
         await post_ephemeral(client, channel_id, user_id, "\n".join(lines))
@@ -158,8 +158,9 @@ async def on_snippet_message(event: dict, client) -> None:
     if row is None:
         logger.debug("unknown snippet ?%s in %s", name, channel)
         return
-    body = expand(row["body"], user_id=user_id, channel_id=channel)
-    body = disarm_broadcasts(body)
+    body = expand(
+        disarm_mentions(disarm_broadcasts(row["body"])), user_id=user_id, channel_id=channel
+    )
     if not body.strip():
         return
     target = event.get("thread_ts") or event.get("ts")

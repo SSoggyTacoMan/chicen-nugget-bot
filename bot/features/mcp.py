@@ -9,6 +9,7 @@ from typing import Any
 from bot.ai import mcp
 from bot.runtime import runtime
 from bot.slack_api import post_ephemeral
+from bot.utils.text import escape_mrkdwn, inline_code, redact_error
 
 logger = logging.getLogger(__name__)
 
@@ -77,9 +78,9 @@ async def cmd_mcp(ack, command, client) -> None:
             state = "on" if row.get("enabled") else "off"
             error = row.get("last_error") or ""
             lines.append(
-                f"• `{row['name']}` · {state} · {row['url']} · "
+                f"• `{inline_code(str(row['name']))}` · {state} · {escape_mrkdwn(str(row['url']))} · "
                 f"{len(_tools(row))} tools"
-                + (f" · error: {error[:120]}" if error else "")
+                + (f" · error: {escape_mrkdwn(error[:120])}" if error else "")
             )
         await post_ephemeral(client, channel_id, user_id, "\n".join(lines))
         return
@@ -113,13 +114,15 @@ async def cmd_mcp(ack, command, client) -> None:
             return
         if db.mcp_server(name) is not None:
             await post_ephemeral(
-                client, channel_id, user_id, f"`{name}` already exists. remove it first."
+                client, channel_id, user_id, f"`{inline_code(name)}` already exists. remove it first."
             )
             return
         try:
             server_id = db.add_mcp_server(name, url, created_by=user_id)
         except Exception as exc:  # noqa: BLE001
-            await post_ephemeral(client, channel_id, user_id, f"could not add it: {exc}")
+            await post_ephemeral(
+                client, channel_id, user_id, f"could not add it: {escape_mrkdwn(redact_error(str(exc)))}"
+            )
             return
         if len(parts) > 2:
             db.kv_set(token_key(server_id), parts[2])
@@ -129,7 +132,7 @@ async def cmd_mcp(ack, command, client) -> None:
             client,
             channel_id,
             user_id,
-            f"added `{name}`. " + (f"loaded {message}." if ok else f"could not load tools: {message}"),
+            f"added `{inline_code(name)}`. " + (f"loaded {escape_mrkdwn(message)}." if ok else f"could not load tools: {escape_mrkdwn(message)}"),
         )
         return
 
@@ -143,23 +146,23 @@ async def cmd_mcp(ack, command, client) -> None:
         lines = ["*MCP refresh*"]
         for row in rows:
             ok, message = await refresh_server(db, row)
-            lines.append(f"• `{row['name']}`: " + (message if ok else f"failed: {message}"))
+            lines.append(f"• `{inline_code(str(row['name']))}`: " + (escape_mrkdwn(message) if ok else f"failed: {escape_mrkdwn(message)}"))
         await post_ephemeral(client, channel_id, user_id, "\n".join(lines))
         return
     server = db.mcp_server(name)
     if server is None:
-        await post_ephemeral(client, channel_id, user_id, f"no MCP server `{name}`.")
+        await post_ephemeral(client, channel_id, user_id, f"no MCP server `{inline_code(name)}`.")
         return
 
     if action in {"enable", "disable"}:
         db.set_mcp_enabled(name, action == "enable")
-        await post_ephemeral(client, channel_id, user_id, f"`{name}` is {action}d.")
+        await post_ephemeral(client, channel_id, user_id, f"`{inline_code(name)}` is {action}d.")
         return
 
     if action in {"remove", "delete"}:
         db.kv_del(token_key(int(server["id"])))
         db.delete_mcp_server(name)
-        await post_ephemeral(client, channel_id, user_id, f"removed `{name}`.")
+        await post_ephemeral(client, channel_id, user_id, f"removed `{inline_code(name)}`.")
         return
 
     if action == "token":
@@ -190,15 +193,15 @@ async def cmd_mcp(ack, command, client) -> None:
         tools = _tools(server)
         if not tools:
             await post_ephemeral(
-                client, channel_id, user_id, f"`{name}` has no cached tools. try `refresh`."
+                client, channel_id, user_id, f"`{inline_code(name)}` has no cached tools. try `refresh`."
             )
             return
         lines = [f"*{name} tools*"]
         for tool in tools[:40]:
             read_only = "read" if mcp.tool_is_read_only(tool) else "write"
             lines.append(
-                f"• `{tool.get('name')}` · {read_only} · "
-                f"{str(tool.get('description') or '')[:120]}"
+                f"• `{inline_code(str(tool.get('name') or ''))}` · {read_only} · "
+                f"{escape_mrkdwn(str(tool.get('description') or '')[:120])}"
             )
         await post_ephemeral(client, channel_id, user_id, "\n".join(lines))
         return

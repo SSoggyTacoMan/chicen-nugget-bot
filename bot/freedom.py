@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 
 from bot.runtime import runtime
+from bot.utils.text import inline_code
 
 logger = logging.getLogger(__name__)
 
@@ -136,7 +137,7 @@ def resolve_device_ids(requested: list[Any], mine: dict[int, dict[str, Any]]) ->
             None,
         )
         if match is None:
-            return f"`{item}` is not on the FREEDOM_DEVICE_NAMES allowlist."
+            return f"`{inline_code(str(item))}` is not on the FREEDOM_DEVICE_NAMES allowlist."
         resolved.append(match)
     return resolved
 

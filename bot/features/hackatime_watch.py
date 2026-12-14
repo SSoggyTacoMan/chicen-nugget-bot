@@ -7,6 +7,7 @@ not per-project milestones; the per-project API is not public here.
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from urllib.parse import quote
@@ -14,7 +15,10 @@ from urllib.parse import quote
 import httpx
 
 from bot.runtime import runtime
-from bot.slack_api import post, post_ephemeral
+
+# Cap the stats response body (a JSON int should be a few hundred bytes).
+MAX_RESPONSE_BYTES = 256 * 1024
+from bot.slack_api import _download_capped, post, post_ephemeral
 
 logger = logging.getLogger(__name__)
 
@@ -40,12 +44,16 @@ async def total_seconds() -> int | None:
         return None
     try:
         async with httpx.AsyncClient(timeout=10, headers={"User-Agent": "chicen-nugget-bot"}) as http:
-            response = await http.get(
-                f"https://hackatime.hackclub.com/api/v1/users/{quote(username, safe='')}/stats"
+            # stream with a byte cap: a broken endpoint must not load a huge
+            # body into memory
+            status, body, _headers = await _download_capped(
+                http,
+                f"https://hackatime.hackclub.com/api/v1/users/{quote(username, safe='')}/stats",
+                MAX_RESPONSE_BYTES,
             )
-            if response.status_code != 200:
+            if status != 200 or body is None:
                 return None
-            data = (response.json() or {}).get("data") or {}
+            data = (json.loads(body) or {}).get("data") or {}
     except Exception:  # noqa: BLE001
         logger.warning("hackatime watch fetch failed", exc_info=True)
         return None

@@ -29,6 +29,19 @@ def test_quiet_hours_wrap_midnight():
     assert is_quiet_now(_settings(quiet_hours_start=-1, quiet_hours_end=-1), noon) is False
 
 
+def test_quiet_hours_boundaries_and_disabled():
+    noon_settings = _settings(quiet_hours_start=9 * 60, quiet_hours_end=17 * 60)
+    at_9 = datetime(2026, 11, 14, 9, 0, tzinfo=tzinfo())
+    at_1659 = datetime(2026, 11, 14, 16, 59, tzinfo=tzinfo())
+    at_17 = datetime(2026, 11, 14, 17, 0, tzinfo=tzinfo())
+    assert is_quiet_now(noon_settings, at_9) is True   # start is inclusive
+    assert is_quiet_now(noon_settings, at_1659) is True
+    assert is_quiet_now(noon_settings, at_17) is False  # end is exclusive
+    # a zero-length window disables quiet hours instead of muting everything
+    same = _settings(quiet_hours_start=9 * 60, quiet_hours_end=9 * 60)
+    assert is_quiet_now(same, at_9) is False
+
+
 def test_proactive_daily_cap(tmp_path):
     db = Database(str(tmp_path / "proactive.db"))
     db.init()

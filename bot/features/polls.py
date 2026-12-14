@@ -10,7 +10,7 @@ from typing import Any
 from bot.features.bans import is_banned
 from bot.runtime import runtime
 from bot.slack_api import post, post_ephemeral, update
-from bot.utils.text import escape_mrkdwn
+from bot.utils.text import escape_mrkdwn, inline_code
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +58,7 @@ def _blocks(poll: dict[str, Any], counts: list[int], total: int) -> list[dict[st
     blocks: list[dict[str, Any]] = [
         {
             "type": "section",
+            # question/options are escaped at creation time before storage
             "text": {"type": "mrkdwn", "text": f"*{poll['question']}*"},
         }
     ]
@@ -95,11 +96,11 @@ def _blocks(poll: dict[str, Any], counts: list[int], total: int) -> list[dict[st
                 }
             )
 
-    footer = f"{total} vote{'s' if total != 1 else ''}"
+    footer = f"`#{poll['id']}` · {total} vote{'s' if total != 1 else ''}"
     if poll.get("closed"):
         footer += " · poll closed"
     else:
-        footer += " · click an option to vote, click another to change it"
+        footer += " · click an option to vote, click another to change it · `/nugget pollclose #" + poll["id"] + "` to close"
     blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": footer}]})
     return blocks
 
@@ -195,14 +196,14 @@ async def cmd_pollclose(ack, command, client) -> None:
         return
     poll = runtime.db.poll(poll_id)
     if not poll:
-        await post_ephemeral(client, channel_id, user_id, f"no poll `{poll_id}`.")
+        await post_ephemeral(client, channel_id, user_id, f"no poll `{inline_code(poll_id)}`.")
         return
     if poll["creator"] != user_id and not runtime.settings.is_admin(user_id):
         await post_ephemeral(client, channel_id, user_id, "only the poll creator or an admin can close it.")
         return
     runtime.db.close_poll(poll_id)
     await _refresh(client, poll_id)
-    await post_ephemeral(client, channel_id, user_id, f"closed poll `{poll_id}`.")
+    await post_ephemeral(client, channel_id, user_id, f"closed poll `{inline_code(poll_id)}`.")
 
 
 async def _ephemeral(body: dict[str, Any], client, text: str) -> None:

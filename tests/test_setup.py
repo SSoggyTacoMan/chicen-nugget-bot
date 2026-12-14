@@ -1016,3 +1016,65 @@ def test_api_keys_modal_and_submit_store_a_google_api_key(tmp_path, monkeypatch)
         )
     )
     assert db.kv_get("config:google_api_key") == "AIza-test"
+
+
+def test_setup_status_escapes_mrkdwn_in_config_values(tmp_path):
+    from bot.db import Database
+
+    db = Database(tmp_path / "cfg.db")
+    db.init()
+    db.kv_set("config:google_client_id", "id")
+    db.kv_set("config:google_client_secret", "secret")
+    db.kv_set("config:google_refresh_token", "tok")
+    db.kv_set("config:google_email", "a@b.c <@U999>")
+    db.kv_set("config:github_username", "evil<!channel>")
+    db.kv_set("config:github_token", "tok")
+    db.kv_set("config:imap_host", "h <@U111>")
+    db.kv_set("config:imap_user", "u <@U222>")
+    db.kv_set("config:imap_password", "p")
+    db.kv_set("config:mac_bridge_url", "http://x <@U333>")
+    settings = SimpleNamespace(
+        google_client_id=None,
+        google_client_secret=None,
+        google_refresh_token=None,
+        google_access_token=None,
+        google_redirect_uri=None,
+        mac_bridge_url=None,
+        mac_bridge_token=None,
+        github_username=None,
+        github_token=None,
+        repo_url=None,
+        imap_host=None,
+        imap_port=993,
+        imap_user=None,
+        imap_password=None,
+        slack_owner_token=None,
+        slack_owner_cookie=None,
+    )
+    text = integrations.setup_status_text(db, settings)
+    assert "<@U999>" not in text and "&lt;@U999&gt;" in text
+    assert "<!channel>" not in text and "&lt;!channel&gt;" in text
+    assert "<@U111>" not in text and "<@U222>" not in text and "<@U333>" not in text
+
+
+def test_current_setting_never_reveals_a_secret_key(tmp_path, monkeypatch):
+    from bot.features import setup as setup_feature
+    from bot.runtime import runtime
+
+    db = Database(tmp_path / "s.db")
+    db.init()
+    db.kv_set("config:github_token", "xoxp-super-secret")
+    db.kv_set("config:welcome_public", "true")
+    monkeypatch.setattr(runtime, "db", db)
+    monkeypatch.setattr(
+        runtime, "settings", SimpleNamespace(welcome_public=True)
+    )
+    try:
+        out = setup_feature._current_setting("github_token")
+        assert "xoxp-super-secret" not in out
+        assert "secret" in out
+        assert setup_feature._current_setting("welcome_public") == "true"
+        script = setup_feature.chat_setup_script("welcomer")
+        assert script is not None and "xoxp-super-secret" not in script
+    finally:
+        monkeypatch.undo()

@@ -124,3 +124,22 @@ def test_build_digest_omits_empty_sections(tmp_path):
     text = stats.build_digest(db, SimpleNamespace(bot_name="nugget"), UTC)
     assert "pending requests:" not in text
     assert "next reminders:" not in text
+
+
+def test_build_digest_escapes_request_reasons_and_reminder_bodies(tmp_path):
+    from datetime import datetime, timezone
+
+    from bot.db import Database
+    from bot.features.stats import build_digest
+    from types import SimpleNamespace
+    from zoneinfo import ZoneInfo
+
+    db = Database(str(tmp_path / "stats.db"))
+    db.init()
+    db.create_access_request("U9", "please <@U999> <!channel> let me in")
+    db.add_reminder("U_OWNER", "dm:U_OWNER", "call <!here> about <@U888>", datetime(2030, 1, 1, tzinfo=timezone.utc), None)
+    settings = SimpleNamespace(bot_name="nugget")
+    out = build_digest(db, settings, ZoneInfo("UTC"))
+    assert "<@U999>" not in out and "&lt;@U999&gt;" in out
+    assert "<!channel>" not in out
+    assert "<!here>" not in out and "<@U888>" not in out

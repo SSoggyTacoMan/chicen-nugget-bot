@@ -8,9 +8,11 @@ import re
 import time
 import xml.etree.ElementTree as ET
 from typing import Any
+from urllib.parse import urlparse
 
 from bot.runtime import runtime
 from bot.slack_api import _download_capped, post, post_ephemeral, public_http
+from bot.utils.text import disarm_broadcasts, escape_mrkdwn
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +24,13 @@ MAX_FEED_BYTES = 2_000_000
 # of billion-laughs/quadratic-blowup attacks. An RSS feed never needs a DTD.
 _FORBIDDEN_XML = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 _last_check = 0.0
+
+
+def _line(item: dict[str, str]) -> str:
+    """One mrkdwn bullet; plain title when the feed gave no usable link."""
+    link = item["link"]
+    title = disarm_broadcasts(escape_mrkdwn(item["title"]))
+    return f"• <{link}|{title}>" if link else f"• {title}"
 
 
 def _parse_feed(content: bytes) -> list[dict[str, str]]:
@@ -42,6 +51,15 @@ def _parse_feed(content: bytes) -> list[dict[str, str]]:
         link = (item.findtext("link") or "").strip()
         guid = (item.findtext("guid") or link).strip()
         title = (item.findtext("title") or "").strip()
+        # link/title land in Slack mrkdwn as `<link|title>`; strip the
+        # delimiters and only keep http(s) links so a hostile feed can't
+        # break the formatting or smuggle in another link
+        title = title.replace("<", "").replace(">", "").replace("|", "").strip()
+        if link and urlparse(link).scheme not in {"http", "https"}:
+            link = ""
+        # the link lands inside `<link|title>` mrkdwn; delimiters would break
+        # out of the link format
+        link = link.replace("<", "").replace(">", "").replace("|", "")
         if guid and title:
             items.append({"guid": guid, "title": title, "link": link})
     return items
@@ -107,7 +125,7 @@ async def tick() -> None:
     if not owner:
         return
     client = runtime.user_client or runtime.client
-    lines = [f"• <{item['link']}|{item['title']}>" for item in new[:3]]
+    lines = [_line(item) for item in new[:3]]
     more = f"\n_(+{len(new) - 3} more)_" if len(new) > 3 else ""
     await post(
         client,
@@ -137,7 +155,7 @@ async def cmd_news(ack, command, client) -> None:
         channel_id,
         user_id,
         "new on hack club news:\n"
-        + "\n".join(f"• <{item['link']}|{item['title']}>" for item in new[:5]),
+        + "\n".join(_line(item) for item in new[:5]),
     )
 
 

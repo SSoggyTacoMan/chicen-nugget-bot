@@ -21,7 +21,7 @@ from bot.slack_api import (
     error_code,
     post_ephemeral,
 )
-from bot.utils.text import escape_mrkdwn, extract_id
+from bot.utils.text import escape_mrkdwn, extract_id, inline_code, redact_error
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +42,7 @@ def control_channel_id(db: Any | None = None, settings: Any | None = None) -> st
             value = stored.strip()
             if value.lower() in {"off", "none", "0", "false", "no"}:
                 return ""
-            return value
+            return value.upper()
     value = getattr(settings, "control_channel_id", "")
     if isinstance(value, str):
         value = value.strip()
@@ -55,7 +55,7 @@ def control_channel_id(db: Any | None = None, settings: Any | None = None) -> st
 def is_control_channel(
     channel: str | None, db: Any | None = None, settings: Any | None = None
 ) -> bool:
-    return bool(channel) and channel == control_channel_id(db, settings)
+    return bool(channel) and channel.upper() == control_channel_id(db, settings)
 
 
 def control_channel_name(db: Any | None = None, settings: Any | None = None) -> str:
@@ -216,7 +216,7 @@ async def _invite(client, channel: str, users: list[str]) -> str:
             code = error_code(exc)
             if code in {"already_in_channel", "cant_invite_self"}:
                 continue
-            errors.append(code or str(exc)[:120])
+            errors.append(code or redact_error(str(exc), 120)[:120])
     return "; ".join(errors)
 
 
@@ -282,7 +282,7 @@ async def cmd_control(ack, command, client) -> None:
         note = (
             f"created <#{channel_id}>. add anyone else manually if you want them in it."
             if not invite_error
-            else f"created <#{channel_id}>, but the invite needs a hand: `{invite_error}`."
+            else f"created <#{channel_id}>, but the invite needs a hand: `{inline_code(str(invite_error))}`."
         )
         await post_ephemeral(client, channel, speaker, note)
         return
@@ -337,7 +337,7 @@ async def cmd_control(ack, command, client) -> None:
             "mention and are delivered as Boi."
             if not invite_error
             else f"control channel set to <#{channel_id}>, but the invite needs a hand: "
-            f"`{invite_error}`."
+            f"`{inline_code(str(invite_error))}`."
         )
         await post_ephemeral(client, channel, speaker, note)
         return
@@ -374,7 +374,7 @@ async def cmd_control(ack, command, client) -> None:
             client,
             channel,
             speaker,
-            f"control channel id `{existing}` is set, but slack couldn't read it. "
+            f"control channel id `{inline_code(str(existing))}` is set, but slack couldn't read it. "
             "use `/nugget control set #channel` or `/nugget control off`.",
         )
         return

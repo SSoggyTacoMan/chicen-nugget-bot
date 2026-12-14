@@ -299,3 +299,32 @@ def test_task_command_remove_pause_resume_and_run(tmp_path, monkeypatch):
         assert "removed task" in ephemeral.await_args.args[3]
     finally:
         runtime.db, runtime.settings = old
+
+
+def test_task_list_escapes_prompt_text(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    old = (runtime.db, runtime.settings)
+    runtime.db, runtime.settings = db, _settings()
+    try:
+        db.add_scheduled_task(
+            user_id="U_OWNER",
+            channel_id="D1",
+            thread_ts=None,
+            prompt="ping <@U999> and <!channel> please",
+            next_run=(datetime.now(tzinfo()) + timedelta(hours=1)).timestamp(),
+            recurrence=None,
+        )
+        ephemeral = AsyncMock()
+        monkeypatch.setattr(ai_tasks, "post_ephemeral", ephemeral)
+        asyncio.run(
+            ai_tasks.cmd_task(
+                AsyncMock(),
+                {"user_id": "U_OWNER", "channel_id": "D1", "text": "list"},
+                SimpleNamespace(),
+            )
+        )
+        out = ephemeral.await_args.args[3]
+        assert "<@U999>" not in out and "<!channel>" not in out
+        assert "&lt;@U999&gt;" in out and "&lt;!channel&gt;" in out
+    finally:
+        runtime.db, runtime.settings = old

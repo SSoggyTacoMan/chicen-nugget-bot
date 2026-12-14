@@ -8,6 +8,7 @@ from bot.features import control as control_channel
 from bot.features import dm_chats
 from bot.runtime import runtime
 from bot.slack_api import post_ephemeral
+from bot.utils.text import disarm_broadcasts, disarm_mentions
 
 logger = logging.getLogger(__name__)
 
@@ -59,8 +60,11 @@ async def cmd_compact(ack, command, client) -> None:
     if runtime.agent is None or not getattr(settings, "ai_enabled", False):
         await post_ephemeral(client, channel_id, user_id, "the AI isn't available right now.")
         return
+    # The transcript feeds the model, so disarm mention/broadcast entities:
+    # a pasted `<@U...>`/`<!channel>` in someone's message must not survive
+    # into the stored summary and ping when it is later rendered.
     transcript = "\n".join(
-        f"{row.get('role')}: {str(row.get('text') or '')[:1200]}"
+        f"{row.get('role')}: {disarm_mentions(disarm_broadcasts(str(row.get('text') or '')[:1200]))}"
         for row in history
     )[:20000]
     try:

@@ -1419,3 +1419,57 @@ def test_home_gag_and_identity_selects_write_config(tmp_path):
             runtime.db, runtime.settings = old
 
     asyncio.run(main())
+
+
+def test_greeting_escapes_display_name():
+    from datetime import datetime, UTC
+
+    from bot.features import home
+
+    blocks = home._greeting_blocks(
+        None, "U1", display_name="<!here><@U999>", now=datetime.now(UTC)
+    )
+    text = blocks[0]["text"]["text"]
+    assert "<!here>" not in text and "<@U999>" not in text
+    assert "&lt;!here&gt;" in text and "&lt;@U999&gt;" in text
+
+
+def test_connection_states_escapes_config_values(monkeypatch):
+    from types import SimpleNamespace
+
+    from bot.features import home
+    from bot.runtime import runtime
+
+    monkeypatch.setattr(
+        runtime,
+        "settings",
+        SimpleNamespace(owner_user_id="U_OWNER", ai_enabled=True),
+    )
+    monkeypatch.setattr(runtime, "user_client", object())
+    db = MagicMock()
+    db.kv_get.return_value = None
+    monkeypatch.setattr(runtime, "db", db)
+
+    import bot.integrations as integrations
+
+    monkeypatch.setattr(
+        integrations,
+        "github_config",
+        lambda db, settings: {"username": "evil<!channel>", "token": "t", "repo": ""},
+    )
+    monkeypatch.setattr(
+        home.integrations,
+        "github_config",
+        lambda db, settings: {"username": "evil<!channel>", "token": "t", "repo": ""},
+    )
+    monkeypatch.setattr(
+        home,
+        "assistant_name",
+        lambda settings, db: "boi <@U999>",
+    )
+    blocks = home._connection_states(db, SimpleNamespace())
+    import json
+
+    text = json.dumps(blocks)
+    assert "<!channel>" not in text and "<@U999>" not in text
+    assert "&lt;!channel&gt;" in text and "&lt;@U999&gt;" in text

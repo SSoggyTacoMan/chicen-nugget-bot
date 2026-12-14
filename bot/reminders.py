@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from bot.config import Settings
 from bot.db import Database
-from bot.utils.text import channel_mention
+from bot.utils.text import channel_mention, escape_mrkdwn
 from bot.utils.timeparse import ParsedWhen, describe_recurrence, format_when, next_occurrence
 
 DM_PREFIX = "dm:"
@@ -77,6 +77,7 @@ def reminder_line(reminder: dict, tz: ZoneInfo) -> str:
     body = reminder["text"].replace("\n", " ")
     if len(body) > 120:
         body = body[:117] + "..."
+    body = escape_mrkdwn(body)
     return (
         f"*#{reminder['id']}* {body}\n"
         f"    next: {format_when(datetime.fromtimestamp(reminder['next_run'], tz), tz)} "

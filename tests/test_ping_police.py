@@ -473,3 +473,13 @@ def test_add_rejects_disabled_group_id_and_handle(env):
 def test_add_trusts_id_when_lookup_fails(env):
     env.user_client.usergroups_list.side_effect = RuntimeError("ratelimited")
     assert asyncio.run(ping_police.resolve_target("S0NEW0001")) == "S0NEW0001"
+
+
+def test_resolve_target_normalizes_bare_subteam_id_case(env):
+    env.user_client.usergroups_list.side_effect = RuntimeError("ratelimited")
+    # a lowercase bare id is normalized so it matches the uppercase id slack sends
+    assert asyncio.run(ping_police.resolve_target("s0new0001")) == "S0NEW0001"
+    assert (
+        asyncio.run(ping_police.resolve_target("s0gone001", known=frozenset({"S0GONE001"}), active_only=False))
+        == "S0GONE001"
+    )

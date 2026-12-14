@@ -79,6 +79,7 @@ def load_skills() -> tuple[Skill, ...]:
 
 def clear_cache() -> None:
     load_skills.cache_clear()
+    _skill_words.cache_clear()
 
 
 def skill_index() -> list[dict[str, str]]:
@@ -88,13 +89,20 @@ def skill_index() -> list[dict[str, str]]:
     ]
 
 
+@lru_cache(maxsize=64)
+def _skill_words(skill: Skill) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    """Token sets for a skill, computed once (skills are immutable)."""
+    name = frozenset(_WORD.findall(skill.name.replace("-", " ")))
+    description = frozenset(_WORD.findall(skill.description.lower()))
+    body = frozenset(_WORD.findall(skill.body.lower()))
+    return name, description, body
+
+
 def _score(query: str, skill: Skill) -> int:
     words = {word for word in _WORD.findall(query.lower()) if word not in _STOP}
     if not words:
         return 0
-    name = set(_WORD.findall(skill.name.replace("-", " ")))
-    description = set(_WORD.findall(skill.description.lower()))
-    body = set(_WORD.findall(skill.body.lower()))
+    name, description, body = _skill_words(skill)
     return (
         10 * len(words & name)
         + 5 * len(words & description)

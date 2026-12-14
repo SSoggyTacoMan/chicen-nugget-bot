@@ -368,6 +368,30 @@ def test_public_veto_dms_the_owner_the_full_answer(tmp_path, monkeypatch):
     assert "<#C1>" in sent["text"]
 
 
+def test_public_veto_dm_chunks_a_long_answer(tmp_path, monkeypatch):
+    from bot.utils.text import MAX_SLACK_TEXT
+
+    agent = _agent(tmp_path)
+    monkeypatch.setattr(
+        "bot.ai.agent.channel_info",
+        AsyncMock(return_value={"is_private": False, "name": "general"}),
+    )
+    agent.client.conversations_open.return_value = {"channel": {"id": "D_OWNER"}}
+    long_answer = "my vps keeps the token in my .env. " + "word " * 2000
+    replies = iter([long_answer, "[NO_REPLY]"])
+
+    async def fake_chat(messages, *args, **kwargs):
+        return _response(next(replies)), "primary"
+
+    agent._chat = fake_chat
+    answer = _public_turn(agent, user_id="U_OWNER")
+    assert answer == PUBLIC_VETO_DM_REPLY
+    calls = agent.client.chat_postMessage.await_args_list
+    assert len(calls) > 1
+    assert all(len(c.kwargs["text"]) <= MAX_SLACK_TEXT for c in calls)
+    assert calls[0].kwargs["text"].startswith("(1/")
+
+
 def test_public_veto_never_dms_a_guest(tmp_path, monkeypatch):
     agent = _agent(tmp_path)
     monkeypatch.setattr(

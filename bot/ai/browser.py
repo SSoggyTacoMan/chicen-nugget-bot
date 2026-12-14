@@ -21,6 +21,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from bot.slack_api import is_private_host
+from bot.utils.text import redact_error
 
 try:
     from playwright.async_api import async_playwright
@@ -102,7 +103,7 @@ class BrowserManager:
                 logger.debug("failed to stop playwright after launch error", exc_info=True)
             self._playwright = None
             raise BrowserError(
-                f"couldn't start chromium: {exc}. run `playwright install --with-deps chromium`."
+                f"couldn't start chromium: {redact_error(str(exc), 160)}. run `playwright install --with-deps chromium`."
             ) from exc
 
     async def _host_blocked(self, hostname: str) -> bool:
@@ -223,7 +224,7 @@ class BrowserManager:
             except Exception:
                 logger.debug("page never reached network idle", exc_info=True)
         except Exception as exc:
-            raise BrowserError(f"couldn't open that page: {exc}") from exc
+            raise BrowserError(f"couldn't open that page: {redact_error(str(exc), 160)}") from exc
         session.last_used = time.monotonic()
         return await self.read(key)
 
@@ -234,7 +235,7 @@ class BrowserManager:
             url = session.page.url
             text = await session.page.inner_text("body")
         except Exception as exc:
-            raise BrowserError(f"couldn't read the page: {exc}") from exc
+            raise BrowserError(f"couldn't read the page: {redact_error(str(exc), 160)}") from exc
         session.last_used = time.monotonic()
         return {
             "title": title,
@@ -247,7 +248,7 @@ class BrowserManager:
         try:
             await session.page.click(selector, timeout=self.timeout * 1000)
         except Exception as exc:
-            raise BrowserError(f"couldn't click {selector!r}: {exc}") from exc
+            raise BrowserError(f"couldn't click {selector!r}: {redact_error(str(exc), 160)}") from exc
         session.last_used = time.monotonic()
         return await self.read(key)
 
@@ -256,7 +257,7 @@ class BrowserManager:
         try:
             await session.page.fill(selector, text, timeout=self.timeout * 1000)
         except Exception as exc:
-            raise BrowserError(f"couldn't fill {selector!r}: {exc}") from exc
+            raise BrowserError(f"couldn't fill {selector!r}: {redact_error(str(exc), 160)}") from exc
         session.last_used = time.monotonic()
         return await self.read(key)
 
@@ -265,7 +266,7 @@ class BrowserManager:
         try:
             await session.page.keyboard.press(key_name)
         except Exception as exc:
-            raise BrowserError(f"couldn't press {key_name!r}: {exc}") from exc
+            raise BrowserError(f"couldn't press {key_name!r}: {redact_error(str(exc), 160)}") from exc
         session.last_used = time.monotonic()
         return await self.read(key)
 
@@ -276,7 +277,7 @@ class BrowserManager:
                 selector, timeout=self.timeout * 1000
             )
         except Exception as exc:
-            raise BrowserError(f"couldn't find {selector!r}: {exc}") from exc
+            raise BrowserError(f"couldn't find {selector!r}: {redact_error(str(exc), 160)}") from exc
         session.last_used = time.monotonic()
         return await self.read(key)
 
@@ -303,7 +304,7 @@ class BrowserManager:
         try:
             data = await session.page.screenshot(full_page=full_page)
         except Exception as exc:
-            raise BrowserError(f"couldn't take a screenshot: {exc}") from exc
+            raise BrowserError(f"couldn't take a screenshot: {redact_error(str(exc), 160)}") from exc
         if len(data) > MAX_SCREENSHOT_BYTES:
             raise BrowserError("screenshot is too large; try full_page=false")
         session.last_used = time.monotonic()

@@ -154,3 +154,34 @@ def test_snippet_ignores_unknown_and_non_staff(tmp_path):
 
 def test_expand_placeholders():
     assert expand("{user} in {channel}", user_id="U1", channel_id="C1") == "<@U1> in <#C1>"
+
+
+def test_snippet_body_mentions_are_disarmed_but_placeholders_still_expand(tmp_path):
+    db = _db(tmp_path)
+    db.add_snippet("evil", "ping <@U999> and <!channel>, hi {user}")
+    settings = _settings()
+    old = (runtime.db, runtime.settings)
+    runtime.db, runtime.settings = db, settings
+    try:
+        client = AsyncMock()
+        client.chat_postMessage.return_value = SimpleNamespace(data={"ts": "1.1"})
+        asyncio.run(
+            snippets.on_snippet_message(
+                {
+                    "channel": "C1",
+                    "channel_type": "channel",
+                    "user": "U_MOD",
+                    "ts": "1.0",
+                    "text": "?evil",
+                },
+                client,
+            )
+        )
+        text = client.chat_postMessage.await_args.kwargs["text"]
+        assert "<@U999>" not in text
+        assert "&lt;@U999&gt;" in text
+        assert "<!channel>" not in text
+        assert "@channel" in text
+        assert "<@U_MOD>" in text  # {user} placeholder still pings the invoker on purpose
+    finally:
+        runtime.db, runtime.settings = old

@@ -21,6 +21,20 @@ def test_rate_limiter_disabled():
         assert limiter.allow("U1") == (True, 0)
 
 
+def test_rate_limiter_sweeps_stale_keys():
+    limiter = RateLimiter(1, window_seconds=60)
+    limiter._SWEEP_THRESHOLD = 8  # shrink for the test
+    for i in range(10):
+        assert limiter.allow(f"U{i}", now=float(i))[0] is True
+    # all hits are within the window, nothing to sweep yet
+    assert len(limiter._hits) == 10
+    # one more key past the threshold with an old hit present sweeps the stale ones
+    assert limiter.allow("U_late", now=1000.0)[0] is True
+    assert "U0" not in limiter._hits
+    assert "U_late" in limiter._hits
+    assert len(limiter._hits) <= 2
+
+
 def test_parse_imagine_flags():
     assert _parse_imagine("a nugget astronaut --wide") == ("a nugget astronaut", "16:9")
     assert _parse_imagine("a nugget castle --tall") == ("a nugget castle", "9:16")
@@ -1994,7 +2008,7 @@ def test_send_dm_and_post_message_as_user():
     from unittest.mock import AsyncMock, MagicMock
 
     from bot.ai.tools import Toolbox, ToolContext
-    from bot.slack_api import _display_cache
+    from bot.slack_api import clear_display_cache
 
     settings = MagicMock()
     settings.owner_user_id = "U0OWNER01"
@@ -2048,7 +2062,7 @@ def test_send_dm_and_post_message_as_user():
         )
 
     async def run():
-        _display_cache.clear()
+        clear_display_cache()
         ctx = make_ctx(native=False)
 
         # 1. send_dm default (as bot)
@@ -2150,7 +2164,7 @@ def test_send_dm_and_post_message_as_user():
 
         # 6. profile lookup failure is a clear error, not a silent fallback
         bot_client.chat_postMessage.reset_mock()
-        _display_cache.clear()
+        clear_display_cache()
         bot_client.users_info = AsyncMock(side_effect=RuntimeError("missing_scope"))
         err = await box.execute(
             "post_message", {"channel": "C123456789", "text": "hi", "as_user": True}, ctx
@@ -2354,11 +2368,17 @@ def test_agent_model_selection_per_identity(tmp_path):
     assert agent._models_for(True) == ["bot-model", "bot-fallback"]
 
 
-def test_all_users_cache_and_ratelimit_fallback():
+def test_all_users_cache_and_ratelimit_fallback(monkeypatch):
     import asyncio
     from unittest.mock import AsyncMock
 
+    import bot.slack_api as slack_api
     from bot.slack_api import _users_cache, all_users
+
+    async def _no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(slack_api.asyncio, "sleep", _no_sleep)
 
     client = AsyncMock()
     client.token = "xoxb-cache-test"
@@ -3644,5 +3664,220 @@ def test_transcribe_slack_audio_retries_with_session_cookie():
             {"Authorization": "Bearer xoxb-token"},
             {"Cookie": "d=cookie-value"},
         ]
+
+    asyncio.run(run())
+
+
+def test_8ball_command_answers_and_escapes_question():
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+
+    from bot.features.nuggets import EIGHT_BALL_ANSWERS, cmd_8ball
+
+    posted = []
+
+    async def fake_post(client, channel, text, **kw):
+        posted.append(text)
+        return {"ok": True, "ts": "1.0"}
+
+    with patch("bot.features.nuggets.post", new=fake_post):
+        asyncio.run(
+            cmd_8ball(
+                AsyncMock(),
+                {"channel_id": "C1", "user_id": "U1", "text": "will it rain <@U999>?"},
+                AsyncMock(),
+            )
+        )
+    assert ":8ball:" in posted[-1]
+    assert any(f"*{a}*" in posted[-1] for a in EIGHT_BALL_ANSWERS)
+    assert "<@U999>" not in posted[-1]
+    assert "&lt;@U999&gt;" in posted[-1]
+
+
+def test_router_has_8ball_aliases():
+    from bot.features import router
+
+    for alias in ("8ball", "eightball", "magic8ball"):
+        handler, _ = router.resolve(alias)
+        assert handler is not None
+
+
+def test_eight_ball_has_the_full_classic_set():
+    from bot.features.nuggets import EIGHT_BALL_ANSWERS
+
+    assert len(EIGHT_BALL_ANSWERS) == 20
+    assert len(set(EIGHT_BALL_ANSWERS)) == 20
+
+
+def test_inspect_search_sync_matches_caps_and_forbidden(tmp_path):
+    from bot.ai.tools import _inspect_search_sync
+
+    (tmp_path / "a.py").write_text("hello world\nneedle here\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("needle in secret\n", encoding="utf-8")
+    (tmp_path / "big.txt").write_text("needle " + "x" * 5000 + "\n", encoding="utf-8")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "b.py").write_text("needle nested\n", encoding="utf-8")
+
+    def is_forbidden(p):
+        return p.name == ".env"
+
+    out = _inspect_search_sync(tmp_path, "needle", is_forbidden)
+    assert "a.py:2: needle here" in out
+    assert "sub/b.py:1: needle nested" in out
+    assert ".env" not in out  # forbidden file skipped
+    assert "big.txt" not in out  # line over the cap is skipped
+    assert "no matches" in _inspect_search_sync(tmp_path, "absent", is_forbidden)
+    # invalid regex falls back to a literal search
+    out = _inspect_search_sync(tmp_path, "nee(dle", is_forbidden)
+    assert "no matches" in out
+
+
+def test_inspect_code_search_runs_off_loop_with_timeout(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+
+    import bot.ai.tools as tools_mod
+    from bot.ai.tools import Toolbox, ToolContext
+
+    async def slow_to_thread(*_args, **_kwargs):
+        await asyncio.sleep(30)
+        return "too late"
+
+    # the search runs in a worker thread; simulate a worker that never returns
+    monkeypatch.setattr(tools_mod.asyncio, "to_thread", lambda *_a, **_k: slow_to_thread())
+    monkeypatch.setattr(tools_mod, "_INSPECT_SEARCH_TIMEOUT", 0.05)
+
+    box = Toolbox(MagicMock())
+    ctx = ToolContext(
+        db=MagicMock(),
+        settings=MagicMock(),
+        client=AsyncMock(),
+        user_client=None,
+        bot_user_id="U_BOT",
+        user_id="U_OWNER",
+        channel_id="D1",
+        thread_ts=None,
+        is_dm=True,
+        is_owner=True,
+        is_admin=True,
+    )
+    out = asyncio.run(box._tool_inspect_code({"action": "search", "pattern": "x"}, ctx))
+    assert "timed out" in out
+
+
+def test_remember_caps_note_file_size(tmp_path, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+
+    import bot.ai.tools as tools_mod
+    from bot.ai.tools import Toolbox, ToolContext
+    from bot.db import Database
+
+    monkeypatch.setattr(tools_mod, "MAX_NOTE_FILE_CHARS", 2000)
+    db = Database(str(tmp_path / "cap.db"))
+    db.init()
+    settings = MagicMock()
+    settings.data_dir = tmp_path
+    box = Toolbox(settings)
+    ctx = ToolContext(
+        db=db, settings=settings, client=AsyncMock(), user_client=None,
+        bot_user_id="U_BOT", user_id="U_OWNER", channel_id="D1", thread_ts=None,
+        is_dm=True, is_owner=True, is_admin=True,
+    )
+
+    async def run():
+        for i in range(50):
+            out = await box._tool_remember({"text": f"bullet number {i} " + "y" * 40}, ctx)
+            assert "saved note" in out
+
+    asyncio.run(run())
+    note = tmp_path / "notes" / "general.md"
+    content = note.read_text(encoding="utf-8")
+    assert len(content) <= 2000 + 200  # cap plus header slack from the last append
+    assert content.startswith("---\ndescription:")
+    # newest bullets survive, oldest were dropped
+    assert "bullet number 49" in content
+    assert "bullet number 0 " not in content
+
+
+def test_fetch_message_skips_oversized_bodies():
+    from bot.ai.tools import MAX_EMAIL_BYTES, _fetch_message
+
+    class FakeImap:
+        def __init__(self, size: int):
+            self.size = size
+            self.fetches: list[str] = []
+
+        def fetch(self, num, what):
+            self.fetches.append(what)
+            if "RFC822.SIZE" in what:
+                return "OK", [f"{num} (RFC822.SIZE {self.size})".encode()]
+            if "HEADER" in what:
+                return "OK", [(b"1", b"From: a@b.c\r\nSubject: big\r\n\r\n")]
+            return "OK", [(b"1", b"From: a@b.c\r\nSubject: small\r\n\r\nbody")]
+
+    small = FakeImap(1024)
+    msg, oversized = _fetch_message(small, "1")
+    assert oversized is False and msg is not None
+    assert any("RFC822)" in f for f in small.fetches)
+
+    big = FakeImap(MAX_EMAIL_BYTES + 1)
+    msg, oversized = _fetch_message(big, "1")
+    assert oversized is True
+    assert msg is not None and msg.get("Subject") == "big"
+    # the full body was never requested
+    assert not any(f == "(RFC822)" for f in big.fetches)
+    assert any("HEADER" in f for f in big.fetches)
+
+
+def test_sandbox_search_rejects_nested_quantifier_patterns(tmp_path):
+    import asyncio
+
+    from bot.ai.tools import Toolbox
+
+    box = Toolbox(_sandbox_ctx(tmp_path).settings)
+    ctx = _sandbox_ctx(tmp_path)
+
+    async def run():
+        await box.execute("sandbox", {"action": "create", "name": "rx"}, ctx)
+        await box.execute(
+            "sandbox",
+            {"action": "write", "name": "rx", "path": "a.txt", "content": "aaaa"},
+            ctx,
+        )
+        bad = await box.execute(
+            "sandbox", {"action": "search", "name": "rx", "pattern": "(a+)+$"}, ctx
+        )
+        assert "nested quantifier" in bad
+        ok = await box.execute(
+            "sandbox", {"action": "search", "name": "rx", "pattern": "(aa)+"}, ctx
+        )
+        assert "a.txt" in ok
+
+    asyncio.run(run())
+
+
+def test_sandbox_caps_running_background_jobs_per_workspace(tmp_path):
+    import asyncio
+
+    from bot.ai.tools import Toolbox
+
+    box = Toolbox(_sandbox_ctx(tmp_path).settings)
+    ctx = _sandbox_ctx(tmp_path)
+
+    async def run():
+        await box.execute("sandbox", {"action": "create", "name": "cap"}, ctx)
+        for _ in range(3):
+            await box.execute(
+                "sandbox",
+                {"action": "exec", "name": "cap", "command": "sleep 30", "background": True},
+                ctx,
+            )
+        fourth = await box.execute(
+            "sandbox",
+            {"action": "exec", "name": "cap", "command": "sleep 30", "background": True},
+            ctx,
+        )
+        assert "background jobs running" in fourth
 
     asyncio.run(run())

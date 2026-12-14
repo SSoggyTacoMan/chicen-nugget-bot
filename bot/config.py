@@ -7,6 +7,7 @@ the package (or running tests) never requires a real Slack app.
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,9 +44,13 @@ def _float(name: str, default: float) -> float:
     if not raw:
         return default
     try:
-        return float(raw)
+        value = float(raw)
     except ValueError:
         return default
+    # "1e999" parses to inf, which would silently disable a budget cap
+    if not math.isfinite(value):
+        return default
+    return value
 
 
 def _quiet_hours(name: str) -> tuple[int, int]:
@@ -282,22 +287,6 @@ class Settings:
         return bool(self.ai_api_key)
 
     @property
-    def ai_router_enabled(self) -> bool:
-        return bool(
-            self.ai_router_api_key
-            and self.ai_router_base_url
-            and self.ai_router_models
-        )
-
-    @property
-    def imagine_enabled(self) -> bool:
-        return bool(self.ai_api_key and self.imagine_model)
-
-    @property
-    def tts_enabled(self) -> bool:
-        return bool(self.ai_api_key and self.tts_model)
-
-    @property
     def welcomer_enabled(self) -> bool:
         return bool(self.watched_channel_ids)
 
@@ -318,11 +307,11 @@ class Settings:
         return "*" in self.ai_channels
 
     def is_admin(self, user_id: str | None) -> bool:
-        return bool(user_id) and (user_id in self.admin_user_ids)
+        return bool(user_id) and (user_id.upper() in self.admin_user_ids)
 
     def is_moderator(self, user_id: str | None) -> bool:
         """Moderators can run the access-request flow but nothing else."""
-        return bool(user_id) and (user_id in self.moderator_user_ids)
+        return bool(user_id) and (user_id.upper() in self.moderator_user_ids)
 
     def can_moderate(self, user_id: str | None) -> bool:
         return self.is_admin(user_id) or self.is_moderator(user_id)
@@ -365,19 +354,16 @@ class Settings:
     def ai_allowed(self, channel_id: str | None) -> bool:
         if not channel_id:
             return False
-        return self.ai_everywhere or channel_id in self.ai_channels
-
-    def ambient_allowed(self, channel_id: str | None) -> bool:
-        """May the bot listen in this channel and decide on its own to reply?"""
-        if not channel_id or not self.ai_gate_enabled:
-            return False
-        return "*" in self.ai_ambient_channels or channel_id in self.ai_ambient_channels
+        return self.ai_everywhere or channel_id.upper() in self.ai_channels
 
     def thread_summary_allowed(self, channel_id: str | None) -> bool:
         """May non-owner members ask for a thread TLDR in this channel?"""
         if not channel_id or not self.ai_thread_summary_channels:
             return False
-        return "*" in self.ai_thread_summary_channels or channel_id in self.ai_thread_summary_channels
+        return (
+            "*" in self.ai_thread_summary_channels
+            or channel_id.upper() in self.ai_thread_summary_channels
+        )
 
     def missing_required(self) -> list[str]:
         problems: list[str] = []
@@ -393,9 +379,10 @@ class Settings:
 
 
 def load_settings() -> Settings:
-    owner = _str("OWNER_USER_ID")
-    admins = set(_list("ADMIN_USER_IDS"))
-    moderators = set(_list("MODERATOR_USER_IDS"))
+    # slack user ids are uppercase; normalize so a lowercase env entry works
+    owner = _str("OWNER_USER_ID").upper()
+    admins = {item.upper() for item in _list("ADMIN_USER_IDS")}
+    moderators = {item.upper() for item in _list("MODERATOR_USER_IDS")}
     if owner:
         admins.add(owner)
 
@@ -443,7 +430,7 @@ def load_settings() -> Settings:
         moderator_user_ids=frozenset(moderators),
         admin_private_access=_bool("ADMIN_PRIVATE_ACCESS", False),
         timezone=_str("TIMEZONE", "UTC") or "UTC",
-        auto_join_channels=frozenset(_list("AUTO_JOIN_CHANNELS")),
+        auto_join_channels=frozenset(c.upper() for c in _list("AUTO_JOIN_CHANNELS")),
         data_dir=data_dir,
         log_dir=_path("LOG_DIR", "logs"),
         ai_api_key=_str("AI_API_KEY") or None,
@@ -487,9 +474,9 @@ def load_settings() -> Settings:
         ai_jev_fallback_models=_list("AI_JEV_FALLBACK_MODELS"),
         ai_router_supports_tools=_bool("AI_ROUTER_SUPPORTS_TOOLS", False),
         ai_router_model_tools=_str("AI_ROUTER_MODEL_TOOLS"),
-        ai_max_tokens=_int("AI_MAX_TOKENS", 1200),
-        ai_history_limit=_int("AI_HISTORY_LIMIT", 24),
-        ai_channels=frozenset(_list("AI_CHANNELS", ("*",))),
+        ai_max_tokens=max(1, min(65536, _int("AI_MAX_TOKENS", 1200))),
+        ai_history_limit=max(1, min(500, _int("AI_HISTORY_LIMIT", 24))),
+        ai_channels=frozenset(c.upper() for c in _list("AI_CHANNELS", ("*",))),
         ai_allow_admins=_bool("AI_ALLOW_ADMINS", True),
         ai_rate_limit_per_minute=max(0, _int("AI_RATE_LIMIT_PER_MINUTE", 12)),
         ai_global_rate_limit_per_minute=max(0, _int("AI_GLOBAL_RATE_LIMIT_PER_MINUTE", 30)),
@@ -507,11 +494,13 @@ def load_settings() -> Settings:
         ai_gate_safety_threshold=max(
             0.0, min(1.0, _float("AI_GATE_SAFETY_THRESHOLD", 0.5))
         ),
-        ai_ambient_channels=frozenset(_list("AI_AMBIENT_CHANNELS")),
+        ai_ambient_channels=frozenset(c.upper() for c in _list("AI_AMBIENT_CHANNELS")),
         ai_ambient_cooldown=max(0, _int("AI_AMBIENT_COOLDOWN", 120)),
         ai_thread_cooldown=max(0, _int("AI_THREAD_COOLDOWN", 120)),
-        ai_thread_summary_channels=frozenset(_list("AI_THREAD_SUMMARY_CHANNELS")),
-        thread_summary_max_messages=max(100, _int("THREAD_SUMMARY_MAX_MESSAGES", 2000)),
+        ai_thread_summary_channels=frozenset(
+            c.upper() for c in _list("AI_THREAD_SUMMARY_CHANNELS")
+        ),
+        thread_summary_max_messages=max(100, min(5000, _int("THREAD_SUMMARY_MAX_MESSAGES", 2000))),
         thread_summary_chunk_chars=max(
             4_000, _int("THREAD_SUMMARY_CHUNK_CHARS", 14_000)
         ),
@@ -565,7 +554,7 @@ def load_settings() -> Settings:
         tts_style=_str("TTS_STYLE") or None,
         tts_max_chars=max(50, min(1500, _int("TTS_MAX_CHARS", 500))),
         tts_cost_per_1k_chars=max(0.0, _float("TTS_COST_PER_1K_CHARS", 0.02)),
-        watched_channel_ids=frozenset(_list("WATCHED_CHANNEL_IDS")),
+        watched_channel_ids=frozenset(c.upper() for c in _list("WATCHED_CHANNEL_IDS")),
         welcome_public=_bool("WELCOME_PUBLIC", True),
         welcome_message=_str(
             "WELCOME_MESSAGE",
@@ -592,7 +581,7 @@ def load_settings() -> Settings:
             "want in on the ping group? it's low-volume: event pings and good stuff, and you can leave any time.",
         ),
         usergroup_prompt_once=_bool("USERGROUP_PROMPT_ONCE", True),
-        access_channel_id=_str("ACCESS_CHANNEL_ID") or None,
+        access_channel_id=(_str("ACCESS_CHANNEL_ID").upper() or None),
         access_panel_channel_id=_str("ACCESS_PANEL_CHANNEL_ID") or None,
         access_panel_text=_str(
             "ACCESS_PANEL_TEXT",
@@ -600,12 +589,12 @@ def load_settings() -> Settings:
             "hit the button, tell me why, and i'll pass it along.",
         ),
         access_cooldown_hours=max(168, _int("ACCESS_COOLDOWN_HOURS", 168)),
-        admin_channel_id=_str("ADMIN_CHANNEL_ID") or None,
+        admin_channel_id=(_str("ADMIN_CHANNEL_ID").upper() or None),
         access_auto_approve=_bool("ACCESS_AUTO_APPROVE", False),
         usergroup_guard=_bool("USERGROUP_GUARD", True),
         thread_helper=_bool("THREAD_HELPER", True),
-        recap_channel_id=_str("RECAP_CHANNEL_ID") or None,
-        recap_private_channel_id=_str("RECAP_PRIVATE_CHANNEL_ID") or None,
+        recap_channel_id=(_str("RECAP_CHANNEL_ID").upper() or None),
+        recap_private_channel_id=(_str("RECAP_PRIVATE_CHANNEL_ID").upper() or None),
         recap_time=recap_time,
         recap_reminder_minutes=max(0, _int("RECAP_REMINDER_MINUTES", 10)),
         recap_ping=_str("RECAP_PING") or None,
@@ -619,7 +608,7 @@ def load_settings() -> Settings:
         or "https://github.com/SSoggyTacoMan/chicen-nugget-bot",
         github_username=_str("GITHUB_USERNAME") or None,
         imap_host=_str("IMAP_HOST") or None,
-        imap_port=_int("IMAP_PORT", 993),
+        imap_port=max(1, min(65535, _int("IMAP_PORT", 993))),
         imap_user=_str("IMAP_USER") or None,
         imap_password=_str("IMAP_PASSWORD") or None,
         google_access_token=_str("GOOGLE_ACCESS_TOKEN") or None,

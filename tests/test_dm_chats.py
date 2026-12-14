@@ -515,3 +515,47 @@ def test_agent_secret_turn_skips_sqlite(tmp_path):
         if message.get("role") == "system"
     )
     db.close()
+
+
+def test_should_nudge_set_is_bounded():
+    from bot.features import dm_chats
+
+    dm_chats._nudged.clear()
+    for i in range(1500):
+        assert dm_chats.should_nudge("U1", f"t{i}") is True
+    assert len(dm_chats._nudged) <= 1000
+    # still functional after the sweep: the current key was re-added
+    assert dm_chats.should_nudge("U1", "t1499") is False
+    dm_chats._nudged.clear()
+
+
+def test_secret_chat_title_is_escaped_in_opener(env):
+    client = MagicMock()
+    client.chat_postMessage = AsyncMock(return_value=SimpleNamespace(data={"ts": "5.1"}))
+    client.chat_postEphemeral = AsyncMock(return_value=SimpleNamespace(data={}))
+
+    asyncio.run(
+        dm_chats.start_secret_chat(
+            client, "D_BOT", "U_OWNER", "<!channel> <@U999>", root_ts="5.0"
+        )
+    )
+
+    texts = [c.kwargs.get("text") or "" for c in client.chat_postMessage.await_args_list]
+    ephemerals = [c.kwargs.get("text") or "" for c in client.chat_postEphemeral.await_args_list]
+    everything = "\n".join(texts + ephemerals)
+    assert "<!channel>" not in everything and "<@U999>" not in everything
+    assert "&lt;!channel&gt;" in everything and "&lt;@U999&gt;" in everything
+
+
+def test_secret_chat_ttl_is_capped(env, monkeypatch):
+    # a huge configured TTL must not overflow the expiry datetime math
+    monkeypatch.setattr(
+        runtime.settings, "secret_chat_ttl_minutes", 999999999999
+    )
+    client = MagicMock()
+    client.chat_postMessage = AsyncMock(return_value=SimpleNamespace(data={"ts": "5.1"}))
+    client.chat_postEphemeral = AsyncMock(return_value=SimpleNamespace(data={}))
+    asyncio.run(
+        dm_chats.start_secret_chat(client, "D_BOT", "U_OWNER", "t", root_ts="5.0")
+    )
+    assert env.is_secret_thread("U_OWNER", "5.0") is True

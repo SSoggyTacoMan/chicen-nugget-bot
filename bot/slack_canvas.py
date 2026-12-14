@@ -8,6 +8,7 @@ person instead of a raw API error.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from html.parser import HTMLParser
@@ -16,11 +17,14 @@ from typing import Any
 import httpx
 from slack_sdk.errors import SlackApiError
 
-from bot.slack_api import error_code, is_slack_file_url
+from bot.slack_api import _download_capped, error_code, is_slack_file_url
+from bot.utils.text import disarm_broadcasts, disarm_mentions, inline_code, redact_error
 
 logger = logging.getLogger(__name__)
 
 MAX_CANVAS_BYTES = 2_000_000
+# Slack's canvas document payload rejects very large markdown; clamp before sending.
+MAX_CANVAS_MARKDOWN = 500_000
 _EMOJI = re.compile(r":[a-z0-9_+\-]+:")
 
 
@@ -39,7 +43,7 @@ def _friendly(exc: Exception) -> str:
         return "that canvas was not found, or the bot cannot see it."
     if "channel_canvas_already_exists" in code:
         return "that channel already has a canvas. edit the existing one instead."
-    return f"Slack returned `{code}`."
+    return f"Slack returned `{inline_code(str(code))}`."
 
 
 def _clean(text: str) -> str:
@@ -196,14 +200,16 @@ async def read_canvas(
         raise CanvasError("Slack returned a canvas URL outside its own file hosts; refusing to fetch it.")
     try:
         async with httpx.AsyncClient(timeout=20, follow_redirects=False) as http:
-            response = await http.get(url, headers={"Authorization": f"Bearer {token}"})
+            status, body, _headers = await _download_capped(
+                http, url, MAX_CANVAS_BYTES, {"Authorization": f"Bearer {token}"}
+            )
     except httpx.HTTPError as exc:
-        raise CanvasError(f"could not fetch the canvas: {exc}") from exc
-    if response.status_code != 200:
-        raise CanvasError(f"could not fetch the canvas (HTTP {response.status_code}).")
-    if len(response.content) > MAX_CANVAS_BYTES:
+        raise CanvasError(f"could not fetch the canvas: {redact_error(str(exc), 160)}") from exc
+    if status != 200:
+        raise CanvasError(f"could not fetch the canvas (HTTP {status}).")
+    if body is None:
         raise CanvasError("that canvas is too large to read in one go.")
-    html = response.text
+    html = body.decode("utf-8", errors="replace")
     return {
         "id": canvas_id,
         "title": str(file.get("title") or ""),
@@ -222,9 +228,15 @@ async def create_canvas(
 ) -> dict[str, str]:
     payload: dict[str, Any] = {}
     if title:
-        payload["title"] = title
+        payload["title"] = title[:255]
     if markdown:
-        payload["document_content"] = {"type": "markdown", "markdown": markdown}
+        # Slack rejects oversized canvas documents; clamp instead of failing.
+        # Canvas markdown renders mentions, so broadcast pings are disarmed.
+        body = markdown if len(markdown) <= MAX_CANVAS_MARKDOWN else markdown[: MAX_CANVAS_MARKDOWN - 1] + "…"
+        payload["document_content"] = {
+            "type": "markdown",
+            "markdown": disarm_mentions(disarm_broadcasts(body)),
+        }
     try:
         if mode == "channel":
             if not channel_id:
@@ -244,7 +256,26 @@ async def create_canvas(
     return {"id": str(canvas_id), "mode": mode, "channel_id": channel_id or ""}
 
 
+def _disarm_changes(value: Any) -> Any:
+    """Disarm broadcast mentions inside canvas change payloads (model text)."""
+    if isinstance(value, dict):
+        return {
+            key: (
+                disarm_mentions(disarm_broadcasts(str(item)))
+                if key == "markdown"
+                else _disarm_changes(item)
+            )
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_disarm_changes(item) for item in value]
+    return value
+
+
 async def edit_canvas(client: Any, canvas_id: str, changes: list[dict[str, Any]]) -> None:
+    changes = _disarm_changes(changes)
+    if len(json.dumps(changes, ensure_ascii=False)) > MAX_CANVAS_MARKDOWN:
+        raise CanvasError("canvas changes are too large to send")
     try:
         await client.canvases_edit(canvas_id=canvas_id, changes=changes)
     except SlackApiError as exc:

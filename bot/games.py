@@ -13,6 +13,7 @@ import random
 from typing import Any
 
 from bot.runtime import runtime
+from bot.utils.text import inline_code
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +102,7 @@ def _ttt_ai(board: list[str]) -> int:
     for preferred in (4, 0, 2, 6, 8, 1, 3, 5, 7):
         if preferred in empty:
             return preferred
-    return random.choice(empty)
+    return random.choice(empty) if empty else -1
 
 
 # ------------------------------------------------------------------ connect4
@@ -137,8 +138,14 @@ def _c4_valid(board: list[str], col: int) -> bool:
     return board[col] == " "
 
 
+def _c4_full(board: list[str]) -> bool:
+    return all(cell != " " for cell in board)
+
+
 def _c4_ai(board: list[str]) -> int:
     valid = [col for col in range(7) if _c4_valid(board, col)]
+    if not valid:
+        return -1
     for player in ("O", "X"):
         for col in valid:
             index = next(
@@ -312,8 +319,10 @@ def _render(state: dict[str, Any]) -> str:
     return _mastermind_render(state.get("data") or {})
 
 
-def new_game(user_id: str, game: str = "tictactoe") -> str:
-    game = game if game in GAMES else "tictactoe"
+def new_game(user_id: str, game: str | None = None) -> str:
+    game = (game or "tictactoe").strip().lower()
+    if game not in GAMES:
+        return f"unknown game `{inline_code(str(game))}`. pick one of: {', '.join(GAMES)}."
     if game in {"tictactoe", "connect4"}:
         board = [" "] * (9 if game == "tictactoe" else 42)
         _save(user_id, game, board=board)
@@ -332,8 +341,10 @@ def new_game(user_id: str, game: str = "tictactoe") -> str:
 def status(user_id: str) -> str:
     state = _load(user_id)
     if not state:
-        return "no game running. start one with `play_game`."
+        return "no game running. start one: `/nugget game new <tictactoe|connect4|hangman|wordle|mastermind>`."
     game = state.get("game") or "tictactoe"
+    if game not in GAMES:
+        return "saved game is broken. start a new one."
     if game == "tictactoe":
         board = list(state.get("board") or [])
         return f"tictactoe: {_duel_result(board, _ttt_winner(board))}\n{_ttt_render(board)}"
@@ -346,10 +357,12 @@ def status(user_id: str) -> str:
 def move(user_id: str, raw_move: str) -> str:
     state = _load(user_id)
     if not state:
-        return "no game running. start one with `play_game`."
+        return "no game running. start one: `/nugget game new <tictactoe|connect4|hangman|wordle|mastermind>`."
     if state.get("done"):
         return "that game is over. start a new one."
     game = state.get("game") or "tictactoe"
+    if game not in GAMES:
+        return "saved game is broken. start a new one."
     raw = str(raw_move or "").strip()
     if game == "tictactoe":
         try:
@@ -357,6 +370,8 @@ def move(user_id: str, raw_move: str) -> str:
         except ValueError:
             return "pick a square, 1-9."
         board = list(state.get("board") or [])
+        if len(board) != 9:
+            return "saved game is broken. start a new one."
         if not 1 <= number <= 9 or board[number - 1] != " ":
             return "pick an empty square, 1-9."
         board[number - 1] = "X"
@@ -365,7 +380,8 @@ def move(user_id: str, raw_move: str) -> str:
             _save(user_id, game, board=board, done=True)
             return f"you placed X at {number}. {_duel_result(board, winner)}\n{_ttt_render(board)}"
         ai = _ttt_ai(board)
-        board[ai] = "O"
+        if ai >= 0:
+            board[ai] = "O"
         winner = _ttt_winner(board)
         done = bool(winner or _ttt_full(board))
         _save(user_id, game, board=board, done=done)
@@ -379,18 +395,23 @@ def move(user_id: str, raw_move: str) -> str:
         except ValueError:
             return "pick a column, 1-7."
         board = list(state.get("board") or [])
+        if len(board) != 42:
+            return "saved game is broken. start a new one."
         col = column - 1
         if not 0 <= col < 7 or not _c4_valid(board, col):
             return "pick a column, 1-7, that is not full."
         _c4_drop(board, col, "X")
         winner = _c4_winner(board)
-        if winner:
+        if winner or _c4_full(board):
+            # A full board with no winner is a draw; without this the AI move
+            # below would be asked to play on a full board.
             _save(user_id, game, board=board, done=True)
             return f"you dropped in column {column}. {_duel_result(board, winner)}\n{_c4_render(board)}"
         ai = _c4_ai(board)
-        _c4_drop(board, ai, "O")
+        if ai >= 0:
+            _c4_drop(board, ai, "O")
         winner = _c4_winner(board)
-        done = bool(winner)
+        done = bool(winner) or _c4_full(board)
         _save(user_id, game, board=board, done=done)
         return (
             f"you dropped in column {column}; i dropped in column {ai + 1}. "

@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from bot.utils.proc import communicate_capped
+from bot.utils.proc import communicate_capped, make_child_limits
 
 MAX_NAME_LENGTH = 48
 MAX_READ_BYTES = 512_000
@@ -31,6 +31,14 @@ MAX_WRITE_BYTES = 2_000_000
 MAX_UPLOAD_BYTES = 20_000_000
 MAX_LIST_ENTRIES = 200
 MAX_SEARCH_MATCHES = 60
+MAX_SEARCH_LINE_CHARS = 500
+# Bounds for a model-supplied regex search: a long pattern or a huge tree can
+# make the walk take minutes, and the pattern itself can backtrack for a very
+# long time on adversarial lines.
+MAX_SEARCH_PATTERN_CHARS = 200
+MAX_SEARCH_FILES = 2000
+# Background jobs per sandbox; more would let one workspace fork-bomb the host.
+MAX_RUNNING_JOBS_PER_SANDBOX = 3
 MAX_COMMAND_CHARS = 8_000
 # A command like `yes` can print gigabytes in seconds; keep only a slice so a
 # sandbox job cannot exhaust the bot's memory.
@@ -62,6 +70,58 @@ SKIP_DIRS = {
 
 class SandboxError(Exception):
     """A sandbox action the caller can fix."""
+
+
+def _nested_quantifier(pattern: str) -> bool:
+    """True for patterns like ``(a+)+`` that backtrack exponentially.
+
+    The line-length cap bounds ordinary matching, but a quantified group that
+    itself contains a quantifier grows exponentially with line length, so those
+    patterns are rejected before compiling. Escapes are skipped approximately:
+    a quantifier-looking character behind a backslash does not count.
+    """
+    i = 0
+    n = len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch != ")":
+            i += 1
+            continue
+        j = i + 1
+        if j < n and pattern[j] in "+*?":
+            j += 1
+        elif j < n and pattern[j] == "{":
+            close = pattern.find("}", j)
+            if close == -1 or not re.fullmatch(r"\{\d*(?:,\d*)?\}", pattern[j : close + 1]):
+                i += 1
+                continue
+            j = close + 1
+        else:
+            i += 1
+            continue
+        # walk back to the '(' that matches this ')'
+        depth = 0
+        k = i
+        while k >= 0:
+            c = pattern[k]
+            if c == "\\" and k > 0:
+                k -= 2
+                continue
+            if c == ")":
+                depth += 1
+            elif c == "(":
+                depth -= 1
+                if depth == 0:
+                    body = pattern[k + 1 : i]
+                    if re.search(r"(?<!\\)[+*?]|(?<!\\)\{\d", body):
+                        return True
+                    break
+            k -= 1
+        i = j
+    return False
 
 
 def safe_name(raw: str) -> str:
@@ -125,8 +185,10 @@ class SandboxManager:
         max_workspaces: int = 20,
         exec_timeout: int = 120,
         max_exec_timeout: int = 600,
+        min_free_bytes: int = 1 * 1024**3,
     ) -> None:
         self.root = Path(root).expanduser()
+        self.min_free_bytes = max(0, int(min_free_bytes))
         self.meta_root = self.root / ".meta"
         self.max_workspaces = max(1, max_workspaces)
         self.exec_timeout = max(5, exec_timeout)
@@ -321,6 +383,7 @@ class SandboxManager:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
+            preexec_fn=make_child_limits(cpu_seconds=timeout_s + 10),
         )
         captured = await communicate_capped(
             proc,
@@ -442,6 +505,12 @@ class SandboxManager:
         timeout_s = max(5, min(int(timeout or self.exec_timeout), self.max_exec_timeout))
 
         self._cleanup_jobs()
+        running = self._running_jobs_for(name)
+        if running >= MAX_RUNNING_JOBS_PER_SANDBOX:
+            raise SandboxError(
+                f"sandbox {name!r} already has {running} background jobs running "
+                f"(max {MAX_RUNNING_JOBS_PER_SANDBOX}); wait for one to finish"
+            )
         jobs = self._jobs_root()
         job_id = uuid.uuid4().hex[:12]
         script = jobs / f"{job_id}.sh"
@@ -502,6 +571,9 @@ class SandboxManager:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
+            # inherited by the nohup'd job; no CPU cap, the job's own
+            # `timeout` wrapper bounds its wall time
+            preexec_fn=make_child_limits(cpu_seconds=None),
         )
         started = await communicate_capped(proc, timeout=10, max_bytes=64_000)
         if started.timed_out:
@@ -610,6 +682,31 @@ class SandboxManager:
         jobs.sort(key=lambda item: float(item.get("started") or 0), reverse=True)
         return jobs[:20]
 
+    def _running_jobs_for(self, name: str) -> int:
+        """Live background jobs of one sandbox (meta json without an .exit file)."""
+        count = 0
+        jobs = self._jobs_root()
+        for path in jobs.glob("*.json"):
+            try:
+                meta = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(meta, dict) or meta.get("sandbox") != name:
+                continue
+            if (jobs / f"{path.stem}.exit").is_file():
+                continue
+            pid = int(meta.get("pid") or 0)
+            if pid <= 0:
+                continue
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                continue
+            except PermissionError:
+                pass
+            count += 1
+        return count
+
     def _running_job_sandboxes(self) -> set[str]:
         """Every sandbox with a live job, not just the newest 20 jobs.
 
@@ -707,6 +804,7 @@ class SandboxManager:
         size = len(data.encode("utf-8"))
         if size > MAX_WRITE_BYTES:
             raise SandboxError(f"content is too large (max {MAX_WRITE_BYTES} bytes)")
+        self._ensure_disk_room()
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("a" if append else "w", encoding="utf-8") as handle:
             handle.write(data)
@@ -729,6 +827,7 @@ class SandboxManager:
             raise SandboxError("path must point at a file")
         if len(data) > max_bytes:
             raise SandboxError(f"file is too large (max {max_bytes} bytes)")
+        self._ensure_disk_room()
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
         self._touch(name)
@@ -809,12 +908,20 @@ class SandboxManager:
         pattern = (pattern or "").strip()
         if not pattern:
             raise SandboxError("pattern is required for search")
+        if len(pattern) > MAX_SEARCH_PATTERN_CHARS:
+            raise SandboxError(f"pattern is too long (max {MAX_SEARCH_PATTERN_CHARS} chars)")
+        if _nested_quantifier(pattern):
+            raise SandboxError(
+                "pattern has a nested quantifier (like (a+)+) and could backtrack "
+                "for a very long time; simplify it"
+            )
         try:
             rx = re.compile(pattern, re.IGNORECASE)
         except re.error:
             rx = re.compile(re.escape(pattern), re.IGNORECASE)
 
         matches: list[str] = []
+        scanned = 0
         for dirpath, dirnames, filenames in os.walk(info.path):
             dirnames[:] = [
                 d for d in dirnames if d not in SKIP_DIRS and not os.path.islink(os.path.join(dirpath, d))
@@ -823,6 +930,9 @@ class SandboxManager:
                 full = Path(dirpath) / filename
                 if full.is_symlink():
                     continue
+                scanned += 1
+                if scanned > MAX_SEARCH_FILES:
+                    break
                 try:
                     if full.stat().st_size > MAX_READ_BYTES:
                         continue
@@ -831,13 +941,16 @@ class SandboxManager:
                     continue
                 rel = full.relative_to(info.path)
                 for index, line in enumerate(lines, start=1):
+                    # skip very long lines: bounds regex backtracking work per line
+                    if len(line) > MAX_SEARCH_LINE_CHARS:
+                        continue
                     if rx.search(line):
                         matches.append(f"{rel}:{index}: {line.strip()}")
                         if len(matches) >= MAX_SEARCH_MATCHES:
                             break
                 if len(matches) >= MAX_SEARCH_MATCHES:
                     break
-            if len(matches) >= MAX_SEARCH_MATCHES:
+            if len(matches) >= MAX_SEARCH_MATCHES or scanned > MAX_SEARCH_FILES:
                 break
 
         self._touch(name)
@@ -848,3 +961,10 @@ class SandboxManager:
     def disk_free(self) -> int:
         self._ensure()
         return shutil.disk_usage(self.root).free
+
+    def _ensure_disk_room(self) -> None:
+        """Refuse writes when the disk is nearly full (statfs is cheap)."""
+        if self.min_free_bytes and self.disk_free() < self.min_free_bytes:
+            raise SandboxError(
+                "the disk is almost full; free some space before writing into the sandbox"
+            )

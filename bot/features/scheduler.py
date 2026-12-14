@@ -7,11 +7,23 @@ import logging
 from contextlib import suppress
 from datetime import datetime
 
-from bot.features import ai_tasks, hackatime_watch, morning, news, recaps, retention, sky, watchers, weekly, wrapup
+from bot.features import (
+    ai_tasks,
+    hackatime_watch,
+    morning,
+    news,
+    recaps,
+    retention,
+    sky,
+    watchers,
+    weekly,
+    wrapup,
+)
 from bot.features.stats import build_digest
 from bot.reminders import create_reminder, dm_target
 from bot.runtime import runtime
 from bot.slack_api import post
+from bot.utils.text import disarm_broadcasts, disarm_mentions, redact_error
 from bot.utils.timeparse import next_occurrence, parse_when
 from bot.utils.tz import tzinfo
 
@@ -323,6 +335,8 @@ async def _tick() -> None:
             )
             _scheduled_jobs.add(job)
             job.add_done_callback(_scheduled_jobs.discard)
+    if runtime.db is None:
+        return
     for reminder in runtime.db.due_reminders(now):
         recurrence = reminder.get("recurrence")
         following = next_occurrence(recurrence, now, tzinfo()) if recurrence else None
@@ -333,8 +347,8 @@ async def _tick() -> None:
             delivered = await _deliver(reminder)
         except Exception as exc:  # noqa: BLE001
             delivered = False
-            error = str(exc)
-            logger.warning("reminder %s failed: %s", reminder["id"], exc)
+            error = redact_error(str(exc), 500)
+            logger.warning("reminder %s failed: %s", reminder["id"], redact_error(str(exc), 160))
         if not delivered:
             # A one-shot is already marked done, so keep the failure visible
             # in its error column instead of silently claiming success.
@@ -410,7 +424,9 @@ async def _deliver(reminder: dict) -> bool:
             return True
         text = build_digest(runtime.db, runtime.settings, tzinfo())
     else:
-        text = reminder["text"]
+        # reminder text is user-written and lands in a channel; never let it
+        # broadcast-ping everyone on delivery
+        text = disarm_mentions(disarm_broadcasts(reminder["text"]))
 
     target = reminder["target"]
     delivered = False

@@ -303,6 +303,19 @@ def test_api_request_uses_stored_token_and_guards_paths():
         def json(self):
             return {"ok": True}
 
+    class FakeStream:
+        status_code = 200
+        is_success = True
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def aiter_bytes(self):
+            yield b'{"ok": true}'
+
     class FakeClient:
         calls: ClassVar[list[dict]] = []
 
@@ -315,6 +328,10 @@ def test_api_request_uses_stored_token_and_guards_paths():
         async def request(self, method, url, **kwargs):
             FakeClient.calls.append({"method": method, "url": url, **kwargs})
             return FakeResponse()
+
+        def stream(self, method, url, **kwargs):
+            FakeClient.calls.append({"method": method, "url": url, **kwargs})
+            return FakeStream()
 
     box = Toolbox(MagicMock())
     db = MagicMock()

@@ -266,3 +266,15 @@ def test_fetch_transcript_formats_and_skips_noise():
     assert "bot says" in lines[0]
     assert "??:??" in lines[0]
     assert "hello" in lines[1]
+
+
+def test_parse_imagine_rejects_unknown_ratio_and_caps_prompt():
+    from bot.features.ai_commands import _parse_imagine
+
+    prompt, ratio = _parse_imagine("cat --ratio 99:99")
+    assert ratio == "1:1"  # unknown ratio falls back to the default
+    assert prompt == "cat"
+    prompt, ratio = _parse_imagine("cat --ratio 16:9")
+    assert ratio == "16:9"
+    long_prompt, _ = _parse_imagine("x" * 9000)
+    assert len(long_prompt) == 4000

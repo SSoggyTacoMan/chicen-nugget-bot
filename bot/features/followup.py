@@ -16,6 +16,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from bot.slack_api import share_text
+from bot.utils.text import disarm_broadcasts, escape_mrkdwn
 
 logger = logging.getLogger(__name__)
 
@@ -118,14 +119,17 @@ async def conversation_lines(
         is_agent = bool(user_id and user_id == agent_user_id) or bool(
             wanted_name and username == wanted_name
         )
+        # quoted transcript: neutralize mrkdwn/mentions from message text
+        # and from the display name (both user-controlled)
+        quoted = disarm_broadcasts(escape_mrkdwn(text[:200]))
         if is_agent:
-            lines.append(f"you: {text[:200]}")
+            lines.append(f"you: {quoted}")
         elif user_id and name_of is not None:
-            lines.append(f"{await name_of(user_id)}: {text[:200]}")
+            lines.append(f"{escape_mrkdwn(str(await name_of(user_id)))}: {quoted}")
         elif user_id:
-            lines.append(f"<@{user_id}>: {text[:200]}")
+            lines.append(f"<@{user_id}>: {quoted}")
         else:
-            lines.append(text[:200])
+            lines.append(quoted)
         if user_id and not is_agent:
             humans.add(user_id)
         agent_last = is_agent

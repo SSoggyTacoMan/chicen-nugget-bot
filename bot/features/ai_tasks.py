@@ -15,6 +15,7 @@ from bot.ai.turns import run_turn
 from bot.features.feedback import record_answer
 from bot.runtime import runtime
 from bot.slack_api import post_ephemeral
+from bot.utils.text import escape_mrkdwn, redact_error
 from bot.utils.timeparse import next_occurrence, parse_when
 from bot.utils.tz import tzinfo
 
@@ -122,13 +123,13 @@ async def run_scheduled_task(task: dict[str, Any]) -> None:
             db.finish_scheduled_task(int(task["id"]), "no reply")
     except Exception as exc:  # noqa: BLE001 - one task must not stop the scheduler
         logger.exception("scheduled task %s failed", task.get("id"))
-        db.finish_scheduled_task(int(task["id"]), f"failed: {exc}")
+        db.finish_scheduled_task(int(task["id"]), f"failed: {redact_error(str(exc))}")
         try:
             await post_ephemeral(
                 client,
-                channel if not is_dm else channel,
+                channel,
                 str(task["user_id"]),
-                f"scheduled task #{task['id']} failed: {exc}",
+                f"scheduled task #{task['id']} failed: {escape_mrkdwn(redact_error(str(exc)))}",
             )
         except Exception:  # noqa: BLE001
             pass
@@ -165,7 +166,7 @@ async def cmd_task(ack, command, client) -> None:
         for task in tasks:
             when = datetime.fromtimestamp(float(task["next_run"]), tzinfo()).strftime("%a %d %b %H:%M")
             state = "" if task.get("enabled") else " · paused"
-            prompt = " ".join(str(task.get("prompt") or "").split())[:100]
+            prompt = escape_mrkdwn(" ".join(str(task.get("prompt") or "").split())[:100])
             lines.append(f"• `#{task['id']}` {when}{state} · {prompt}")
         await post_ephemeral(client, channel_id, user_id, "\n".join(lines))
         return

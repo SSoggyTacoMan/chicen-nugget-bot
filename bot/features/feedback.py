@@ -17,7 +17,7 @@ from typing import Any
 from bot.db import Database, iso, utcnow
 from bot.runtime import runtime
 from bot.slack_api import post_ephemeral
-from bot.utils.text import disarm_broadcasts
+from bot.utils.text import disarm_broadcasts, escape_mrkdwn, inline_code
 
 logger = logging.getLogger(__name__)
 
@@ -115,16 +115,16 @@ def _parse_days(text: str | None) -> int:
 
 
 def _rating_context(row: dict[str, Any]) -> str:
-    body = _short(row.get("body") or "", 90)
+    body = _short(str(row.get("body") or ""), 90)
     if body:
-        return body
-    model = str(row.get("model") or "unknown model")
+        return disarm_broadcasts(escape_mrkdwn(body))
+    model = escape_mrkdwn(str(row.get("model") or "unknown model"))
     try:
         tools = json.loads(row.get("tools") or "[]")
     except (TypeError, ValueError):
         tools = []
     if isinstance(tools, list) and tools:
-        return f"{model} · {tools[0]}"
+        return f"{model} · {escape_mrkdwn(str(tools[0]))}"
     return model
 
 
@@ -199,7 +199,7 @@ def format_quality(db: Database | None, days: int = 7) -> str:
     if counts:
         top = sorted(counts.items(), key=lambda item: item[1], reverse=True)[:5]
         lines.append(
-            "• top tools: " + ", ".join(f"`{name}` ×{count}" for name, count in top)
+            "• top tools: " + ", ".join(f"`{inline_code(str(name))}` ×{count}" for name, count in top)
         )
 
     recent_negative = [row for row in ratings if int(row["rating"]) < 0][:3]
@@ -214,7 +214,7 @@ def format_quality(db: Database | None, days: int = 7) -> str:
         lines.append(
             "• recent reports: "
             + " · ".join(
-                f"{row['kind']}: {_short(row.get('body') or 'no detail', 80)}"
+                f"{row['kind']}: {escape_mrkdwn(_short(str(row.get('body') or 'no detail'), 80))}"
                 for row in recent_reports
             )
         )

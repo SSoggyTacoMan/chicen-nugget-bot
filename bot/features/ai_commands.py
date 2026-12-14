@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import json
 import logging
 import re
 import time
@@ -36,6 +37,8 @@ from bot.utils.text import (
     disarm_broadcasts,
     escape_mrkdwn,
     format_mrkdwn,
+    inline_code,
+    redact_error,
 )
 from bot.utils.tz import tzinfo
 
@@ -60,7 +63,7 @@ async def cmd_ask(ack, command, client) -> None:
     await ack()
     channel = command["channel_id"]
     user = command["user_id"]
-    question = (command.get("text") or "").strip()
+    question = (command.get("text") or "").strip()[:8000]
     if not await _ai_ready(client, channel, user):
         return
     if not _ai_allowed(channel, user):
@@ -162,7 +165,7 @@ async def cmd_summarize(ack, command, client) -> None:
             client,
             channel,
             user,
-            f"couldn't read this channel: `{error_code(exc)}`. am i invited here?",
+            f"couldn't read this channel: `{inline_code(error_code(exc))}`. am i invited here?",
         )
         return
     if len(transcript) < 3:
@@ -608,6 +611,10 @@ async def cmd_forget(ack, command, client) -> None:
 
 
 # ------------------------------------------------------------------ /imagine
+# inline-base64 image completions can be several MB; cap the buffered body
+MAX_IMAGE_RESPONSE_BYTES = 12_000_000
+
+
 class ImageError(Exception):
     def __init__(self, status: int, message: str) -> None:
         super().__init__(message)
@@ -704,7 +711,7 @@ async def cmd_imagine(ack, command, client) -> None:
             hint = "invite me to this channel first."
         else:
             hint = "check my logs for the slack error."
-        await post_ephemeral(client, channel, user, f"couldn't upload the image (`{code}`). {hint}")
+        await post_ephemeral(client, channel, user, f"couldn't upload the image (`{inline_code(str(code))}`). {hint}")
 
 
 # ------------------------------------------------------------------- /speak
@@ -799,7 +806,7 @@ async def cmd_speak(ack, command, client) -> None:
             hint = "invite me to this channel first."
         else:
             hint = "check my logs for the slack error."
-        await post_ephemeral(client, channel, user, f"couldn't upload the voice clip (`{code}`). {hint}")
+        await post_ephemeral(client, channel, user, f"couldn't upload the voice clip (`{inline_code(str(code))}`). {hint}")
 
 
 def _tts_error(exc: tts.TTSError) -> str:
@@ -832,9 +839,11 @@ def _parse_imagine(text: str) -> tuple[str, str]:
             ratio = value
     match = re.search(r"--ratio\s+(\d{1,2}:\d{1,2})", prompt)
     if match:
-        ratio = match.group(1)
+        candidate = match.group(1)
+        if candidate in {"1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"}:
+            ratio = candidate
         prompt = prompt[: match.start()] + prompt[match.end() :]
-    return prompt.strip(), ratio
+    return prompt.strip()[:4000], ratio
 
 
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
@@ -872,7 +881,7 @@ async def _download_generated_image(url: str) -> tuple[bytes, str]:
                 http, url, MAX_IMAGE_BYTES
             )
     except Exception as exc:  # noqa: BLE001
-        raise ImageError(502, f"could not download the generated image: {exc}") from exc
+        raise ImageError(502, f"could not download the generated image: {redact_error(str(exc), 160)}") from exc
     if status != 200 or not raw:
         raise ImageError(502, f"the generated image download returned HTTP {status}")
     ctype = (headers.get("content-type") or "").split(";")[0].strip().lower()
@@ -928,23 +937,31 @@ async def _generate_image(prompt: str, ratio: str) -> tuple[bytes, str]:
             "stream": False,
         }
         try:
-            async with httpx.AsyncClient(timeout=120) as http:
-                response = await http.post(
-                    f"{settings.ai_base_url}/chat/completions",
-                    headers={"Authorization": f"Bearer {settings.ai_api_key}"},
-                    json=payload,
-                )
+            # stream so an inline-base64 image response is still capped
+            async with httpx.AsyncClient(timeout=120) as http, http.stream(
+                "POST",
+                f"{settings.ai_base_url}/chat/completions",
+                headers={"Authorization": f"Bearer {settings.ai_api_key}"},
+                json=payload,
+            ) as response:
+                    status = response.status_code
+                    buf = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        buf.extend(chunk)
+                        if len(buf) > MAX_IMAGE_RESPONSE_BYTES:
+                            break
+            text = bytes(buf).decode("utf-8", errors="replace")
         except Exception as exc:  # noqa: BLE001
-            last = ImageError(0, f"request failed: {exc}")
-            logger.warning("image model %s failed: %s", model, exc)
+            last = ImageError(0, f"request failed: {redact_error(str(exc), 160)}")
+            logger.warning("image model %s failed: %s", model, redact_error(str(exc), 160))
             continue
-        if response.status_code != 200:
-            last = ImageError(response.status_code, response.text[:400])
+        if status != 200:
+            last = ImageError(status, text[:400])
             logger.warning(
-                "image model %s returned %s: %s", model, response.status_code, response.text[:200]
+                "image model %s returned %s: %s", model, status, redact_error(text, 200)
             )
             continue
-        message = (((response.json().get("choices") or [{}])[0]).get("message") or {})
+        message = (((json.loads(text).get("choices") or [{}])[0]).get("message") or {}) if text else {}
         images = message.get("images") or []
         if not images:
             last = ImageError(502, "the model returned no image")
@@ -970,7 +987,7 @@ async def _generate_image(prompt: str, ratio: str) -> tuple[bytes, str]:
                 raise ImageError(502, "the model returned an image in an unsupported form")
             return _validate_generated_image(raw, mime)
         except (ValueError, TypeError) as exc:
-            last = ImageError(502, f"could not decode the image: {exc}")
+            last = ImageError(502, f"could not decode the image: {redact_error(str(exc), 160)}")
         except ImageError as exc:
             last = exc
     if last:

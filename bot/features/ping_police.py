@@ -34,7 +34,7 @@ from bot.features import mutes
 from bot.features.bans import is_banned
 from bot.runtime import runtime
 from bot.slack_api import error_code, post_ephemeral, usergroup_members
-from bot.utils.text import disarm_broadcasts
+from bot.utils.text import disarm_broadcasts, disarm_mentions, inline_code, redact_error
 
 logger = logging.getLogger(__name__)
 
@@ -144,7 +144,7 @@ def resolve_message(message: str | None, target: str) -> str:
 
 def render_warning(message: str | None, target: str, count: int | None) -> str:
     count_text = f"{count:,}" if count is not None else "lots of"
-    text = disarm_broadcasts(resolve_message(message, target)).replace(COUNT, count_text)
+    text = disarm_mentions(disarm_broadcasts(resolve_message(message, target))).replace(COUNT, count_text)
     if target != CHANNEL_TARGET:
         text += f" (<!subteam^{target}>)"
     return text
@@ -197,6 +197,8 @@ def _prune(now: float) -> None:
         _warned.pop(key, None)
     for thread in [k for k, at in _active_threads.items() if now - at >= ACTIVE_THREAD_TTL]:
         _active_threads.pop(thread, None)
+    for key in [k for k, (at, _) in _counts.items() if now - at >= COUNT_TTL]:
+        _counts.pop(key, None)
 
 
 async def _member_count(channel: str, target: str) -> int | None:
@@ -282,7 +284,7 @@ def note_message(event: dict[str, Any]) -> None:
         for place in places:
             db.mark_ping_warnings_ignored(channel, place, str(user), posted_at)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("ping police: could not record message: %s", exc)
+        logger.warning("ping police: could not record message: %s", redact_error(str(exc), 160))
 
 
 async def on_typing(event: dict[str, Any]) -> None:
@@ -395,7 +397,7 @@ async def _send_warning(
             channel, place, user, [str(rule["target"]) for rule in applied]
         )
     except Exception as exc:  # noqa: BLE001
-        logger.warning("ping police: could not record warning: %s", exc)
+        logger.warning("ping police: could not record warning: %s", redact_error(str(exc), 160))
 
     # Slack hides a thread ephemeral until the thread has a reply, so the
     # first reply's warning goes to the channel view instead. It still counts
@@ -481,6 +483,11 @@ async def resolve_target(
     match = SUBTEAM_RE.fullmatch(token)
     if match:
         token = match.group(1)
+    else:
+        # subteam ids are uppercase; normalize a bare id so case can't mismatch
+        candidate = token.upper()
+        if _GROUP_ID_RE.match(candidate):
+            token = candidate
     if token in known and not active_only:
         return token
     groups = await _group_list()
@@ -614,7 +621,7 @@ async def cmd_pingpolice(ack, command, client) -> None:
             await say("use `/nugget pingpolice add @group [message]` or `add channel [message]`.")
             return
         if target is None:
-            await say(f"couldn't find a user group called `{token}`.")
+            await say(f"couldn't find a user group called `{inline_code(str(token))}`.")
             return
         message = message.strip()
         if len(message) > MAX_MESSAGE:

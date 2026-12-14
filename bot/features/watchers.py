@@ -18,6 +18,7 @@ from bot import integrations
 from bot.features.proactive import is_quiet_now, note_proactive, proactive_available
 from bot.runtime import runtime
 from bot.slack_api import post, public_http
+from bot.utils.text import escape_mrkdwn
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,10 @@ CI_SEEN_KEY = "watch:github_runs"
 NOTIFY_SEEN_KEY = "watch:github_notifications"
 EMAIL_SEEN_KEY = "watch:email_uids"
 URL_STATE_KEY = "watch:url_state"
+# Bounds for the URL uptime watcher: a huge list would turn one interval into
+# a request storm.
+MAX_WATCH_URLS = 25
+MAX_WATCH_URL_CHARS = 2000
 
 _last_ci = 0.0
 _last_notifications = 0.0
@@ -80,7 +85,10 @@ def watcher_config() -> dict[str, Any]:
         "email_limit": max(
             1, min(10, _kv_int(db, "watch_email_limit", settings.watch_email_limit))
         ),
-        "urls": _kv_csv(db, "watch_urls", settings.watch_urls),
+        "urls": tuple(
+            url[:MAX_WATCH_URL_CHARS]
+            for url in _kv_csv(db, "watch_urls", settings.watch_urls)[:MAX_WATCH_URLS]
+        ),
         "url_interval": max(
             60, _kv_int(db, "watch_url_interval", settings.watch_url_interval)
         ),
@@ -148,11 +156,11 @@ async def _github_ci() -> None:
         _save_seen(CI_SEEN_KEY, run_ids, seen)
         return
     lines = [
-        f"- *{run.get('name') or 'workflow'}* on `{run.get('head_branch') or '?'}`: "
-        f"{run.get('html_url') or ''}"
+        f"- *{escape_mrkdwn(str(run.get('name') or 'workflow'))}* on "
+        f"`{escape_mrkdwn(str(run.get('head_branch') or '?'))}`: {escape_mrkdwn(str(run.get('html_url') or ''))}"
         for run in failures[:3]
     ]
-    if await _notify(f":warning: *CI failed* in `{repo}`\n" + "\n".join(lines)):
+    if await _notify(f":warning: *CI failed* in `{escape_mrkdwn(str(repo))}`\n" + "\n".join(lines)):
         _save_seen(CI_SEEN_KEY, run_ids, seen)
 
 
@@ -202,7 +210,10 @@ async def _github_notifications() -> None:
         subject = (item.get("subject") or {}).get("title") or "notification"
         reason = item.get("reason") or ""
         url = repo_obj.get("html_url") or item.get("url") or ""
-        lines.append(f"- *{repo}*: {subject} ({reason})\n  {url}")
+        lines.append(
+            f"- *{escape_mrkdwn(str(repo))}*: {escape_mrkdwn(str(subject))} "
+            f"({escape_mrkdwn(str(reason))})\n  {escape_mrkdwn(str(url))}"
+        )
     if await _notify(":github: *new github notifications*\n" + "\n".join(lines)):
         _save_seen(NOTIFY_SEEN_KEY, ids, seen)
 
@@ -241,7 +252,8 @@ async def _email() -> None:
         _save_seen(EMAIL_SEEN_KEY, current[-300:], seen)
         return
     lines = [
-        f"- *{item['subject'] or '(no subject)'}* from {item['from'] or 'someone'}\n  {item['snippet'][:180]}"
+        f"- *{escape_mrkdwn(str(item['subject'] or '(no subject)'))}* from "
+        f"{escape_mrkdwn(str(item['from'] or 'someone'))}\n  {escape_mrkdwn(str(item['snippet'][:180]))}"
         for item in messages
         if item["uid"] in new
     ][: cfg["email_limit"]]
@@ -269,7 +281,8 @@ async def _urls() -> None:
             state = {}
     except (TypeError, ValueError):
         state = {}
-    updated = dict(state)
+    # keep only currently-configured urls so removed ones don't accumulate
+    updated = {url: bool(state[url]) for url in cfg["urls"] if url in state}
     for url in cfg["urls"]:
         if not url.startswith(("http://", "https://")):
             continue
@@ -280,7 +293,7 @@ async def _urls() -> None:
         was_up = bool(state[url])
         if was_up == up:
             continue
-        label = url
+        label = escape_mrkdwn(str(url))
         text = (
             f":warning: *down*: {label}"
             if not up
@@ -293,12 +306,13 @@ async def _urls() -> None:
 
 async def _url_up(url: str, timeout: int) -> bool:
     try:
+        # Read response headers only: a status check never needs the
+        # body, and a watched page can be many gigabytes.
         async with public_http(
             timeout=timeout,
             follow_redirects=True,
-        ) as http:
-            response = await http.get(url)
-        return response.status_code < 400
+        ) as http, http.stream("GET", url) as resp:
+            return resp.status_code < 400
     except Exception:  # noqa: BLE001
         return False
 
@@ -343,13 +357,25 @@ def _save_seen(key: str, ids: list[str], seen: set[str]) -> None:
     runtime.db.kv_set(key, json.dumps((ids + list(seen))[:300]))
 
 
+def _safe_decode(payload: bytes, charset: str | None) -> str:
+    """Decode with the declared charset, falling back on unknown codecs.
+
+    RFC 2047 lets the sender pick any charset name; an unknown one raises
+    LookupError, which must not abort the whole watcher tick.
+    """
+    try:
+        return payload.decode(charset or "utf-8", errors="replace")
+    except LookupError:
+        return payload.decode("utf-8", errors="replace")
+
+
 def _decode_header(value: str | None) -> str:
     if not value:
         return ""
     parts = []
     for chunk, charset in email.header.decode_header(value):
         if isinstance(chunk, bytes):
-            parts.append(chunk.decode(charset or "utf-8", errors="replace"))
+            parts.append(_safe_decode(chunk, charset))
         else:
             parts.append(chunk)
     return " ".join(parts).strip()[:200]
@@ -362,13 +388,39 @@ def _email_snippet(message: Any, max_len: int = 300) -> str:
             if part.get_content_type() == "text/plain":
                 payload = part.get_payload(decode=True)
                 if payload:
-                    body = payload.decode(part.get_content_charset() or "utf-8", errors="replace")
+                    body = _safe_decode(payload, part.get_content_charset())
                     break
     else:
         payload = message.get_payload(decode=True)
         if payload:
-            body = payload.decode(message.get_content_charset() or "utf-8", errors="replace")
+            body = _safe_decode(payload, message.get_content_charset())
     return " ".join(body.split())[:max_len]
+
+
+# never download a whole message larger than this; headers only are fetched
+MAX_EMAIL_BYTES = 5_000_000
+
+
+def _fetch_message(client: Any, uid: str) -> Any:
+    """Fetch one message, skipping the body of oversized mail.
+
+    A 100MB attachment must not cross the wire just to read the subject.
+    """
+    try:
+        typ, size_data = client.uid("fetch", uid, "(RFC822.SIZE)")
+        if typ == "OK" and size_data and size_data[0]:
+            m = re.search(rb"RFC822\.SIZE (\d+)", size_data[0])
+            if m and int(m.group(1)) > MAX_EMAIL_BYTES:
+                typ, data = client.uid("fetch", uid, "(BODY.PEEK[HEADER])")
+                if typ == "OK" and data and isinstance(data[0], tuple):
+                    return email.message_from_bytes(data[0][1])
+                return None
+    except Exception:  # noqa: BLE001,S110 - fall through to the plain fetch
+        pass
+    typ, data = client.uid("fetch", uid, "(RFC822)")
+    if typ == "OK" and data and isinstance(data[0], tuple):
+        return email.message_from_bytes(data[0][1])
+    return None
 
 
 def _fetch_unseen(
@@ -388,10 +440,9 @@ def _fetch_unseen(
         uids = [item.decode("ascii", errors="replace") for item in (data[0].split() if data else [])]
         messages: list[dict[str, str]] = []
         for uid in reversed(uids[-limit:]):
-            typ, fetched = client.uid("fetch", uid, "(RFC822)")
-            if typ != "OK" or not fetched or not isinstance(fetched[0], tuple):
+            msg = _fetch_message(client, uid)
+            if msg is None:
                 continue
-            msg = email.message_from_bytes(fetched[0][1])
             messages.append(
                 {
                     "uid": uid,

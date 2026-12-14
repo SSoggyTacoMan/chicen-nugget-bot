@@ -13,6 +13,7 @@ import time
 from typing import Any
 
 from bot.runtime import runtime
+from bot.utils.text import disarm_broadcasts, format_mrkdwn
 
 logger = logging.getLogger(__name__)
 
@@ -119,7 +120,10 @@ class ReplySurface:
         self.finished = True
         if not self.started or not self.ts:
             return False
-        body = (text or "").strip()
+        # Same transform as the normal post path: a streamed answer is still
+        # model output, so broadcast mentions must be disarmed before Slack
+        # renders the final markdown_text.
+        body = disarm_broadcasts(format_mrkdwn((text or "").strip()))
         if not body:
             # A no-reply or cancelled turn should remove the placeholder, not
             # leave a "_done._" message in the channel.

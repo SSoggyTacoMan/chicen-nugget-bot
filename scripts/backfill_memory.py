@@ -26,7 +26,12 @@ async def main() -> None:
         return
     db = Database(settings.db_path)
     db.init()
-    limit = int(sys.argv[1]) if len(sys.argv) > 1 else 500
+    try:
+        limit = int(sys.argv[1]) if len(sys.argv) > 1 else 500
+    except ValueError:
+        limit = 500
+    # clamp: embedding the whole database in one run would blow the budget
+    limit = max(1, min(limit, 10_000))
     indexed = await index.backfill(db, limit=limit)
     print(f"indexed {indexed} turn(s) with {index.model}")
 

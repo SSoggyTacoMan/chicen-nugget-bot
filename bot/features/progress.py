@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any
 
 from bot.boi_delivery import boi_customization
@@ -110,6 +111,9 @@ class ProgressReporter:
         self._finished = False
         self._started = False
         self._lock = asyncio.Lock()
+        # chat.update calls are rate-limited per channel; throttle the status
+        # line so a tool-heavy turn cannot hammer the API
+        self._last_update = 0.0
 
     def start(self) -> None:
         """Mark the turn active without posting anything yet.
@@ -170,11 +174,15 @@ class ProgressReporter:
             return
         if not final:
             self._begin()
+            # keep the label current, but skip the API call when it just changed
+            if time.monotonic() - self._last_update < 2.0:
+                return
         if not self._message_ts:
             return
         async with self._lock:
             if not self._message_ts or self._finished:
                 return
+            self._last_update = time.monotonic()
             await update(self.client, self.channel, self._message_ts, self._text())
 
     async def finish(self, text: str | None = None) -> bool:

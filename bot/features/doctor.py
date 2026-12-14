@@ -15,6 +15,7 @@ from bot.features import control as control_channel
 from bot.identity import read_profile_names
 from bot.runtime import runtime
 from bot.slack_api import channel_info, granted_scopes, post_ephemeral
+from bot.utils.text import escape_mrkdwn, inline_code
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +36,7 @@ async def cmd_doctor(ack, command, client) -> None:
     try:
         lines.append(f"{ok} sqlite: {runtime.db.integrity_check()}")
     except Exception as exc:  # noqa: BLE001
-        lines.append(f"{warn} sqlite: {exc}")
+        lines.append(f"{warn} sqlite: {escape_mrkdwn(str(exc))}")
 
     try:
         manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
@@ -49,11 +50,11 @@ async def cmd_doctor(ack, command, client) -> None:
         else:
             missing = sorted(expected - actual)
             if missing:
-                lines.append(f"{warn} bot scopes missing: `{', '.join(missing)}`")
+                lines.append(f"{warn} bot scopes missing: `{inline_code(', '.join(missing))}`")
             else:
                 lines.append(f"{ok} bot scopes match the manifest")
     except Exception as exc:  # noqa: BLE001
-        lines.append(f"{warn} bot scopes: {exc}")
+        lines.append(f"{warn} bot scopes: {escape_mrkdwn(str(exc))}")
 
     if runtime.user_client is None:
         lines.append(f"{warn} boi: not configured")
@@ -63,10 +64,10 @@ async def cmd_doctor(ack, command, client) -> None:
             user_id = str(auth.get("user_id") or runtime.user_id or "")
             display, real = await read_profile_names(runtime.user_client, user_id)
             name = display or real
-            suffix = f" as `{name}`" if name else ""
+            suffix = f" as `{inline_code(name)}`" if name else ""
             lines.append(f"{ok} boi: <@{user_id}>{suffix}")
         except Exception as exc:  # noqa: BLE001
-            lines.append(f"{warn} boi: {exc}")
+            lines.append(f"{warn} boi: {escape_mrkdwn(str(exc))}")
 
     control_id = control_channel.control_channel_id()
     if not control_id:
@@ -85,7 +86,8 @@ async def cmd_doctor(ack, command, client) -> None:
         else:
             state = "not joined"
         lines.append(
-            f"{ok if state == 'joined' else warn} control: <#{control_id}> ({name}, {state})"
+            f"{ok if state == 'joined' else warn} control: <#{control_id}> "
+            f"({escape_mrkdwn(str(name))}, {state})"
         )
 
     settings = runtime.settings
@@ -94,7 +96,7 @@ async def cmd_doctor(ack, command, client) -> None:
 
         style = describe_provider(main_provider(settings, runtime.db))
         lines.append(
-            f"{ok} ai: `{settings.ai_model}` -> `{settings.ai_base_url}` ({style})"
+            f"{ok} ai: `{inline_code(settings.ai_model)}` -> `{inline_code(settings.ai_base_url)}` ({style})"
         )
     else:
         lines.append(f"{warn} ai: disabled or missing AI_API_KEY")
@@ -105,12 +107,12 @@ async def cmd_doctor(ack, command, client) -> None:
         voice = tts.voice_config(settings, runtime.db)
         if settings.ai_enabled and voice.model:
             lines.append(
-                f"{ok} voice: `{voice.model}` · {voice.voice}/{voice.language}"
+                f"{ok} voice: `{inline_code(voice.model)}` · {inline_code(str(voice.voice))}/{inline_code(str(voice.language))}"
             )
         else:
             lines.append(f"{warn} voice: off")
     except Exception as exc:  # noqa: BLE001
-        lines.append(f"{warn} voice: {exc}")
+        lines.append(f"{warn} voice: {escape_mrkdwn(str(exc))}")
 
     try:
         from bot.ai.providers import describe_provider, fallback_provider
@@ -118,18 +120,18 @@ async def cmd_doctor(ack, command, client) -> None:
 
         router = fallback_provider(settings, runtime.db)
         if router:
-            models = ", ".join(f"`{model}`" for model in router.models)
+            models = ", ".join(f"`{inline_code(str(model))}`" for model in router.models)
             style = describe_provider(router.provider)
             tool_models = [
                 model for model in router.models if router.supports_tools_for(model)
             ]
             mode = (
-                "tools on: " + ", ".join(f"`{model}`" for model in tool_models)
+                "tools on: " + ", ".join(f"`{inline_code(str(model))}`" for model in tool_models)
                 if tool_models
                 else "text-only"
             )
             lines.append(
-                f"{ok} fallback ai: {models} at `{router.base_url}` ({style}, {mode})"
+                f"{ok} fallback ai: {models} at `{inline_code(router.base_url)}` ({style}, {mode})"
             )
         else:
             lines.append(f"{warn} fallback ai: not configured")
@@ -143,7 +145,7 @@ async def cmd_doctor(ack, command, client) -> None:
             if jev_models:
                 lines.append(
                     f"{ok} jev fallback: "
-                    + ", ".join(f"`{m}`" for m in jev_models)
+                    + ", ".join(f"`{inline_code(str(m))}`" for m in jev_models)
                 )
             else:
                 lines.append(
@@ -151,7 +153,7 @@ async def cmd_doctor(ack, command, client) -> None:
                     "and `ai_jev_fallback_models` not `skip`)"
                 )
     except Exception as exc:  # noqa: BLE001
-        lines.append(f"{warn} fallback ai: {exc}")
+        lines.append(f"{warn} fallback ai: {escape_mrkdwn(str(exc))}")
 
     memory = runtime.agent.memory if runtime.agent is not None else None
     if memory is None or not memory.enabled:
@@ -160,11 +162,11 @@ async def cmd_doctor(ack, command, client) -> None:
         try:
             vector = await asyncio.wait_for(memory.embed("doctor check"), timeout=8)
             if vector:
-                lines.append(f"{ok} memory: `{memory.model}` ({len(vector)}d)")
+                lines.append(f"{ok} memory: `{inline_code(memory.model)}` ({len(vector)}d)")
             else:
                 lines.append(f"{warn} memory: embedding endpoint returned nothing")
         except Exception as exc:  # noqa: BLE001
-            lines.append(f"{warn} memory: {exc}")
+            lines.append(f"{warn} memory: {escape_mrkdwn(str(exc))}")
 
     if importlib.util.find_spec("playwright") is None:
         lines.append(f"{warn} browser: playwright is not installed")
@@ -175,7 +177,7 @@ async def cmd_doctor(ack, command, client) -> None:
 
     sandbox = Path(getattr(settings, "sandbox_dir", settings.data_dir / "sandboxes"))
     lines.append(
-        f"{ok if sandbox.exists() else warn} sandbox: host path `{sandbox}`"
+        f"{ok if sandbox.exists() else warn} sandbox: host path `{inline_code(str(sandbox))}`"
     )
     try:
         from bot.features import retention
@@ -183,7 +185,7 @@ async def cmd_doctor(ack, command, client) -> None:
         report = await asyncio.to_thread(retention.storage_report, settings, runtime.db)
         lines.append(f"{ok} storage: {report.splitlines()[1]}")
     except Exception as exc:  # noqa: BLE001
-        lines.append(f"{warn} storage: {exc}")
+        lines.append(f"{warn} storage: {escape_mrkdwn(str(exc))}")
 
     github = integrations.github_config(runtime.db, settings)
     token = (github.get("token") or "").strip()
@@ -217,12 +219,13 @@ async def cmd_doctor(ack, command, client) -> None:
                         )
                         push = "write" if permissions.get("push") else "read"
                         lines.append(
-                            f"{ok} github: @{login}, {repo} ({push})"
+                            f"{ok} github: @{escape_mrkdwn(str(login))}, "
+                            f"{escape_mrkdwn(str(repo))} ({push})"
                         )
                     else:
-                        lines.append(f"{ok} github: @{login}, no repo set")
+                        lines.append(f"{ok} github: @{escape_mrkdwn(str(login))}, no repo set")
         except Exception as exc:  # noqa: BLE001
-            lines.append(f"{warn} github: {exc}")
+            lines.append(f"{warn} github: {escape_mrkdwn(str(exc))}")
 
     lines.append(f"{ok} gateway: {'on' if runtime.user_gateway else 'off'}")
     try:
