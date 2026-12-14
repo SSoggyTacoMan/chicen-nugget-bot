@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import shutil
 import time
 from datetime import datetime
@@ -65,7 +66,7 @@ def _cfg_float(db: Database | None, key: str, default: float) -> float:
     except (TypeError, ValueError):
         return default
     # non-finite values would make the low-disk comparison meaningless
-    if value != value or value in (float("inf"), float("-inf")):
+    if not math.isfinite(value):
         return default
     return max(0.0, value)
 
