@@ -7,6 +7,7 @@ the package (or running tests) never requires a real Slack app.
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,7 +48,7 @@ def _float(name: str, default: float) -> float:
     except ValueError:
         return default
     # "1e999" parses to inf, which would silently disable a budget cap
-    if value != value or value in (float("inf"), float("-inf")):  # noqa: PLR0124 - intentional NaN check
+    if not math.isfinite(value):
         return default
     return value
 
