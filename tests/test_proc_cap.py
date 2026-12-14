@@ -335,13 +335,23 @@ def test_sandbox_write_refuses_when_disk_is_full(tmp_path, monkeypatch):
 
 
 def test_make_child_limits_returns_a_safe_preexec():
+    import subprocess
+
     from bot.utils.proc import make_child_limits
 
-    fn = make_child_limits(cpu_seconds=10)
-    assert fn is None or callable(fn)
-    if fn is not None:
-        fn()  # must not raise even if the platform refuses a limit
-    job_fn = make_child_limits(cpu_seconds=None)
-    assert job_fn is None or callable(job_fn)
-    if job_fn is not None:
-        job_fn()
+    # The limits must be applied in a throwaway child, never in this process:
+    # an in-process RLIMIT_CPU would kill the whole pytest run once the
+    # accumulated CPU time crossed the cap.
+    for fn in (make_child_limits(cpu_seconds=10), make_child_limits(cpu_seconds=None)):
+        assert fn is None or callable(fn)
+        if fn is None:
+            continue
+        done = subprocess.run(
+            [sys.executable, "-c", "print('ok')"],
+            preexec_fn=fn,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert done.returncode == 0
+        assert done.stdout.strip() == "ok"
