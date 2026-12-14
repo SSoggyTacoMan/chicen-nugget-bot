@@ -2,7 +2,7 @@
 
 chicen nugget is a slack bot for a hack club workspace. it's one process with two slack identities: the workspace bot app (`Chicen Nugget Bot`), and boi, an optional personal assistant account that talks like a real user (`Chicen Nugget Boi`).
 
-it's built to be useful without being loud. it answers when asked, stays out of conversations that aren't its, and keeps the weird stuff — custom welcome messages, ping-group buttons, huddle summaries, voice clips — one command away.
+it's built to be useful without being loud. it answers when asked, stays out of conversations that aren't its, and keeps the weird stuff, custom welcome messages, ping-group buttons, huddle summaries, voice clips — one command away.
 
 - the bot app handles channels, mentions, thread follow-ups, slash commands, welcomer, access requests, recaps, reminders and polls.
 - boi is the personal assistant. give it a slack user token and it answers your dms, group dms and mentions with a typing indicator.
