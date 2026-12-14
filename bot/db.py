@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS member_events (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_member_events ON member_events (kind, created_at);
+CREATE INDEX IF NOT EXISTS idx_member_events_created ON member_events (created_at);
 
 CREATE TABLE IF NOT EXISTS access_requests (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -59,6 +60,7 @@ CREATE TABLE IF NOT EXISTS access_requests (
     admin_ts TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_access_status ON access_requests (status, created_at);
+CREATE INDEX IF NOT EXISTS idx_access_user ON access_requests (user_id, status);
 
 CREATE TABLE IF NOT EXISTS reminders (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -84,6 +86,7 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages (conversation, id);
+CREATE INDEX IF NOT EXISTS idx_messages_created ON messages (created_at);
 
 CREATE TABLE IF NOT EXISTS memory_vectors (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -99,6 +102,8 @@ CREATE TABLE IF NOT EXISTS memory_vectors (
     UNIQUE (message_id, model)
 );
 CREATE INDEX IF NOT EXISTS idx_memory_model ON memory_vectors (model, id);
+CREATE INDEX IF NOT EXISTS idx_memory_conv ON memory_vectors (conversation, id);
+CREATE INDEX IF NOT EXISTS idx_memory_created ON memory_vectors (created_at);
 
 CREATE TABLE IF NOT EXISTS notes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -106,6 +111,8 @@ CREATE TABLE IF NOT EXISTS notes (
     text TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_notes_user ON notes (user_id, id);
+CREATE INDEX IF NOT EXISTS idx_notes_created ON notes (created_at);
 
 CREATE TABLE IF NOT EXISTS polls (
     id TEXT PRIMARY KEY,
@@ -117,6 +124,7 @@ CREATE TABLE IF NOT EXISTS polls (
     created_at TEXT NOT NULL,
     closed INTEGER NOT NULL DEFAULT 0
 );
+CREATE INDEX IF NOT EXISTS idx_polls_closed ON polls (closed, created_at);
 
 CREATE TABLE IF NOT EXISTS poll_votes (
     poll_id TEXT NOT NULL,
@@ -133,6 +141,7 @@ CREATE TABLE IF NOT EXISTS bot_threads (
     owner TEXT NOT NULL DEFAULT 'bot',
     PRIMARY KEY (channel_id, thread_ts)
 );
+CREATE INDEX IF NOT EXISTS idx_bot_threads_created ON bot_threads (created_at);
 
 CREATE TABLE IF NOT EXISTS dm_chats (
     user_id TEXT NOT NULL,
@@ -166,6 +175,7 @@ CREATE TABLE IF NOT EXISTS ai_usage (
     cost_usd REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_ai_usage_day ON ai_usage (day, kind);
+CREATE INDEX IF NOT EXISTS idx_ai_usage_created ON ai_usage (created_at);
 
 CREATE TABLE IF NOT EXISTS kv (
     key TEXT PRIMARY KEY,
@@ -267,6 +277,7 @@ CREATE TABLE IF NOT EXISTS recap_entries (
     UNIQUE (channel_id, message_ts)
 );
 CREATE INDEX IF NOT EXISTS idx_recap_entries_day ON recap_entries (user_id, day);
+CREATE INDEX IF NOT EXISTS idx_recap_created ON recap_entries (created_at);
 
 CREATE TABLE IF NOT EXISTS message_counts (
     user_id TEXT NOT NULL,
@@ -275,6 +286,7 @@ CREATE TABLE IF NOT EXISTS message_counts (
     checked_at TEXT NOT NULL,
     PRIMARY KEY (user_id, day)
 );
+CREATE INDEX IF NOT EXISTS idx_message_counts_day ON message_counts (day);
 
 CREATE TABLE IF NOT EXISTS mcp_servers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -386,6 +398,7 @@ CREATE TABLE IF NOT EXISTS feedback (
 );
 CREATE INDEX IF NOT EXISTS idx_feedback_created ON feedback (created_at);
 CREATE INDEX IF NOT EXISTS idx_feedback_kind ON feedback (kind, created_at);
+CREATE INDEX IF NOT EXISTS idx_feedback_ts ON feedback (message_ts);
 
 CREATE TABLE IF NOT EXISTS emoji_uploads (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -488,6 +501,12 @@ class Database:
         self._connections: list[sqlite3.Connection] = []
         self._connections_lock = threading.Lock()
         self._fernet: Fernet | None = None
+        # Single-process bot, single writer: kv values are only changed through
+        # kv_set/kv_del, so an in-memory cache is coherent and saves a SQLite
+        # round-trip (plus a Fernet decrypt for secret keys) on hot per-message
+        # config reads. None means "known absent".
+        self._kv_cache: dict[str, str | None] = {}
+        self._kv_cache_lock = threading.Lock()
 
     # ------------------------------------------------------------ encryption
     def _cipher(self) -> Fernet:
@@ -572,6 +591,12 @@ class Database:
         with self._connections_lock:
             connections, self._connections = self._connections, []
         for conn in connections:
+            try:
+                # let sqlite record planner statistics (ANALYZE as needed) so
+                # the next start picks good plans for the new indexes
+                conn.execute("PRAGMA optimize")
+            except sqlite3.Error:
+                pass
             try:
                 conn.close()
             except sqlite3.Error:
@@ -660,22 +685,34 @@ class Database:
 
     # ------------------------------------------------------------------- kv
     def kv_get(self, key: str) -> str | None:
+        with self._kv_cache_lock:
+            if key in self._kv_cache:
+                return self._kv_cache[key]
         row = self._one("SELECT value FROM kv WHERE key = ?", (key,))
-        return self._unseal(key, row["value"]) if row else None
+        value = self._unseal(key, row["value"]) if row else None
+        with self._kv_cache_lock:
+            self._kv_cache[key] = value
+        return value
 
     def integrity_check(self) -> str:
         row = self._one("PRAGMA integrity_check")
         return str((row or {}).get("integrity_check") or "unknown")
 
     def kv_set(self, key: str, value: str) -> None:
+        capped_key = key[:200]
+        capped_value = str(value)[:100000]
         self._write(
             "INSERT INTO kv (key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (key, self._seal(key, value)),
+            (capped_key, self._seal(key, capped_value)),
         )
+        with self._kv_cache_lock:
+            self._kv_cache[capped_key] = capped_value
 
     def kv_del(self, key: str) -> None:
         self._write("DELETE FROM kv WHERE key = ?", (key,))
+        with self._kv_cache_lock:
+            self._kv_cache[key] = None
 
     def kv_prefix(self, prefix: str) -> list[tuple[str, str]]:
         rows = self._all(
@@ -763,7 +800,7 @@ class Database:
                 left_at = NULL,
                 joins = members.joins + 1
             """,
-            (user_id, username, now),
+            (user_id, (username or "")[:200], now),
         )
         self._write(
             "INSERT INTO member_events (user_id, kind, channel_id, created_at) VALUES (?, 'join', ?, ?)",
@@ -804,7 +841,7 @@ class Database:
     def create_access_request(self, user_id: str, reason: str) -> int:
         return self._write(
             "INSERT INTO access_requests (user_id, reason, created_at) VALUES (?, ?, ?)",
-            (user_id, reason, iso()),
+            (user_id, reason[:2000], iso()),
         )
 
     def access_request(self, request_id: int) -> dict[str, Any] | None:
@@ -870,7 +907,7 @@ class Database:
         return self._write(
             "INSERT INTO reminders (user_id, target, text, next_run, recurrence, kind, created_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (user_id, target, text, next_run.timestamp(), recurrence, kind, iso()),
+            (user_id, target, text[:2000], next_run.timestamp(), (recurrence[:200] if recurrence else recurrence), (kind or "")[:50], iso()),
         )
 
     def due_reminders(self, now: datetime | None = None) -> list[dict[str, Any]]:
@@ -939,10 +976,13 @@ class Database:
 
     # --------------------------------------------------------------- messages
     def add_message(self, conversation: str, role: str, user_id: str | None, text: str) -> int:
+        # history is re-read through fit_history with a char budget anyway, so
+        # storing more than this per message (e.g. a huge voice transcript)
+        # is pure bloat
         return self._write(
             "INSERT INTO messages (conversation, role, user_id, text, created_at) "
             "VALUES (?, ?, ?, ?, ?)",
-            (conversation, role, user_id, text, iso()),
+            (conversation[:200], role[:20], user_id, (text or "")[:20000], iso()),
         )
 
     def history(self, conversation: str, limit: int) -> list[dict[str, Any]]:
@@ -1106,7 +1146,7 @@ class Database:
 
     def prune_history(self, days: int) -> dict[str, int]:
         if days <= 0:
-            return {"messages": 0, "vectors": 0, "usage": 0}
+            return {"messages": 0, "vectors": 0, "usage": 0, "recap_entries": 0, "feedback": 0}
         cutoff = iso(utcnow() - timedelta(days=days))
         messages = self._execute("DELETE FROM messages WHERE created_at < ?", (cutoff,))
         vectors = self._execute(
@@ -1115,7 +1155,105 @@ class Database:
             (cutoff,),
         )
         usage = self._execute("DELETE FROM ai_usage WHERE created_at < ?", (cutoff,))
-        return {"messages": messages, "vectors": vectors, "usage": usage}
+        # the journal is stored memory too; text is capped at insert, and old
+        # entries go with the same retention window as chat history
+        recaps = self._execute("DELETE FROM recap_entries WHERE created_at < ?", (cutoff,))
+        feedback = self._execute("DELETE FROM feedback WHERE created_at < ?", (cutoff,))
+        return {
+            "messages": messages,
+            "vectors": vectors,
+            "usage": usage,
+            "recap_entries": recaps,
+            "feedback": feedback,
+        }
+
+    def prune_aux_tables(self, days: int) -> dict[str, int]:
+        """Drop old rows from the small usage tables that grow forever.
+
+        `member_events` feeds the 24h/7d join-leave stats and
+        `message_counts` feeds the 14-day average, so their cutoff is clamped
+        to at least 30 days to keep those windows meaningful. `bot_threads`
+        only answers "is this our thread" lookups, so the retention cutoff is
+        fine there: ancient threads simply stop auto-continuing.
+        """
+        if days <= 0:
+            return {
+                "member_events": 0,
+                "message_counts": 0,
+                "bot_threads": 0,
+                "closed_polls": 0,
+                "emoji_uploads": 0,
+                "notes": 0,
+            }
+        stats_days = max(days, 30)
+        events_cutoff = iso(utcnow() - timedelta(days=stats_days))
+        counts_cutoff = (utcnow() - timedelta(days=stats_days)).date().isoformat()
+        threads_cutoff = iso(utcnow() - timedelta(days=days))
+        member_events = self._execute(
+            "DELETE FROM member_events WHERE created_at < ?", (events_cutoff,)
+        )
+        message_counts = self._execute(
+            "DELETE FROM message_counts WHERE day < ?", (counts_cutoff,)
+        )
+        bot_threads = self._execute(
+            "DELETE FROM bot_threads WHERE created_at < ?", (threads_cutoff,)
+        )
+        # closed polls keep their votes until the poll row goes
+        self._execute(
+            "DELETE FROM poll_votes WHERE poll_id IN "
+            "(SELECT id FROM polls WHERE closed = 1 AND created_at < ?)",
+            (threads_cutoff,),
+        )
+        closed_polls = self._execute(
+            "DELETE FROM polls WHERE closed = 1 AND created_at < ?", (threads_cutoff,)
+        )
+        emoji_uploads = self._execute(
+            "DELETE FROM emoji_uploads WHERE created_at < ?", (threads_cutoff,)
+        )
+        notes = self._execute(
+            "DELETE FROM notes WHERE created_at < ?", (threads_cutoff,)
+        )
+        return {
+            "member_events": member_events,
+            "message_counts": message_counts,
+            "bot_threads": bot_threads,
+            "closed_polls": closed_polls,
+            "emoji_uploads": emoji_uploads,
+            "notes": notes,
+        }
+
+    def prune_ephemeral_kv(self, days: int) -> int:
+        """Drop dated one-shot kv keys so they cannot accumulate forever.
+
+        Covers the per-day counters (`proactive:YYYY-MM-DD`,
+        `quota:hcai:YYYY-MM-DD`, whose date suffix sorts lexically) and the
+        per-user report cooldowns (`report:last:<user>`, which store a unix
+        timestamp as the value). Config, cache and warned keys are fixed-name
+        and overwritten in place, so they are bounded already.
+        """
+        if days <= 0:
+            return 0
+        cutoff_day = (utcnow() - timedelta(days=days)).date().isoformat()
+        cutoff_ts = (utcnow() - timedelta(days=days)).timestamp()
+        rows = self._all(
+            "SELECT key, value FROM kv WHERE key LIKE 'proactive:%' "
+            "OR key LIKE 'quota:hcai:%' OR key LIKE 'report:last:%'"
+        )
+        removed = 0
+        for row in rows:
+            key = str(row["key"])
+            value = str(row["value"] or "")
+            if key.startswith(("proactive:", "quota:hcai:")):
+                keep = key.rsplit(":", 1)[-1] >= cutoff_day
+            else:
+                try:
+                    keep = float(value) >= cutoff_ts
+                except (TypeError, ValueError):
+                    keep = True  # unreadable value: one row, keep it
+            if not keep:
+                self.kv_del(key)
+                removed += 1
+        return removed
 
     def prune_workflows(self, days: int) -> dict[str, int]:
         """Drop terminal workflow rows that no longer need to be kept.
@@ -1131,6 +1269,8 @@ class Database:
             "pending_actions",
             "anchor_approvals",
             "anchor_proposals",
+            "access_requests",
+            "bans",
         )
         if days <= 0:
             return {key: 0 for key in keys}
@@ -1163,6 +1303,17 @@ class Database:
                 (
                     "DELETE FROM anchor_proposals WHERE status != 'pending' "
                     "AND COALESCE(decided_at, created_at) < ?",
+                    (cutoff_iso,),
+                ),
+                (
+                    "DELETE FROM access_requests WHERE status != 'pending' "
+                    "AND COALESCE(decided_at, created_at) < ?",
+                    (cutoff_iso,),
+                ),
+                (
+                    # expired bans are inert (ban_for/bans filter them), but the
+                    # rows would otherwise accumulate forever
+                    "DELETE FROM bans WHERE expires_at IS NOT NULL AND expires_at < ?",
                     (cutoff_iso,),
                 ),
             ]
@@ -1198,8 +1349,8 @@ class Database:
                 conversation,
                 role,
                 user_id,
-                text,
-                model,
+                (text or "")[:20000],
+                model[:200],
                 len(vector),
                 sqlite3.Binary(blob),
                 iso(),
@@ -1279,10 +1430,17 @@ class Database:
 
     # ------------------------------------------------------------------ notes
     def add_note(self, user_id: str, text: str) -> int:
-        return self._write(
+        note_id = self._write(
             "INSERT INTO notes (user_id, text, created_at) VALUES (?, ?, ?)",
-            (user_id, text, iso()),
+            (user_id, text[:4000], iso()),
         )
+        # cap stored notes per user: drop the oldest beyond the limit
+        self._execute(
+            "DELETE FROM notes WHERE user_id = ? AND id NOT IN "
+            "(SELECT id FROM notes WHERE user_id = ? ORDER BY id DESC LIMIT 200)",
+            (user_id, user_id),
+        )
+        return note_id
 
     def get_note(self, note_id: int) -> dict[str, Any] | None:
         return self._one(
@@ -1345,10 +1503,20 @@ class Database:
 
     # ------------------------------------------------------------------ tasks
     def add_task(self, user_id: str, title: str) -> int:
+        # 0 means the per-user pending cap was hit; callers report it.
+        if self.active_task_count(user_id) >= 200:
+            return 0
         return self._write(
             "INSERT INTO tasks (user_id, title, done, created_at) VALUES (?, ?, 0, ?)",
-            (user_id, title.strip(), iso()),
+            (user_id, title.strip()[:500], iso()),
         )
+
+    def active_task_count(self, user_id: str) -> int:
+        row = self._one(
+            "SELECT COUNT(*) AS n FROM tasks WHERE user_id = ? AND done = 0",
+            (user_id,),
+        )
+        return int((row or {}).get("n") or 0)
 
     def list_tasks(self, user_id: str, show_all: bool = False, limit: int = 30) -> list[dict[str, Any]]:
         if show_all:
@@ -1413,7 +1581,15 @@ class Database:
         self._write(
             "INSERT INTO polls (id, channel_id, question, options, creator, created_at) "
             "VALUES (?, ?, ?, ?, ?, ?)",
-            (poll_id, channel_id, question, json.dumps(options), creator, iso()),
+            (
+                poll_id,
+                channel_id,
+                question[:200],
+                # cap items, not the encoded string, so the JSON stays valid
+                json.dumps([str(option)[:200] for option in list(options)[:10]]),
+                creator[:100],
+                iso(),
+            ),
         )
 
     def set_poll_message(self, poll_id: str, ts: str) -> None:
@@ -1424,15 +1600,6 @@ class Database:
         if row:
             row["options"] = json.loads(row["options"])
         return row
-
-    def polls_for_channel(self, channel_id: str) -> list[dict[str, Any]]:
-        rows = self._all(
-            "SELECT * FROM polls WHERE channel_id = ? ORDER BY created_at DESC LIMIT 20",
-            (channel_id,),
-        )
-        for row in rows:
-            row["options"] = json.loads(row["options"])
-        return rows
 
     def close_poll(self, poll_id: str) -> None:
         self._write("UPDATE polls SET closed = 1 WHERE id = ?", (poll_id,))
@@ -1464,13 +1631,6 @@ class Database:
                 counts[idx] = row["n"]
         return counts, sum(counts)
 
-    def user_poll_vote(self, poll_id: str, user_id: str) -> int | None:
-        row = self._one(
-            "SELECT option_index FROM poll_votes WHERE poll_id = ? AND user_id = ?",
-            (poll_id, user_id),
-        )
-        return row["option_index"] if row else None
-
     # ---------------------------------------------------------------- ai usage
     def record_ai_usage(
         self,
@@ -1498,29 +1658,29 @@ class Database:
             ),
         )
 
-    def ai_spend(self, day: str, user_id: str | None = None) -> float:
+    def ai_usage_summary(self, day: str, user_id: str | None = None) -> tuple[float, int]:
+        """(spent_usd, calls) for a day in one indexed query."""
         if user_id is None:
             row = self._one(
-                "SELECT COALESCE(SUM(cost_usd), 0) AS total FROM ai_usage WHERE day = ?",
+                "SELECT COALESCE(SUM(cost_usd), 0) AS total, COUNT(*) AS n "
+                "FROM ai_usage WHERE day = ?",
                 (day,),
             )
         else:
             row = self._one(
-                "SELECT COALESCE(SUM(cost_usd), 0) AS total FROM ai_usage "
-                "WHERE day = ? AND user_id = ?",
+                "SELECT COALESCE(SUM(cost_usd), 0) AS total, COUNT(*) AS n "
+                "FROM ai_usage WHERE day = ? AND user_id = ?",
                 (day, user_id),
             )
-        return float(row["total"]) if row else 0.0
+        if not row:
+            return 0.0, 0
+        return float(row["total"]), int(row["n"])
+
+    def ai_spend(self, day: str, user_id: str | None = None) -> float:
+        return self.ai_usage_summary(day, user_id)[0]
 
     def ai_calls(self, day: str, user_id: str | None = None) -> int:
-        if user_id is None:
-            row = self._one("SELECT COUNT(*) AS n FROM ai_usage WHERE day = ?", (day,))
-        else:
-            row = self._one(
-                "SELECT COUNT(*) AS n FROM ai_usage WHERE day = ? AND user_id = ?",
-                (day, user_id),
-            )
-        return int(row["n"]) if row else 0
+        return self.ai_usage_summary(day, user_id)[1]
 
     def ai_usage(self, day: str, user_id: str | None = None) -> list[dict[str, Any]]:
         where = "day = ?" if user_id is None else "day = ? AND user_id = ?"
@@ -1585,7 +1745,7 @@ class Database:
             "INSERT INTO dm_chats (user_id, thread_ts, title, created_at, last_used_at) "
             "VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, thread_ts) DO UPDATE SET "
             "last_used_at = excluded.last_used_at",
-            (user_id, thread_ts, title, now, now),
+            (user_id, thread_ts, title[:300], now, now),
         )
 
     def dm_chat(self, user_id: str, thread_ts: str) -> dict[str, Any] | None:
@@ -1605,7 +1765,7 @@ class Database:
         return (
             self._execute(
                 "UPDATE dm_chats SET title = ? WHERE user_id = ? AND thread_ts = ?",
-                (title, user_id, thread_ts),
+                (title[:300], user_id, thread_ts),
             )
             > 0
         )
@@ -1625,28 +1785,16 @@ class Database:
             (iso(), user_id, thread_ts),
         )
 
-    def count_dm_chats(self, user_id: str) -> int:
-        row = self._one(
-            "SELECT COUNT(*) AS n FROM dm_chats WHERE user_id = ? AND archived = 0",
-            (user_id,),
-        )
-        return int((row or {}).get("n") or 0)
-
     def prune_dm_chats(self, user_id: str, keep: int = 50) -> int:
-        """Drop the oldest chats past the per-user cap."""
+        """Drop the oldest chats past the per-user cap, in one statement."""
         keep = max(1, keep)
-        rows = self._all(
-            "SELECT thread_ts FROM dm_chats WHERE user_id = ? AND archived = 0 "
-            "ORDER BY COALESCE(last_used_at, created_at) DESC",
-            (user_id,),
+        return self._execute(
+            "DELETE FROM dm_chats WHERE user_id = ? AND archived = 0 AND thread_ts NOT IN ("
+            + "  SELECT thread_ts FROM dm_chats WHERE user_id = ? AND archived = 0 "
+            + "  ORDER BY COALESCE(last_used_at, created_at) DESC LIMIT ?"
+            + ")",
+            (user_id, user_id, keep),
         )
-        doomed = [row["thread_ts"] for row in rows[keep:]]
-        for thread_ts in doomed:
-            self._execute(
-                "DELETE FROM dm_chats WHERE user_id = ? AND thread_ts = ?",
-                (user_id, thread_ts),
-            )
-        return len(doomed)
 
     def prune_old_dm_chats(self, days: int) -> int:
         if days <= 0:
@@ -1722,16 +1870,19 @@ class Database:
         return self._write(
             "INSERT INTO faq_entries (question, answer, section_id, created_by, created_at) "
             "VALUES (?, ?, ?, ?, ?)",
-            (question.strip(), answer.strip(), section_id or "", created_by or "", iso()),
+            (
+                question.strip()[:500],
+                answer.strip()[:4000],
+                section_id or "",
+                created_by or "",
+                iso(),
+            ),
         )
 
     def list_faq(self, limit: int = 200) -> list[dict[str, Any]]:
         return self._all(
             "SELECT * FROM faq_entries ORDER BY id LIMIT ?", (max(1, limit),)
         )
-
-    def faq_entry(self, faq_id: int) -> dict[str, Any] | None:
-        return self._one("SELECT * FROM faq_entries WHERE id = ?", (faq_id,))
 
     def delete_faq(self, faq_id: int) -> bool:
         return self._execute("DELETE FROM faq_entries WHERE id = ?", (faq_id,)) > 0
@@ -1771,7 +1922,7 @@ class Database:
             "VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET "
             "reason = excluded.reason, created_by = excluded.created_by, "
             "created_at = excluded.created_at, expires_at = excluded.expires_at",
-            (user_id, reason, created_by or "", iso(), expires_at),
+            (user_id, (reason or "")[:2000], (created_by or "")[:100], iso(), expires_at),
         )
 
     def ban_for(self, user_id: str) -> dict[str, Any] | None:
@@ -1805,7 +1956,7 @@ class Database:
         return self._write(
             "INSERT INTO scheduled_tasks (user_id, channel_id, thread_ts, prompt, "
             "recurrence, next_run, created_at, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, 1)",
-            (user_id, channel_id, thread_ts, prompt, recurrence, next_run, iso()),
+            (user_id, channel_id, thread_ts, prompt[:6000], (recurrence[:200] if recurrence else recurrence), next_run, iso()),
         )
 
     def due_scheduled_tasks(self, now: float) -> list[dict[str, Any]]:
@@ -1870,7 +2021,7 @@ class Database:
             "INSERT INTO games (user_id, game, state, updated_at) VALUES (?, ?, ?, ?) "
             "ON CONFLICT(user_id) DO UPDATE SET game = excluded.game, "
             "state = excluded.state, updated_at = excluded.updated_at",
-            (user_id, game, state, iso()),
+            (user_id, (game or "")[:50], (state or "")[:20000], iso()),
         )
 
     def game(self, user_id: str) -> dict[str, Any] | None:
@@ -1939,7 +2090,7 @@ class Database:
         return self._write(
             "INSERT INTO mcp_servers (name, url, enabled, created_by, created_at, updated_at) "
             "VALUES (?, ?, 1, ?, ?, ?)",
-            (name, url, created_by or "", iso(), iso()),
+            ((name or "")[:100], (url or "")[:2000], (created_by or "")[:100], iso(), iso()),
         )
 
     def mcp_server(self, name: str) -> dict[str, Any] | None:
@@ -2003,7 +2154,7 @@ class Database:
             "text = excluded.text, enabled = excluded.enabled, "
             "updated_by = excluded.updated_by, updated_at = excluded.updated_at, "
             "message_ts = COALESCE(excluded.message_ts, anchors.message_ts)",
-            (channel_id, text, message_ts, 1 if enabled else 0, updated_by or "", iso()),
+            (channel_id, text[:3000], message_ts, 1 if enabled else 0, (updated_by or "")[:100], iso()),
         )
 
     def set_anchor_message(self, channel_id: str, message_ts: str) -> None:
@@ -2043,7 +2194,7 @@ class Database:
         return self._write(
             "INSERT INTO anchor_proposals (channel_id, text, proposed_by, status, "
             "created_at, expires_at) VALUES (?, ?, ?, 'pending', ?, ?)",
-            (channel_id, text, proposed_by, iso(), expires_at),
+            (channel_id, text[:3000], proposed_by, iso(), expires_at),
         )
 
     def anchor_proposal(self, proposal_id: int) -> dict[str, Any] | None:
@@ -2116,7 +2267,7 @@ class Database:
             "INSERT INTO snippets (name, body, created_by, created_at, updated_at) "
             "VALUES (?, ?, ?, ?, ?) ON CONFLICT(name) DO UPDATE SET "
             "body = excluded.body, updated_at = excluded.updated_at",
-            (name, body, created_by or "", iso(), iso()),
+            (name[:100], body[:8000], (created_by or "")[:100], iso(), iso()),
         )
 
     def snippet(self, name: str) -> dict[str, Any] | None:
@@ -2156,7 +2307,7 @@ class Database:
             "INSERT INTO ping_rules (channel_id, target, message, enabled, created_by, created_at) "
             "VALUES (?, ?, ?, 1, ?, ?) ON CONFLICT(channel_id, target) DO UPDATE SET "
             "message = excluded.message",
-            (channel_id, target, message or None, created_by or "", iso()),
+            (channel_id, target, message[:1000] if message else None, created_by or "", iso()),
         )
         return existing is None
 
@@ -2211,7 +2362,7 @@ class Database:
             "INSERT INTO ping_threads (channel_id, thread_ts, groups, created_at) "
             "VALUES (?, ?, ?, ?) ON CONFLICT(channel_id, thread_ts) DO UPDATE SET "
             "groups = excluded.groups",
-            (channel_id, thread_ts, json.dumps(merged), iso()),
+            (channel_id, thread_ts, json.dumps(merged)[:4000], iso()),
         )
 
     def ping_thread_groups(self, channel_id: str, thread_ts: str) -> list[str]:
@@ -2345,9 +2496,9 @@ class Database:
                 user_id,
                 channel_id,
                 thread_ts,
-                tool_name,
-                args,
-                summary,
+                tool_name[:100],
+                (args or "")[:8000],
+                (summary or "")[:500],
                 iso(),
                 expires_at,
             ),
@@ -2443,9 +2594,9 @@ class Database:
                 author_id or "",
                 rating,
                 kind or "rating",
-                body or "",
-                model or "",
-                tools_json,
+                (body or "")[:2000],
+                (model or "")[:200],
+                tools_json[:2000],
                 max(0, int(latency_ms or 0)),
                 max(0.0, float(cost_usd or 0.0)),
                 iso(),
@@ -2482,15 +2633,15 @@ class Database:
             "animated, bytes, status, error, created_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
-                name or "",
+                (name or "")[:100],
                 user_id or "",
                 channel_id or "",
                 message_ts or "",
                 source or "",
                 1 if animated else 0,
                 int(size_bytes or 0),
-                status or "added",
-                error or "",
+                (status or "added")[:50],
+                (error or "")[:500],
                 iso(),
             ),
         )

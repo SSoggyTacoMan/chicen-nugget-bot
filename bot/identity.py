@@ -15,6 +15,7 @@ from slack_sdk.web.async_client import AsyncWebClient
 
 from bot.config import Settings
 from bot.db import Database
+from bot.utils.text import redact_error
 
 DEFAULT_BOI_NAME = "Chicen Nugget Boi"
 BOI_NAME_KEY = "config:boi_name"
@@ -126,7 +127,7 @@ async def sync_profile_name(
     try:
         response = await client.users_info(user=user_id)
     except Exception as exc:  # noqa: BLE001
-        return ProfileNameResult(error=f"could not read the Boi profile: {exc}")
+        return ProfileNameResult(error=f"could not read the Boi profile: {redact_error(str(exc), 160)}")
 
     display, real = _profile_names(response.get("user"))
     result = ProfileNameResult(

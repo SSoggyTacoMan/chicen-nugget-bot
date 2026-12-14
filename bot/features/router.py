@@ -11,6 +11,8 @@ which one gets the command payload.
 from __future__ import annotations
 
 import difflib
+
+from bot.utils.text import inline_code
 import re
 from collections.abc import Awaitable, Callable
 
@@ -75,7 +77,7 @@ from bot.features.wrapup import cmd_wrapup
 from bot.features.snippets import cmd_snippet
 from bot.features.ping_police import cmd_pingpolice
 from bot.features.huddles import cmd_huddle
-from bot.features.nuggets import cmd_nugget
+from bot.features.nuggets import cmd_8ball, cmd_nugget
 from bot.features.polls import cmd_poll, cmd_pollclose
 from bot.features.recaps import cmd_journal, cmd_recap
 from bot.features.setup import cmd_setup
@@ -110,7 +112,11 @@ SUBCOMMANDS: dict[str, Handler] = {
     "reminders": cmd_reminders,
     "cancel": cmd_cancel,
     "roll": cmd_roll,
+    "dice": cmd_roll,
+    "flip": cmd_roll,
+    "coinflip": cmd_roll,
     "choose": cmd_choose,
+    "pick": cmd_choose,
     "poll": cmd_poll,
     "pollclose": cmd_pollclose,
     "stats": cmd_stats,
@@ -209,6 +215,9 @@ SUBCOMMANDS: dict[str, Handler] = {
     "fact": cmd_nugget,
     "facts": cmd_nugget,
     "nugget": cmd_nugget,
+    "8ball": cmd_8ball,
+    "eightball": cmd_8ball,
+    "magic8ball": cmd_8ball,
 }
 
 
@@ -396,7 +405,7 @@ async def cmd_router(ack, command, client) -> None:
             client,
             command["channel_id"],
             command["user_id"],
-            f"unknown subcommand `{rest.split()[0]}`. try `/nugget help`.",
+            f"unknown subcommand `{inline_code(rest.split()[0])}`. try `/nugget help`.",
         )
         return
 

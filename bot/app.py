@@ -34,6 +34,7 @@ from bot.slack_api import (
     ensure_public_member,
     post,
 )
+from bot.utils.text import escape_mrkdwn, redact_error
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +65,7 @@ async def run() -> None:
     try:
         auth = await app.client.auth_test()
     except Exception as exc:  # noqa: BLE001
-        raise SystemExit(f"slack auth failed: {exc}\ncheck SLACK_BOT_TOKEN.") from exc
+        raise SystemExit(f"slack auth failed: {redact_error(str(exc), 160)}\ncheck SLACK_BOT_TOKEN.") from exc
 
     runtime.bot_user_id = auth.get("user_id") or ""
     runtime.bot_id = auth.get("bot_id") or ""
@@ -169,7 +170,7 @@ async def run() -> None:
                         await post(
                             app.client,
                             settings.owner_user_id,
-                            f"renamed the Boi Slack account to *{name_result.desired}* "
+                            f"renamed the Boi Slack account to *{escape_mrkdwn(str(name_result.desired))}* "
                             "so it no longer looks like the bot app. `/nugget accounts` "
                             "shows both identities.",
                         )

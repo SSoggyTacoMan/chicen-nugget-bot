@@ -1,4 +1,5 @@
 import asyncio
+import json
 from types import SimpleNamespace
 from typing import ClassVar
 from unittest.mock import AsyncMock
@@ -20,6 +21,24 @@ class Response:
         return self.payload
 
 
+class _StreamResp:
+    """Async-CM stand-in for httpx's streaming response."""
+
+    def __init__(self, response):
+        self._response = response
+        self.status_code = response.status_code
+        self.headers = {}
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    async def aiter_bytes(self):
+        yield json.dumps(self._response.payload).encode()
+
+
 class FakeHttp:
     responses: ClassVar[list] = []
     calls: ClassVar[list] = []
@@ -39,6 +58,13 @@ class FakeHttp:
         if isinstance(response, Exception):
             raise response
         return response
+
+    def stream(self, method, url, params=None, **kwargs):
+        FakeHttp.calls.append((url, params))
+        response = FakeHttp.responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return _StreamResp(response)
 
 
 def test_home_location_prefers_the_database_override(tmp_path):

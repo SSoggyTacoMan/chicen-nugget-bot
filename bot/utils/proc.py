@@ -14,7 +14,13 @@ from __future__ import annotations
 import asyncio
 import os
 import signal
+from collections.abc import Callable
 from dataclasses import dataclass
+
+try:  # POSIX only; the bot host is Linux/macOS
+    import resource
+except ImportError:  # pragma: no cover - Windows dev machines
+    resource = None  # type: ignore[assignment]
 
 DEFAULT_MAX_BYTES = 256_000
 # How long to wait for the pipes to reach EOF after a kill.
@@ -48,6 +54,40 @@ async def _drain(stream: asyncio.StreamReader | None, cap: int) -> tuple[bytes, 
         else:
             truncated = True
     return bytes(kept), truncated
+
+
+def make_child_limits(*, cpu_seconds: int | None = 10) -> Callable[[], None] | None:
+    """Build a preexec_fn capping a spawned child's memory, fds, file size, CPU.
+
+    Host-run snippets (run_code, sandbox exec/jobs) share the bot's kernel
+    resources; these rlimits keep a runaway or hostile child from exhausting
+    the host. ``cpu_seconds=None`` skips the CPU cap for long jobs that already
+    have a wall-clock timeout. Returns None on platforms without rlimits, so
+    callers can pass the result straight as ``preexec_fn``. Every setrlimit is
+    best-effort: a limit the platform refuses must never stop the child.
+    """
+    if resource is None:
+        return None
+
+    def _limits() -> None:
+        caps: list[tuple[str, tuple[int, int]]] = [
+            ("RLIMIT_AS", (1024**3, 1024**3)),
+            ("RLIMIT_NOFILE", (256, 256)),
+            ("RLIMIT_FSIZE", (64 * 1024 * 1024, 64 * 1024 * 1024)),
+        ]
+        if cpu_seconds is not None:
+            cpu = max(1, int(cpu_seconds))
+            caps.append(("RLIMIT_CPU", (cpu, cpu)))
+        for name, value in caps:
+            limit = getattr(resource, name, None)
+            if limit is None:
+                continue
+            try:
+                resource.setrlimit(limit, value)
+            except (OSError, ValueError):
+                pass
+
+    return _limits
 
 
 def kill_process_tree(proc: asyncio.subprocess.Process, *, group: bool = True) -> None:
@@ -90,7 +130,13 @@ async def _communicate_fallback(
     except TimeoutError:
         kill_process_tree(proc, group=kill_group)
         try:
-            stdout, stderr = await proc.communicate()
+            # bounded: a hung communicate() must not hang the caller again
+            # after the kill (real processes return at once; test doubles may not)
+            stdout, stderr = await asyncio.wait_for(
+                proc.communicate(), timeout=_KILL_GRACE_SECONDS
+            )
+        except asyncio.CancelledError:
+            raise
         except Exception:  # noqa: BLE001
             stdout, stderr = b"", b""
         return CappedOutput(stdout or b"", stderr or b"", True, False)
@@ -180,4 +226,5 @@ __all__ = [
     "DEFAULT_MAX_BYTES",
     "communicate_capped",
     "kill_process_tree",
+    "make_child_limits",
 ]

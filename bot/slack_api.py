@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import ipaddress
+import json
 import logging
 import re
 import socket
@@ -16,6 +17,8 @@ from urllib.parse import urlparse
 import httpx
 from slack_sdk.errors import SlackApiError
 from slack_sdk.web.async_client import AsyncWebClient
+
+from bot.utils.text import MAX_SLACK_TEXT, chunk_text, escape_mrkdwn
 
 logger = logging.getLogger(__name__)
 
@@ -118,12 +121,17 @@ async def _download_capped(
     url: str,
     max_bytes: int,
     headers: Mapping[str, str] | None = None,
+    params: Mapping[str, Any] | None = None,
 ) -> tuple[int, bytes | None, Mapping[str, str]]:
     """GET a url, stopping as soon as the body passes ``max_bytes``.
 
     Returns (status, body, headers); body is None on a non-200 or when too large.
     """
-    kwargs = {"headers": headers} if headers else {}
+    kwargs: dict[str, Any] = {}
+    if headers:
+        kwargs["headers"] = headers
+    if params:
+        kwargs["params"] = params
     async with http.stream("GET", url, **kwargs) as resp:
         if resp.status_code != 200:
             return resp.status_code, None, resp.headers
@@ -136,6 +144,27 @@ async def _download_capped(
             if len(buf) > max_bytes:
                 return resp.status_code, None, resp.headers
         return resp.status_code, bytes(buf), resp.headers
+
+
+async def fetch_json_capped(
+    http: httpx.AsyncClient,
+    url: str,
+    max_bytes: int = 1_000_000,
+    *,
+    params: Mapping[str, Any] | None = None,
+) -> tuple[int, Any]:
+    """GET a JSON document without ever buffering more than max_bytes.
+
+    Returns (status, parsed-json-or-None); None on non-200, oversized body
+    or invalid JSON.
+    """
+    status, body, _headers = await _download_capped(http, url, max_bytes, params=params)
+    if status != 200 or body is None:
+        return status, None
+    try:
+        return status, json.loads(body)
+    except ValueError:
+        return status, None
 
 
 async def slack_host_filter(request: httpx.Request) -> None:
@@ -251,6 +280,8 @@ def public_http(**kwargs: Any) -> httpx.AsyncClient:
     transport = kwargs.pop("transport", None) or PinnedTransport()
     if not isinstance(transport, PinnedTransport):
         raise TypeError("public_http only takes a PinnedTransport")
+    # a caller that forgets a timeout must not hang the event loop forever
+    kwargs.setdefault("timeout", 30)
     return httpx.AsyncClient(
         transport=transport,
         trust_env=False,
@@ -292,6 +323,28 @@ async def post(
     conversation list and accessibility, so secret chats don't leak their
     content into previews.
     """
+    # Without blocks, `text` is the whole message and Slack rejects it past
+    # ~4000 chars, so split oversized plain-text posts into numbered parts.
+    # (Block-based posts keep their per-block 3000-char budget instead.)
+    if blocks is None and len(text or "") > MAX_SLACK_TEXT:
+        # leave room for the "(n/m)\n" label so a chunk never re-triggers splitting
+        chunks = chunk_text(text, MAX_SLACK_TEXT - 16)
+        last: dict[str, Any] | None = None
+        for index, chunk in enumerate(chunks):
+            label = chunk if len(chunks) == 1 else f"({index + 1}/{len(chunks)})\n{chunk}"
+            last = await post(
+                client,
+                channel,
+                label,
+                blocks=None,
+                thread_ts=thread_ts,
+                unfurl_links=unfurl_links,
+                username=username,
+                icon_url=icon_url,
+                notification_text=notification_text if index == 0 else None,
+            )
+        return last
+
     extra: dict[str, Any] = {}
     if username:
         extra["username"] = username
@@ -299,7 +352,12 @@ async def post(
         extra["icon_url"] = icon_url
     if notification_text:
         if not blocks:
-            blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]
+            # block section text caps at 3000 chars, so split the body into
+            # per-block sections instead of one oversized block
+            blocks = [
+                {"type": "section", "text": {"type": "mrkdwn", "text": part}}
+                for part in (chunk_text(text, 2900) or [text])
+            ]
         text = notification_text
     try:
         response = await client.chat_postMessage(
@@ -311,7 +369,10 @@ async def post(
             unfurl_media=unfurl_links,
             **extra,
         )
-        return dict(response.data) if response.data else None
+        data = getattr(response, "data", None)
+        if isinstance(data, dict):
+            return dict(data)
+        return data if data else None
     except Exception as exc:  # noqa: BLE001
         logger.warning("chat_postMessage failed for %s: %s", channel, error_code(exc))
         return None
@@ -325,6 +386,10 @@ async def update(
     *,
     blocks: list[dict[str, Any]] | None = None,
 ) -> bool:
+    if blocks is not None and len(text or "") > MAX_SLACK_TEXT:
+        # blocks carry the real content; text is only the fallback/preview,
+        # so clamping it beats failing the whole update past ~4000 chars
+        text = text[: MAX_SLACK_TEXT - 1] + "…"
     try:
         await client.chat_update(channel=channel, ts=ts, text=text, blocks=blocks)
         return True
@@ -341,6 +406,15 @@ async def post_ephemeral(
     *,
     blocks: list[dict[str, Any]] | None = None,
 ) -> bool:
+    # Ephemeral text allows more than a normal post, but a long list (e.g. 200
+    # snippets) still overflows it, so split oversized plain-text ephemerals too.
+    if blocks is None and len(text or "") > MAX_SLACK_TEXT:
+        chunks = chunk_text(text, MAX_SLACK_TEXT - 16)
+        ok = True
+        for index, chunk in enumerate(chunks):
+            label = chunk if len(chunks) == 1 else f"({index + 1}/{len(chunks)})\n{chunk}"
+            ok = await post_ephemeral(client, channel, user, label) and ok
+        return ok
     try:
         await client.chat_postEphemeral(channel=channel, user=user, text=text, blocks=blocks)
         return True
@@ -364,12 +438,23 @@ async def unreact(client: AsyncWebClient, channel: str, ts: str, emoji: str) -> 
 
 
 async def user_info(client: AsyncWebClient, user_id: str) -> dict[str, Any] | None:
+    # profiles change rarely; a short TTL cache keeps per-turn label lookups
+    # off the API. Failures are never cached.
+    key = (_client_cache_key(client), "user", user_id)
+    now = time.monotonic()
+    _sweep_caches(now)
+    cached = _info_cache.get(key)
+    if cached and now - cached[0] < _INFO_TTL:
+        return cached[1]
     try:
         response = await client.users_info(user=user_id)
-        return response.get("user")
+        user = response.get("user")
     except Exception as exc:  # noqa: BLE001
         logger.info("users_info failed for %s: %s", user_id, error_code(exc))
         return None
+    if isinstance(user, dict):
+        _info_cache[key] = (now, user)
+    return user
 
 
 async def user_label(client: AsyncWebClient, user_id: str) -> str:
@@ -378,10 +463,38 @@ async def user_label(client: AsyncWebClient, user_id: str) -> str:
         return f"<@{user_id}>"
     profile = user.get("profile") or {}
     name = profile.get("display_name") or user.get("real_name") or user.get("name") or user_id
-    return f"{name} (<@{user_id}>)"
+    # the profile name is external text; escape it in case the label lands in mrkdwn
+    return f"{escape_mrkdwn(str(name))} (<@{user_id}>)"
 
 
 _display_cache: dict[str, tuple[float, dict[str, str]]] = {}
+_info_cache: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
+_INFO_TTL = 300.0
+_CACHE_MAX = 1024
+
+
+def _client_cache_key(client: Any) -> str:
+    token = getattr(client, "token", "")
+    return token if isinstance(token, str) and token else str(id(client))
+
+
+def _sweep_caches(now: float) -> None:
+    """Drop expired entries from the TTL caches once they grow past a cap."""
+    for cache, ttl in (
+        (_display_cache, _DISPLAY_TTL),
+        (_scope_cache, _TOKEN_INFO_TTL),
+        (_app_id_cache, None),
+        (_users_cache, _USERS_CACHE_TTL),
+        (_info_cache, _INFO_TTL),
+    ):
+        if len(cache) <= _CACHE_MAX:
+            continue
+        for key, value in list(cache.items()):
+            stamp = value[0] if isinstance(value, tuple) else None
+            if ttl is None or stamp is None or now - stamp >= ttl:
+                cache.pop(key, None)
+
+
 _DISPLAY_TTL = 600.0
 _scope_cache: dict[str, tuple[float, set[str]]] = {}
 _app_id_cache: dict[str, str] = {}
@@ -392,8 +505,11 @@ def clear_display_cache(user_id: str | None = None) -> None:
     """Forget cached names after a profile change."""
     if user_id:
         _display_cache.pop(user_id, None)
+        for key in [k for k in _info_cache if k[1] == "user" and k[2] == user_id]:
+            _info_cache.pop(key, None)
     else:
         _display_cache.clear()
+        _info_cache.clear()
 
 
 async def granted_scopes(client: AsyncWebClient | None) -> set[str] | None:
@@ -407,6 +523,7 @@ async def granted_scopes(client: AsyncWebClient | None) -> set[str] | None:
         return None
     key = getattr(client, "token", "") or str(id(client))
     now = time.monotonic()
+    _sweep_caches(now)
     cached = _scope_cache.get(key)
     if cached and now - cached[0] < _TOKEN_INFO_TTL:
         return cached[1]
@@ -457,6 +574,7 @@ async def user_display(client: AsyncWebClient, user_id: str) -> dict[str, str]:
     if not user_id:
         return {}
     now = time.monotonic()
+    _sweep_caches(now)
     cached = _display_cache.get(user_id)
     if cached and (now - cached[0]) < _DISPLAY_TTL:
         return cached[1]
@@ -487,18 +605,32 @@ async def user_display(client: AsyncWebClient, user_id: str) -> dict[str, str]:
     return display
 
 
-async def channel_info(client: AsyncWebClient, channel_id: str) -> dict[str, Any] | None:
+async def channel_info(
+    client: AsyncWebClient, channel_id: str, *, use_cache: bool = True
+) -> dict[str, Any] | None:
+    # cached like user_info; ensure_public_member passes use_cache=False because
+    # is_member must be fresh right before a join decision.
+    key = (_client_cache_key(client), "channel", channel_id)
+    now = time.monotonic()
+    if use_cache:
+        _sweep_caches(now)
+        cached = _info_cache.get(key)
+        if cached and now - cached[0] < _INFO_TTL:
+            return cached[1]
     try:
         response = await client.conversations_info(channel=channel_id)
-        return response.get("channel")
+        channel = response.get("channel")
     except Exception as exc:  # noqa: BLE001
         logger.info("conversations_info failed for %s: %s", channel_id, error_code(exc))
         return None
+    if use_cache and isinstance(channel, dict):
+        _info_cache[key] = (now, channel)
+    return channel
 
 
 async def ensure_public_member(client: AsyncWebClient, channel_id: str) -> str:
     """Join a public channel if needed. Returns member/joined/private/failed/missing_scope."""
-    info = await channel_info(client, channel_id)
+    info = await channel_info(client, channel_id, use_cache=False)
     if not info:
         return "failed"
     if info.get("is_member"):
@@ -549,6 +681,7 @@ async def all_users(client: AsyncWebClient) -> list[dict[str, Any]]:
     tok = getattr(client, "token", None)
     cache_key: str | int = tok if isinstance(tok, str) and tok else id(client)
     now = time.monotonic()
+    _sweep_caches(now)
     cached = _users_cache.get(cache_key)
     if cached and (now - cached[0]) < _USERS_CACHE_TTL:
         return cached[1]

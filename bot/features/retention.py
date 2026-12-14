@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import shutil
 import time
 from datetime import datetime
@@ -61,19 +62,27 @@ def _cfg_int(db: Database | None, key: str, default: int) -> int:
 def _cfg_float(db: Database | None, key: str, default: float) -> float:
     raw = db.kv_get(f"config:{key}") if db else None
     try:
-        return float(raw) if raw not in (None, "") else default
+        value = float(raw) if raw not in (None, "") else default
     except (TypeError, ValueError):
         return default
+    # non-finite values would make the low-disk comparison meaningless
+    if not math.isfinite(value):
+        return default
+    return max(0.0, value)
 
 
 def prune_now(db: Database, settings: Settings) -> dict[str, object]:
-    retention_days = _cfg_int(db, "memory_retention_days", settings.memory_retention_days)
-    sandbox_days = _cfg_int(db, "sandbox_ttl_days", settings.sandbox_ttl_days)
+    # clamp: a huge value would overflow datetime arithmetic in the prune
+    # cutoff, a non-positive value disables pruning (the db layer guards it)
+    retention_days = max(0, min(3650, _cfg_int(db, "memory_retention_days", settings.memory_retention_days)))
+    sandbox_days = max(0, min(3650, _cfg_int(db, "sandbox_ttl_days", settings.sandbox_ttl_days)))
     counts = db.prune_history(retention_days)
     workflows = db.prune_workflows(retention_days)
     chats_pruned = db.prune_old_dm_chats(retention_days)
     secret_markers = db.prune_secret_threads(retention_days)
     ping_rows = db.prune_ping_data(90)
+    kv_rows = db.prune_ephemeral_kv(retention_days)
+    aux = db.prune_aux_tables(retention_days)
     from bot.features import dm_chats
 
     dm_chats.prune_secret()
@@ -87,21 +96,38 @@ def prune_now(db: Database, settings: Settings) -> dict[str, object]:
                 backups += 1
         except OSError:
             continue
-    if counts["messages"] or counts["vectors"]:
+    if (
+        counts["messages"]
+        or counts["vectors"]
+        or counts["recap_entries"]
+        or counts["feedback"]
+        or aux["notes"]
+    ):
         db.vacuum()
     return {
         "messages": counts["messages"],
         "vectors": counts["vectors"],
         "usage_rows": counts["usage"],
+        "recap_entries": counts["recap_entries"],
+        "feedback": counts["feedback"],
         "reminders": workflows["reminders"],
         "scheduled_tasks": workflows["scheduled_tasks"],
         "pending_actions": workflows["pending_actions"],
         "anchor_proposals": workflows["anchor_proposals"],
+        "expired_bans": workflows["bans"],
+        "access_requests": workflows["access_requests"],
         "sandboxes": len(removed),
         "backups": backups,
         "dm_chats": chats_pruned,
         "secret_markers": secret_markers,
         "ping_police": ping_rows,
+        "kv_keys": kv_rows,
+        "member_events": aux["member_events"],
+        "message_counts": aux["message_counts"],
+        "bot_threads": aux["bot_threads"],
+        "closed_polls": aux["closed_polls"],
+        "emoji_uploads": aux["emoji_uploads"],
+        "notes": aux["notes"],
     }
 
 

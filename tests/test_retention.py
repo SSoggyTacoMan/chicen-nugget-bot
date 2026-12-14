@@ -186,3 +186,168 @@ def test_runtime_helpers_use_the_process_runtime(tmp_path):
         assert retention.runtime_settings() == "settings"
     finally:
         runtime.db, runtime.settings = old_db, old_settings
+
+
+def test_prune_ephemeral_kv_drops_old_dated_keys(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    db = _db(tmp_path)
+    today = datetime.now(timezone.utc).date().isoformat()
+    old_day = (datetime.now(timezone.utc) - timedelta(days=40)).date().isoformat()
+    db.kv_set(f"proactive:{old_day}", "3")
+    db.kv_set(f"proactive:{today}", "1")
+    db.kv_set(f"quota:hcai:{old_day}", "12.50")
+    db.kv_set("report:last:U1", str(time.time() - 40 * 86400))
+    db.kv_set("report:last:U2", str(time.time()))
+    db.kv_set("report:last:U3", "not-a-timestamp")
+    db.kv_set("config:bot_name", "nugget")  # fixed-name keys are never touched
+    db.kv_set("cache:google_access_token", "x")  # cache keys are never touched
+
+    removed = db.prune_ephemeral_kv(30)
+    assert removed == 3
+    assert db.kv_get(f"proactive:{old_day}") is None
+    assert db.kv_get(f"quota:hcai:{old_day}") is None
+    assert db.kv_get("report:last:U1") is None
+    assert db.kv_get(f"proactive:{today}") == "1"
+    assert db.kv_get("report:last:U2") is not None
+    assert db.kv_get("report:last:U3") is not None  # unreadable value is kept
+    assert db.kv_get("config:bot_name") == "nugget"
+    assert db.kv_get("cache:google_access_token") == "x"
+    # days<=0 disables pruning entirely
+    assert db.prune_ephemeral_kv(0) == 0
+
+
+def test_prune_aux_tables_clamps_stats_window(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    db = _db(tmp_path)
+    now = datetime.now(timezone.utc)
+    ancient = (now - timedelta(days=70)).isoformat(timespec="seconds")
+    old = (now - timedelta(days=10)).isoformat(timespec="seconds")
+    recent = now.isoformat(timespec="seconds")
+    ancient_day = (now - timedelta(days=70)).date().isoformat()
+    old_day = (now - timedelta(days=10)).date().isoformat()
+    recent_day = now.date().isoformat()
+
+    def add_event(ts):
+        db._write(
+            "INSERT INTO member_events (user_id, kind, channel_id, created_at) VALUES ('U1', 'join', 'C1', ?)",
+            (ts,),
+        )
+
+    for ts in (ancient, old, recent):
+        add_event(ts)
+    for ts, thread in ((ancient, "1.0"), (old, "2.0"), (recent, "3.0")):
+        db._write(
+            "INSERT INTO bot_threads (channel_id, thread_ts, created_at, owner) VALUES ('C1', ?, ?, 'bot')",
+            (thread, ts),
+        )
+    for day, ts in ((ancient_day, ancient), (old_day, old), (recent_day, recent)):
+        db._write(
+            "INSERT INTO message_counts (user_id, day, count, checked_at) VALUES ('U1', ?, 5, ?)",
+            (day, ts),
+        )
+    closed_poll = "p-old"
+    db.create_poll(closed_poll, "C1", "old poll?", ["a", "b"], "U1")
+    db._execute("UPDATE polls SET created_at = ? WHERE id = ?", (ancient, closed_poll))
+    db.vote_poll(closed_poll, "U1", 0)
+    db.close_poll(closed_poll)
+    open_poll = "p-new"
+    db.create_poll(open_poll, "C1", "new poll?", ["a", "b"], "U1")
+    db._execute("UPDATE polls SET created_at = ? WHERE id = ?", (recent, open_poll))
+
+    # retention of 5 days: the stats tables clamp to a 30-day window, so only
+    # the 70-day-old rows go there, while bot_threads and closed polls use the
+    # 5-day cutoff
+    result = db.prune_aux_tables(5)
+    assert result == {
+        "member_events": 1,
+        "message_counts": 1,
+        "bot_threads": 2,
+        "closed_polls": 1,
+        "emoji_uploads": 0,
+        "notes": 0,
+    }
+    assert db.poll(closed_poll) is None
+    assert db.poll(open_poll) is not None
+    assert db.poll_counts(closed_poll) == ([], 0)
+
+    # days<=0 disables pruning entirely
+    assert db.prune_aux_tables(0) == {
+        "member_events": 0,
+        "message_counts": 0,
+        "bot_threads": 0,
+        "closed_polls": 0,
+        "emoji_uploads": 0,
+        "notes": 0,
+    }
+
+
+def test_prune_history_also_prunes_old_recap_entries(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    from bot.db import iso, utcnow
+
+    db = _db(tmp_path)
+    old = iso(utcnow() - timedelta(days=400))
+    db.add_recap_entry(user_id="U1", day="2020-01-01", text="old entry", kind="public", channel_id="C1", message_ts="1.0")
+    db._execute("UPDATE recap_entries SET created_at = ?", (old,))
+    db.add_recap_entry(user_id="U1", day=datetime.now(timezone.utc).date().isoformat(), text="new entry", channel_id="C1", message_ts="2.0")
+
+    counts = db.prune_history(180)
+    assert counts["recap_entries"] == 1
+    assert counts["messages"] == 0
+    remaining = db.recap_entries("U1")
+    assert len(remaining) == 1 and remaining[0]["text"] == "new entry"
+    # disabled when days<=0
+    assert db.prune_history(0)["recap_entries"] == 0
+
+
+def test_prune_history_also_prunes_old_feedback(tmp_path):
+    from datetime import timedelta
+
+    from bot.db import iso, utcnow
+
+    db = _db(tmp_path)
+    old = iso(utcnow() - timedelta(days=400))
+    db.add_feedback(message_ts="1.0", channel_id="C1", user_id="U1", rating=1)
+    db._execute("UPDATE feedback SET created_at = ?", (old,))
+    db.add_feedback(message_ts="2.0", channel_id="C1", user_id="U1", rating=5)
+
+    counts = db.prune_history(180)
+    assert counts["feedback"] == 1
+    assert db.feedback_count() == 1
+    assert db.prune_history(0)["feedback"] == 0
+
+
+def test_prune_aux_tables_prunes_old_notes(tmp_path):
+    from datetime import timedelta
+
+    from bot.db import iso, utcnow
+
+    db = _db(tmp_path)
+    old = iso(utcnow() - timedelta(days=70))
+    nid = db.add_note("U1", "old note")
+    db._execute("UPDATE notes SET created_at = ? WHERE id = ?", (old, nid))
+    db.add_note("U1", "fresh note")
+
+    result = db.prune_aux_tables(5)
+    assert result["notes"] == 1
+    assert [n["text"] for n in db.user_notes("U1", limit=1000)] == ["fresh note"]
+    assert db.prune_aux_tables(0)["notes"] == 0
+
+
+def test_add_note_caps_stored_notes_per_user(tmp_path):
+    db = _db(tmp_path)
+    for i in range(205):
+        db.add_note("U1", f"note {i}")
+    db.add_note("U2", "other user note")
+
+    u1 = db.user_notes("U1", limit=1000)
+    assert len(u1) == 200
+    # oldest dropped: the five first notes are gone, the newest survive
+    texts = {n["text"] for n in u1}
+    assert "note 0" not in texts and "note 4" not in texts
+    assert "note 5" in texts and "note 204" in texts
+    # the cap is per user
+    assert [n["text"] for n in db.user_notes("U2")] == ["other user note"]

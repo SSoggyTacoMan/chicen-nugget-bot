@@ -115,6 +115,55 @@ def test_on_message_runs_every_listener_and_survives_a_failure(monkeypatch):
     assert calls == ["agent", "snippets", "threads"]
 
 
+def test_on_message_ambient_still_runs_when_thread_continuation_raises(monkeypatch):
+    import asyncio
+    from unittest.mock import MagicMock
+
+    from bot.features import agent, control as control_channel, mutes, snippets
+    from bot.runtime import runtime
+
+    settings = MagicMock()
+    settings.owner_user_id = "U_OWNER"
+    monkeypatch.setattr(runtime, "settings", settings)
+    monkeypatch.setattr(runtime, "bot_user_id", "U_BOT")
+    monkeypatch.setattr(runtime, "user_id", "U_BOI")
+    monkeypatch.setattr(runtime, "db", MagicMock())
+    monkeypatch.setattr(agent, "is_banned", lambda user_id: False)
+    monkeypatch.setattr(snippets, "is_snippet_trigger", lambda text: False)
+
+    async def no(*args, **kwargs):
+        return False
+
+    monkeypatch.setattr(agent, "_respect_optout", no)
+    monkeypatch.setattr(control_channel, "is_control_channel", lambda channel: False)
+    monkeypatch.setattr(mutes, "is_muted", lambda db, channel, thread_ts=None: False)
+    monkeypatch.setattr(agent, "_handle_unsubscribe", no)
+    monkeypatch.setattr(agent, "_handle_named_mention", no)
+
+    calls = []
+
+    async def boom(event, client):
+        calls.append("thread_continuation")
+        raise RuntimeError("boom")
+
+    async def ambient(event, client):
+        calls.append("ambient")
+
+    monkeypatch.setattr(agent, "_handle_thread_continuation", boom)
+    monkeypatch.setattr(agent, "_maybe_ambient", ambient)
+
+    event = {
+        "type": "message",
+        "channel": "C1",
+        "channel_type": "channel",
+        "user": "U1",
+        "text": "hello there",
+        "ts": "1.0",
+    }
+    asyncio.run(agent.on_message(event, object()))
+    assert calls == ["thread_continuation", "ambient"]
+
+
 def test_message_listeners_cover_every_feature():
     from bot.features import agent, anchors, help as help_feature, snippets, threads
 
@@ -176,3 +225,15 @@ def test_bolt_dispatch_reaches_a_feature_listener(monkeypatch):
 
     asyncio.run(run())
     assert sorted(calls) == ["agent", "threads"]
+
+
+def test_runtime_locks_are_a_bounded_striped_pool():
+    from bot.runtime import _LOCK_STRIPES, runtime
+
+    assert len(runtime.locks) == _LOCK_STRIPES
+    # same conversation always gets the same lock
+    assert runtime.lock("dm:U1") is runtime.lock("dm:U1")
+    # a huge number of distinct conversations never grows the pool
+    for i in range(10_000):
+        runtime.lock(f"ch:C{i}:{i}")
+    assert len(runtime.locks) == _LOCK_STRIPES

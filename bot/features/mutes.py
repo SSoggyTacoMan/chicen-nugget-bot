@@ -14,6 +14,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from bot.utils.text import inline_code
+
 logger = logging.getLogger(__name__)
 
 
@@ -71,7 +73,7 @@ def describe(db: Any, limit: int = 20) -> str:
         place = str(row.get("place") or "")
         kind = str(row.get("kind") or "channel")
         if kind == "thread":
-            lines.append(f"• thread `{place}`")
+            lines.append(f"• thread `{inline_code(place)}`")
         else:
             lines.append(f"• <#{place}>")
     if len(rows) > limit:

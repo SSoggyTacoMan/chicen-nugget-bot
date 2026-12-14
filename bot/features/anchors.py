@@ -18,7 +18,7 @@ from bot.db import iso, utcnow
 from bot.features.access import admin_channel_id
 from bot.runtime import runtime
 from bot.slack_api import all_channels, post, post_ephemeral, update
-from bot.utils.text import disarm_broadcasts, extract_id
+from bot.utils.text import disarm_broadcasts, disarm_mentions, escape_mrkdwn, extract_id
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +29,21 @@ MAX_ANCHOR_CHARS = 3000
 _REPOST_SUBTYPES = {"file_share", "me_message", "thread_broadcast"}
 
 _last_repost: dict[str, float] = {}
+_APPLY_LOCK_MAX = 256
+_LAST_REPOST_TTL = 86400.0
 _repost_tasks: dict[str, asyncio.Task[None]] = {}
+
+
+def _prune_tracking(now: float | None = None) -> None:
+    """Bound the in-memory maps: locks per proposal and repost stamps per channel."""
+    moment = time.monotonic() if now is None else now
+    if len(_apply_locks) > _APPLY_LOCK_MAX:
+        # only evict locks nobody holds right now; held ones finish their apply
+        for key, lock in list(_apply_locks.items()):
+            if not lock.locked():
+                _apply_locks.pop(key, None)
+    for key in [k for k, at in _last_repost.items() if moment - at >= _LAST_REPOST_TTL]:
+        _last_repost.pop(key, None)
 _apply_locks: dict[int, asyncio.Lock] = {}
 _LAST = float("-inf")
 
@@ -114,7 +128,7 @@ async def _apply(
     posted = await post(
         client,
         channel,
-        disarm_broadcasts(text),
+        disarm_mentions(disarm_broadcasts(text)),
         unfurl_links=False,
     )
     new_ts = posted.get("ts") if isinstance(posted, dict) else None
@@ -143,7 +157,8 @@ def _review_blocks(
     proposal: dict[str, Any], approvers: list[str], required: int, days: int
 ) -> list[dict[str, Any]]:
     text = str(proposal.get("text") or "")
-    preview = text if len(text) <= 1800 else text[:1799] + "…"
+    # the proposal text is arbitrary user input in a channel message; escape it
+    preview = escape_mrkdwn(text if len(text) <= 1800 else text[:1799] + "…")
     return [
         {
             "type": "header",
@@ -231,6 +246,7 @@ async def _apply_if_ready(
     proposal_id = int(proposal["id"])
     # Two admins can approve the final vote at the same time. Serialize per
     # proposal and re-read under the lock so only one request posts/pins.
+    _prune_tracking()
     lock = _apply_locks.setdefault(proposal_id, asyncio.Lock())
     async with lock:
         fresh = db.anchor_proposal(proposal_id)
@@ -281,7 +297,7 @@ async def cmd_anchor(ack, command, client) -> None:
         for anchor in anchors:
             state = "on" if anchor.get("enabled") else "off"
             preview = " ".join(str(anchor.get("text") or "").split())[:100]
-            lines.append(f"• <#{anchor['channel_id']}> · `{state}` · {preview}")
+            lines.append(f"• <#{anchor['channel_id']}> · `{state}` · {escape_mrkdwn(preview)}")
             proposal = db.pending_anchor_proposal(str(anchor["channel_id"]))
             if proposal:
                 count = db.anchor_approval_count(int(proposal["id"]))

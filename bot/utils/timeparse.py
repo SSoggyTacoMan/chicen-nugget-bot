@@ -115,6 +115,18 @@ class ParsedWhen:
     matched: str
 
 
+# Cap relative offsets at ~10 years: datetime arithmetic overflows past
+# year 9999, and "in 999999999999 days" must not crash the parser.
+MAX_RELATIVE_MINUTES = 5_256_000
+
+
+def _safe_when(now: datetime, minutes: int) -> datetime | None:
+    try:
+        return now + timedelta(minutes=min(MAX_RELATIVE_MINUTES, max(0, minutes)))
+    except OverflowError:
+        return None
+
+
 def _at(now: datetime, day_offset: int, hour: int, minute: int) -> datetime | None:
     if not (0 <= hour <= 23 and 0 <= minute <= 59):
         return None
@@ -198,14 +210,14 @@ def parse_when(
     if match:
         minutes = int(match.group(1)) * _UNIT_MINUTES.get(match.group(2).lower(), 0)
         if minutes >= 1:
-            return result(now + timedelta(minutes=minutes), match.end(), f"every:{minutes}")
+            return result(_safe_when(now, minutes), match.end(), f"every:{min(minutes, MAX_RELATIVE_MINUTES)}")
 
     # One-shot relative durations: "10m", "in 2 hours", "1d 4h".
     match = _DURATION_RE.match(source)
     if match:
         minutes = _duration_minutes(match.group(1))
         if minutes:
-            return result(now + timedelta(minutes=minutes), match.end())
+            return result(_safe_when(now, minutes), match.end())
 
     match = _TOMORROW_RE.match(source)
     if match:
@@ -262,16 +274,20 @@ def next_occurrence(
     kind, _, value = recurrence.partition(":")
     if kind == "every":
         try:
-            minutes = max(1, int(value))
+            # clamp: a huge interval overflows datetime arithmetic (year > 9999)
+            minutes = min(max(1, int(value)), 5_256_000)  # at most ~10 years
         except ValueError:
             return None
         interval = timedelta(minutes=minutes)
-        candidate = after + interval
-        # Catch up cheaply if the process was asleep for a long time.
         now = after.astimezone(tz)
-        while candidate <= now:
-            candidate += interval
-        return candidate
+        # Jump straight to the first run strictly after `now` instead of
+        # stepping one interval at a time; after a long sleep the loop was
+        # millions of iterations for a one-minute recurrence.
+        skips = max(0, (now - after) // interval)
+        try:
+            return after + interval * (skips + 1)
+        except OverflowError:
+            return None
 
     if kind == "daily":
         try:

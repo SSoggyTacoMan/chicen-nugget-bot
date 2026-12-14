@@ -85,9 +85,16 @@ def _session_for(url: str) -> str:
     return _sessions.get(url, "")
 
 
+_SESSIONS_MAX = 64
+
+
 def _remember_session(url: str, session: str | None) -> None:
     if session:
         _sessions[url] = session
+        if len(_sessions) > _SESSIONS_MAX:
+            # evict the oldest entries; live sessions re-register on next call
+            for stale in list(_sessions)[: len(_sessions) - _SESSIONS_MAX]:
+                _sessions.pop(stale, None)
 
 
 async def _post(
@@ -123,7 +130,11 @@ async def _post(
     except MCPError:
         raise
     except (httpx.HTTPError, ValueError) as exc:
-        raise MCPError(f"could not reach the MCP server: {exc}") from exc
+        # httpx error text embeds the request URL, which may carry a token in
+        # its query string for some hosted MCP servers; never surface it in
+        # the error or the logs.
+        logger.warning("MCP request to host %s failed: %s", urlparse(url).hostname or "?", type(exc).__name__)
+        raise MCPError("could not reach the MCP server.") from exc
     if status in {404, 410}:
         raise MCPSessionError(
             f"the MCP session expired (HTTP {status}); reinitializing."

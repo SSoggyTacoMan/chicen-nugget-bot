@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 from bot.config import BASE_DIR, Settings
 from bot.db import Database
+from bot.utils.text import escape_mrkdwn, inline_code
 
 
 def collect_stats(db: Database) -> dict[str, int]:
@@ -133,21 +134,21 @@ def collect_system_diagnostics(
 
 def format_system_diagnostics(info: dict[str, Any]) -> str:
     return (
-        f"*{info['bot_name']}: system diagnostics*\n"
-        f"• host: `{info['platform']}`\n"
-        f"• runtime: `{info['python_version']}` · uptime: *{info['uptime']}*\n"
-        f"• load avg (1, 5, 15m): `{info['load_avg']}` · threads: `{info['threads']}`\n"
+        f"*{escape_mrkdwn(str(info['bot_name']))}: system diagnostics*\n"
+        f"• host: `{inline_code(str(info['platform']))}`\n"
+        f"• runtime: `{inline_code(str(info['python_version']))}` · uptime: *{info['uptime']}*\n"
+        f"• load avg (1, 5, 15m): `{inline_code(str(info['load_avg']))}` · threads: `{inline_code(str(info['threads']))}`\n"
         f"• memory rss: *{info['memory_rss_mb']:.1f} MB*\n"
         f"• disk: *{info['disk_free_gb']:.1f} GB* free of {info['disk_total_gb']:.1f} GB ({info['disk_used_percent']:.1f}% used)\n"
         f"• database: `{info['db_size_kb']:.1f} KB` on disk\n"
-        f"• git commit: `{info['git_commit']}`"
+        f"• git commit: `{inline_code(str(info['git_commit']))}`"
     )
 
 
 def build_digest(db: Database, settings: Settings, tz: ZoneInfo) -> str:
     stats = collect_stats(db)
     lines = [
-        f"*good morning - {settings.bot_name} daily digest*",
+        f"*good morning - {escape_mrkdwn(settings.bot_name)} daily digest*",
         f"_{datetime.now(tz).strftime('%A %d %B %Y, %H:%M %Z')}_",
         "",
         f"*joins:* {stats['joins_24h']} in the last 24h · {stats['joins_7d']} this week",
@@ -164,7 +165,7 @@ def build_digest(db: Database, settings: Settings, tz: ZoneInfo) -> str:
             reason = (request.get("reason") or "no reason given").replace("\n", " ")
             if len(reason) > 100:
                 reason = reason[:97] + "..."
-            lines.append(f"• `#{request['id']}` <@{request['user_id']}>: {reason}")
+            lines.append(f"• `#{request['id']}` <@{request['user_id']}>: {escape_mrkdwn(reason)}")
 
     upcoming = db.list_reminders()
     if upcoming:
@@ -175,6 +176,6 @@ def build_digest(db: Database, settings: Settings, tz: ZoneInfo) -> str:
             body = reminder["text"].replace("\n", " ")
             if len(body) > 80:
                 body = body[:77] + "..."
-            lines.append(f"• {when.strftime('%a %H:%M')}: {body}")
+            lines.append(f"• {when.strftime('%a %H:%M')}: {escape_mrkdwn(body)}")
 
     return "\n".join(lines)

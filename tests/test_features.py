@@ -196,3 +196,27 @@ def test_poll_blocks_have_unique_action_ids():
     for block in action_blocks:
         ids = [element["action_id"] for element in block["elements"]]
         assert len(ids) == len(set(ids)), ids
+
+
+def test_prune_now_clamps_absurd_retention_days(tmp_path):
+    from types import SimpleNamespace
+
+    from bot.db import Database
+    from bot.features import retention
+
+    db = Database(str(tmp_path / "ret.db"))
+    db.init()
+    db.kv_set("config:memory_retention_days", "999999999")
+    db.kv_set("config:sandbox_ttl_days", "999999999")
+    settings = SimpleNamespace(
+        memory_retention_days=30,
+        sandbox_ttl_days=7,
+        sandbox_dir=str(tmp_path / "sb"),
+        sandbox_max_workspaces=5,
+        sandbox_exec_timeout=30,
+        sandbox_max_exec_timeout=120,
+        data_dir=tmp_path,
+    )
+    # must not raise OverflowError
+    result = retention.prune_now(db, settings)
+    assert result["messages"] == 0

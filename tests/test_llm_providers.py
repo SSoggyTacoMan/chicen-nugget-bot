@@ -456,6 +456,20 @@ def test_main_and_fallback_provider_settings(tmp_path):
     assert provider.models == ("glm-5",)
 
 
+def test_parse_models_dedupes_and_caps_the_list():
+    from bot.ai.providers import MAX_MODELS, parse_models
+
+    assert parse_models("a, b\na, c") == ("a", "b", "c")
+    assert parse_models("") == ()
+    assert parse_models(None) == ()
+    many = ",".join(f"model-{i}" for i in range(100))
+    parsed = parse_models(many)
+    assert len(parsed) == MAX_MODELS
+    assert parsed[0] == "model-0"
+    # a single model name is also length-capped
+    assert parse_models("x" * 5000) == ("x" * 200,)
+
+
 def test_agent_uses_anthropic_primary_and_falls_back_on_transient_errors(tmp_path):
     db = Database(tmp_path / "anthropic-agent.db")
     db.init()

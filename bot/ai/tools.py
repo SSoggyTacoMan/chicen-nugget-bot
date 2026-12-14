@@ -27,7 +27,8 @@ import tempfile
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, time as dt_time, timedelta
+from datetime import datetime, timedelta
+from datetime import time as dt_time
 from email.message import EmailMessage
 from email.utils import parseaddr
 from html.parser import HTMLParser
@@ -38,8 +39,19 @@ from urllib.parse import quote, unquote, urlencode, urlparse
 import httpx
 from slack_sdk.web.async_client import AsyncWebClient
 
-from bot import almanac, ambient, emoji_export, emoji_upload, freedom, games, image_access, integrations, lastfm, message_stats, slack_canvas
-from bot.features import ai_tasks
+from bot import (
+    almanac,
+    ambient,
+    emoji_export,
+    emoji_upload,
+    freedom,
+    games,
+    image_access,
+    integrations,
+    lastfm,
+    message_stats,
+    slack_canvas,
+)
 from bot.ai import images, tts
 from bot.ai.browser import BrowserError, BrowserManager
 from bot.ai.gate import IMAGE_CHECK_DOWN, Gate
@@ -59,15 +71,16 @@ from bot.api_keys import (
 )
 from bot.boi_delivery import boi_customization
 from bot.config import Settings
-from bot.identity import assistant_name
 from bot.db import Database
-from bot.features.nuggets import random_fact
+from bot.features import ai_tasks
+from bot.features.nuggets import EIGHT_BALL_ANSWERS, random_fact
 from bot.features.stats import (
     collect_system_diagnostics,
     format_stats,
     format_system_diagnostics,
 )
 from bot.google_oauth import google_access_token
+from bot.identity import assistant_name
 from bot.owner_posting import deactivate_owner_posting
 from bot.reminders import confirmation_text, create_reminder, dm_target, reminder_line
 from bot.runtime import runtime
@@ -84,21 +97,32 @@ from bot.slack_api import (
     is_private_host,
     is_slack_file_url,
     post,
+    public_http,
     react,
     slack_host_filter,
-    public_http,
     user_display,
     user_info,
 )
 from bot.utils import dice
-from bot.utils.proc import communicate_capped
-from bot.utils.text import disarm_broadcasts, escape_mrkdwn, extract_id, format_mrkdwn
+from bot.utils.proc import communicate_capped, make_child_limits
+from bot.utils.text import (
+    disarm_broadcasts,
+    escape_mrkdwn,
+    extract_id,
+    format_mrkdwn,
+    inline_code,
+    redact_error,
+)
 from bot.utils.timeparse import format_when, parse_when
 from bot.utils.tz import tzinfo
 
 logger = logging.getLogger(__name__)
 
 MAX_TOOL_RESULT = 7000
+# Notes files are append-only markdown per topic; cap the file so a long-lived
+# instance cannot grow them forever, and cap per-file reads during recall.
+MAX_NOTE_FILE_CHARS = 100_000
+MAX_NOTE_READ_CHARS = 65_536
 
 
 FETCH_WINDOW = 6000
@@ -150,6 +174,9 @@ def window_page_text(full: str, offset: int = 0, find: str = "") -> str:
     return body + footer
 MAX_API_BODY_BYTES = 1_000_000
 MAX_API_RESPONSE_BYTES = 5_000_000
+# Drive file downloads are streamed and capped: we only ever return the first
+# 6000 chars, so reading more is pure waste (files can be terabytes).
+MAX_DRIVE_READ_BYTES = 2_000_000
 MAX_PUSH_FILES = 100
 MAX_PUSH_FILE_BYTES = 5_000_000
 SECRET_FILE_PATTERNS = (
@@ -243,6 +270,12 @@ WEATHER_CODES = {
 }
 
 
+def _read_capped(path: Path, limit: int) -> str:
+    """Read at most `limit` chars of a text file without loading it whole."""
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        return fh.read(limit)
+
+
 def _notes_dir(settings: Settings) -> Path:
     p = settings.data_dir / "notes"
     p.mkdir(parents=True, exist_ok=True)
@@ -306,6 +339,11 @@ def prune_note_bullets(settings: Settings, needle: str) -> int:
     pruned = 0
     for f in _list_note_files(settings):
         try:
+            # never load a pathological legacy file whole; skip it instead of
+            # truncating (rewriting would drop the unseen tail)
+            if f.stat().st_size > 1_000_000:
+                logger.warning("skipping oversized note file %s during prune", f.name)
+                continue
             lines = f.read_text(encoding="utf-8").splitlines()
             had_bullets = any(line.strip().startswith("- ") for line in lines)
             kept = [
@@ -528,6 +566,36 @@ def _extract_mime_body(msg: email.message.Message, max_len: int = 2000) -> str:
     return "\n".join(lines)[:max_len]
 
 
+# never download a whole message larger than this; headers only are fetched
+MAX_EMAIL_BYTES = 5_000_000
+
+
+def _fetch_message(client: Any, num: Any) -> tuple[Any, bool]:
+    """Fetch a message, skipping the body of oversized mail.
+
+    Returns (message, oversized). An oversized message comes back as headers
+    only, so a 100MB attachment never crosses the wire.
+    """
+    size = 0
+    try:
+        typ, size_data = client.fetch(num, "(RFC822.SIZE)")
+        if typ == "OK" and size_data and size_data[0]:
+            m = re.search(rb"RFC822\.SIZE (\d+)", size_data[0])
+            if m:
+                size = int(m.group(1))
+    except Exception:  # noqa: BLE001 - fall through to the plain fetch
+        size = 0
+    if size > MAX_EMAIL_BYTES:
+        typ, data = client.fetch(num, "(BODY.PEEK[HEADER])")
+        if typ == "OK" and data and isinstance(data[0], tuple):
+            return email.message_from_bytes(data[0][1]), True
+        return None, True
+    typ, data = client.fetch(num, "(RFC822)")
+    if typ == "OK" and data and isinstance(data[0], tuple):
+        return email.message_from_bytes(data[0][1]), False
+    return None, False
+
+
 def _sync_imap_op(
     host: str,
     port: int,
@@ -542,7 +610,7 @@ def _sync_imap_op(
     try:
         client = imaplib.IMAP4_SSL(host, port, timeout=15)
     except Exception as exc:
-        return _error(f"failed to connect to imap server {host}:{port}: {exc}")
+        return _error(f"failed to connect to imap server {host}:{port}: {redact_error(str(exc), 160)}")
 
     try:
         typ, _ = client.login(user, password)
@@ -556,10 +624,9 @@ def _sync_imap_op(
             target_id = email_id or query
             if not target_id:
                 return _error("email_id is required to read email")
-            typ, data = client.fetch(target_id, "(RFC822)")
-            if typ != "OK" or not data or not data[0] or not isinstance(data[0], tuple):
+            msg, oversized = _fetch_message(client, target_id)
+            if msg is None:
                 return _error(f"email #{target_id} not found")
-            msg = email.message_from_bytes(data[0][1])
             info = {
                 "id": target_id,
                 "from": _decode_mime(msg.get("From")),
@@ -568,6 +635,8 @@ def _sync_imap_op(
                 "date": msg.get("Date"),
                 "body": _extract_mime_body(msg, max_len=4000),
             }
+            if oversized:
+                info["truncated"] = f"message is larger than {MAX_EMAIL_BYTES} bytes; only headers were fetched"
             return _json(info)
 
         if action == "search" and query:
@@ -592,22 +661,22 @@ def _sync_imap_op(
 
         emails = []
         for num in selected:
-            typ, fetch_data = client.fetch(num, "(RFC822)")
-            if typ == "OK" and fetch_data and isinstance(fetch_data[0], tuple):
-                msg = email.message_from_bytes(fetch_data[0][1])
-                emails.append(
-                    {
-                        "id": num.decode("ascii", errors="replace"),
-                        "from": _decode_mime(msg.get("From")),
-                        "subject": _decode_mime(msg.get("Subject")),
-                        "date": msg.get("Date"),
-                        "snippet": _extract_mime_body(msg, max_len=250),
-                    }
-                )
+            msg, oversized = _fetch_message(client, num)
+            if msg is not None:
+                entry = {
+                    "id": num.decode("ascii", errors="replace") if isinstance(num, bytes) else str(num),
+                    "from": _decode_mime(msg.get("From")),
+                    "subject": _decode_mime(msg.get("Subject")),
+                    "date": msg.get("Date"),
+                    "snippet": _extract_mime_body(msg, max_len=250),
+                }
+                if oversized:
+                    entry["truncated"] = True
+                emails.append(entry)
 
         return _json(emails)
     except Exception as exc:
-        return _error(f"imap error: {exc}")
+        return _error(f"imap error: {redact_error(str(exc), 200)}")
     finally:
         try:
             client.close()
@@ -628,6 +697,107 @@ def _pick(values: list[Any] | None, index: int, default: Any = "?") -> Any:
 
 def _error(message: str) -> str:
     return _json({"error": message})
+
+
+def _int_arg(args: dict[str, Any], key: str, default: int, lo: int, hi: int) -> int:
+    """Clamp a model-supplied integer; garbage falls back to the default
+    instead of failing the whole tool call on int('lots')."""
+    try:
+        value = int(args.get(key) or default)
+    except (TypeError, ValueError):
+        value = default
+    return max(lo, min(hi, value))
+
+
+_INSPECT_SKIP_DIRS = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", "data"}
+_INSPECT_MAX_FILE_BYTES = 512_000
+_INSPECT_MAX_MATCHES = 60
+_INSPECT_MAX_LINE_CHARS = 2000
+_INSPECT_SEARCH_TIMEOUT = 25.0
+
+
+def _inspect_list_sync(target_path: Path, repo_root: Path, is_forbidden: Any) -> str:
+    entries = []
+    for item in sorted(target_path.iterdir()):
+        if item.name.startswith(".") and item.name in {".git", ".pytest_cache", ".mypy_cache"}:
+            continue
+        if item.name in {"__pycache__", ".venv", "venv", "node_modules"}:
+            continue
+        if is_forbidden(item):
+            continue
+        suffix = "/" if item.is_dir() else ""
+        entries.append(f"{item.relative_to(repo_root)}{suffix}")
+    return "\n".join(entries[:150]) or "(empty directory)"
+
+
+def _inspect_read_sync(target_path: Path, offset: int, limit: int) -> str:
+    lines = target_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    slice_lines = lines[offset - 1 : offset - 1 + limit]
+    return "\n".join(f"{i}: {line}" for i, line in enumerate(slice_lines, start=offset))
+
+
+def _inspect_search_sync(repo_root: Path, pattern: str, is_forbidden: Any) -> str:
+    """Blocking repo search for inspect_code; always runs in a worker thread."""
+    try:
+        rx = re.compile(pattern, re.IGNORECASE)
+    except re.error:
+        rx = re.compile(re.escape(pattern), re.IGNORECASE)
+    matches: list[str] = []
+    for p in repo_root.rglob("*"):
+        if not p.is_file() or p.is_symlink() or is_forbidden(p):
+            continue
+        rel = p.relative_to(repo_root)
+        if any(bad in set(rel.parts) for bad in _INSPECT_SKIP_DIRS):
+            continue
+        if p.stat().st_size > _INSPECT_MAX_FILE_BYTES:
+            continue
+        try:
+            content_lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+        except Exception:
+            continue
+        for idx, line in enumerate(content_lines, 1):
+            # skip very long lines: bounds regex backtracking work per line
+            if len(line) > _INSPECT_MAX_LINE_CHARS:
+                continue
+            if rx.search(line):
+                matches.append(f"{rel}:{idx}: {line.strip()}")
+                if len(matches) >= _INSPECT_MAX_MATCHES:
+                    break
+        if len(matches) >= _INSPECT_MAX_MATCHES:
+            break
+    if not matches:
+        return f"no matches for pattern: {pattern}"
+    return "\n".join(matches)[:MAX_TOOL_RESULT]
+
+
+async def _get_json_capped(
+    http: httpx.AsyncClient,
+    url: str,
+    *,
+    params: dict[str, Any] | None = None,
+    max_bytes: int = MAX_API_RESPONSE_BYTES,
+) -> tuple[int, Any]:
+    """GET a JSON document, streaming and stopping past max_bytes.
+
+    Returns (status, parsed-json-or-None). None on non-200 or oversized body,
+    so a huge doc/sheet/mail never gets buffered whole.
+    """
+    async with http.stream("GET", url, params=params) as resp:
+        status = resp.status_code
+        if status != 200:
+            return status, None
+        declared = resp.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > max_bytes:
+            return status, None
+        buf = bytearray()
+        async for chunk in resp.aiter_bytes():
+            buf.extend(chunk)
+            if len(buf) > max_bytes:
+                return status, None
+    try:
+        return status, json.loads(bytes(buf))
+    except ValueError:
+        return status, None
 
 
 def _google_api_error(service: str, response: Any) -> str:
@@ -1077,6 +1247,7 @@ class Toolbox:
             "lookup_user",
             "lookup_channel",
             "nugget_fact",
+            "magic_8ball",
             "generate_image",
             "flaron",
             "export_emoji",
@@ -1094,7 +1265,7 @@ class Toolbox:
     # Read-only tools for an unsaved secret chat. Nothing that stores, posts,
     # uploads, schedules or reaches into private integrations.
     SECRET_TOOLS: frozenset[str] = frozenset(
-        {"search_web", "fetch_url", "get_weather", "roll_dice", "nugget_fact"}
+        {"search_web", "fetch_url", "get_weather", "roll_dice", "nugget_fact", "magic_8ball"}
     )
 
     # Deferred tools a non-owner may run when a per-channel policy grants them.
@@ -1773,6 +1944,12 @@ class Toolbox:
                 "Return a random chicken nugget fact. Use for fun nugget trivia.",
                 {},
                 [],
+            ),
+            tool(
+                "magic_8ball",
+                "Consult the magic 8-ball and return its answer to a yes/no question. Use when someone asks you to ask the 8-ball.",
+                {"question": {"type": "string", "description": "The yes/no question."}},
+                ["question"],
             ),
             tool(
                 "remember",
@@ -3006,7 +3183,7 @@ class Toolbox:
             return await handler(args, ctx)
         except Exception as exc:
             logger.exception("tool %s failed", name)
-            return _error(f"tool failed: {exc}")
+            return _error(f"tool failed: {redact_error(str(exc), 160)}")
 
     # ------------------------------------------------------------------ tools
     def _canvas_token(self, ctx: ToolContext) -> str:
@@ -3112,7 +3289,7 @@ class Toolbox:
         if not query:
             return _error("query is required")
         try:
-            limit = max(1, min(10, int(args.get("limit") or 3)))
+            limit = _int_arg(args, "limit", 3, 1, 10)
         except (TypeError, ValueError):
             limit = 3
         from bot.ai.skills import search_skills
@@ -3183,7 +3360,7 @@ class Toolbox:
         if not query:
             return _error("query is required")
         try:
-            limit = max(1, min(10, int(args.get("limit") or 5)))
+            limit = _int_arg(args, "limit", 5, 1, 10)
         except (TypeError, ValueError):
             limit = 5
         entries = ctx.db.search_faq(query, limit=limit)
@@ -3233,7 +3410,7 @@ class Toolbox:
         raw = str(args.get("channel") or "").strip()
         channel_id = (await self._resolve_channel(ctx, raw)) if raw else None
         try:
-            limit = max(1, min(100, int(args.get("limit") or 30)))
+            limit = _int_arg(args, "limit", 30, 1, 100)
         except (TypeError, ValueError):
             limit = 30
         try:
@@ -3318,7 +3495,7 @@ class Toolbox:
             return await run_subagent(agent, self, kind=kind, task=task, ctx=ctx)
         except Exception as exc:  # noqa: BLE001 - a helper failure is not the turn
             logger.exception("delegate failed")
-            return _error(f"delegated helper failed: {exc}")
+            return _error(f"delegated helper failed: {redact_error(str(exc), 160)}")
 
     async def _tool_submit_feedback(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_owner(ctx):
@@ -3340,7 +3517,7 @@ class Toolbox:
                 body=body[:4000],
             )
         except Exception as exc:  # noqa: BLE001
-            return _error(f"could not save feedback: {exc}")
+            return _error(f"could not save feedback: {redact_error(str(exc), 160)}")
         return _json({"logged": kind, "id": feedback_id})
 
     async def _tool_find_tools(self, args: dict[str, Any], ctx: ToolContext) -> str:
@@ -3351,7 +3528,7 @@ class Toolbox:
         if not query:
             return _error("query is required")
         try:
-            limit = max(1, min(5, int(args.get("limit") or 3)))
+            limit = _int_arg(args, "limit", 3, 1, 5)
         except (TypeError, ValueError):
             limit = 3
 
@@ -3467,7 +3644,7 @@ class Toolbox:
             if isinstance(device_ids, str):
                 return _error(device_ids)
             try:
-                duration = max(1, min(480, int(args.get("duration_minutes") or 30)))
+                duration = _int_arg(args, "duration_minutes", 30, 1, 480)
             except (TypeError, ValueError):
                 duration = 30
             data = await freedom.start_session(duration, device_ids)
@@ -3476,7 +3653,7 @@ class Toolbox:
             return _json(data)
         if action in {"end_session", "delete_schedule"}:
             try:
-                item_id = int(args.get("id") or 0)
+                item_id = _int_arg(args, "id", 0, 0, 2**31 - 1)
             except (TypeError, ValueError):
                 return _error("id is required")
             mine, error = await freedom.mine_devices()
@@ -3520,7 +3697,7 @@ class Toolbox:
         kind = str(args.get("kind") or "artists").lower().strip()
         period = str(args.get("period") or "7day").strip()
         try:
-            limit = max(1, min(20, int(args.get("limit") or 10)))
+            limit = _int_arg(args, "limit", 10, 1, 20)
         except (TypeError, ValueError):
             limit = 10
         lines = await lastfm.top(kind, period, limit)
@@ -3551,7 +3728,7 @@ class Toolbox:
         if day is None:
             return _error("day must be today, yesterday, or YYYY-MM-DD")
         try:
-            days = max(1, min(message_stats.MAX_DAYS, int(args.get("days") or message_stats.DEFAULT_DAYS)))
+            days = _int_arg(args, "days", message_stats.DEFAULT_DAYS, 1, message_stats.MAX_DAYS)
         except (TypeError, ValueError):
             days = message_stats.DEFAULT_DAYS
         return await message_stats.format_stats(day=day, days=days)
@@ -3565,7 +3742,7 @@ class Toolbox:
             location = str(loc_setting or self.settings.weather_default_location or "").strip()
         if not location:
             return _error("location is required")
-        days = max(1, min(7, int(args.get("days") or 3)))
+        days = _int_arg(args, "days", 3, 1, 7)
 
         async with httpx.AsyncClient(timeout=15, headers={"User-Agent": "chicen-nugget-bot"}) as http:
             geo = await http.get(
@@ -3715,7 +3892,7 @@ class Toolbox:
 
     async def _tool_cancel_reminder(self, args: dict[str, Any], ctx: ToolContext) -> str:
         try:
-            reminder_id = int(args.get("id"))
+            reminder_id = _int_arg(args, "id", 0, 0, 2**31 - 1)
         except (TypeError, ValueError):
             return _error("id must be a number")
         reminder = ctx.db.reminder(reminder_id)
@@ -3735,7 +3912,7 @@ class Toolbox:
         if not query:
             return _error("query is required")
         try:
-            count = max(1, min(20, int(args.get("count") or 10)))
+            count = _int_arg(args, "count", 10, 1, 20)
         except (TypeError, ValueError):
             count = 10
         kind = str(args.get("kind") or "messages").lower().strip()
@@ -4005,7 +4182,7 @@ class Toolbox:
                     http, url, 5 * 1024 * 1024
                 )
         except Exception as exc:  # noqa: BLE001
-            return _error(f"couldn't download that profile picture: {exc}")
+            return _error(f"couldn't download that profile picture: {redact_error(str(exc), 160)}")
         if status != 200 or not content:
             return _error(f"couldn't download that profile picture (HTTP {status})")
         mime = _sniff_image_mime(content)
@@ -4036,7 +4213,7 @@ class Toolbox:
                     "white_check_mark",
                 )
         except Exception as exc:  # noqa: BLE001
-            return _error(f"failed to upload the profile picture: {exc}")
+            return _error(f"failed to upload the profile picture: {redact_error(str(exc), 160)}")
         return (
             f"posted <@{user_id}>'s profile picture in the conversation and marked "
             "the request with a checkmark. the image and checkmark are already "
@@ -4153,7 +4330,7 @@ class Toolbox:
         if not channel_id:
             return _error(f"could not resolve channel {channel_value!r}")
         try:
-            limit = max(1, min(100, int(args.get("limit") or 30)))
+            limit = _int_arg(args, "limit", 30, 1, 100)
         except (TypeError, ValueError):
             limit = 30
         client = ctx.client
@@ -4497,6 +4674,13 @@ class Toolbox:
     async def _tool_nugget_fact(self, args: dict[str, Any], ctx: ToolContext) -> str:
         return random_fact()
 
+    async def _tool_magic_8ball(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        question = str(args.get("question") or "").strip()[:200]
+        answer = random.choice(EIGHT_BALL_ANSWERS)
+        if question:
+            return f"{question} -> *{answer}*"
+        return f"*{answer}*"
+
     async def _find_user(self, ctx: ToolContext, query: str) -> dict[str, Any] | None:
         client = ctx.bot_client or ctx.client
         q_lower = query.strip().lower()
@@ -4560,7 +4744,15 @@ class Toolbox:
                     count=1,
                     flags=re.MULTILINE,
                 )
-            note_file.write_text(existing.rstrip() + f"\n{bullet}", encoding="utf-8")
+            existing = existing.rstrip() + f"\n{bullet}"
+            if len(existing) > MAX_NOTE_FILE_CHARS:
+                # drop the oldest bullets until the file fits, keeping the header
+                head, _, body = existing.partition("\n\n")
+                bullets = [b for b in body.splitlines() if b.startswith("- ")]
+                while bullets and len(head) + len("\n\n") + len("\n".join(bullets)) > MAX_NOTE_FILE_CHARS:
+                    bullets.pop(0)
+                existing = head + "\n\n" + "\n".join(bullets)
+            note_file.write_text(existing, encoding="utf-8")
 
         return f"saved note #{note_id} to notes/{topic}.md."
 
@@ -4574,7 +4766,7 @@ class Toolbox:
             topic = _sanitize_topic(topic_arg)
             note_file = _notes_dir(ctx.settings) / f"{topic}.md"
             if note_file.exists():
-                content = note_file.read_text(encoding="utf-8")[:MAX_TOOL_RESULT]
+                content = _read_capped(note_file, MAX_NOTE_READ_CHARS)[:MAX_TOOL_RESULT]
                 return f"content of notes/{topic}.md:\n{content}"
             return f"no note file found for topic '{topic}'."
 
@@ -4583,7 +4775,7 @@ class Toolbox:
             q_lower = query.lower()
             for f in _list_note_files(ctx.settings):
                 try:
-                    for line in f.read_text(encoding="utf-8").splitlines():
+                    for line in _read_capped(f, MAX_NOTE_READ_CHARS).splitlines():
                         if q_lower in line.lower():
                             clean_line = line.strip()
                             if clean_line:
@@ -4631,7 +4823,7 @@ class Toolbox:
                 "semantic memory is off. set AI_EMBEDDING_MODEL and restart."
             )
         try:
-            limit = max(1, min(20, int(args.get("limit") or 8)))
+            limit = _int_arg(args, "limit", 8, 1, 20)
         except (TypeError, ValueError):
             limit = 8
         results = await runtime.agent.memory.search(ctx.db, query, limit)
@@ -4725,7 +4917,7 @@ class Toolbox:
                     note_file.unlink()
                     deleted_items.append("a notes file")
                 except OSError as exc:
-                    return _error(f"failed to delete notes/{topic}.md: {exc}")
+                    return _error(f"failed to delete notes/{topic}.md: {redact_error(str(exc), 160)}")
             note_count = ctx.db.delete_notes_for_topic(topic)
             if note_count:
                 deleted_items.append(f"{note_count} database notes")
@@ -4836,7 +5028,7 @@ class Toolbox:
                     }
                 )
             except Exception as exc:  # noqa: BLE001
-                return _error(f"failed to get status: {exc}")
+                return _error(f"failed to get status: {redact_error(str(exc), 160)}")
         if action == "set":
             text = str(args.get("text") or "").strip()
             emoji = str(args.get("emoji") or "").strip()
@@ -4860,7 +5052,7 @@ class Toolbox:
                 await ctx.user_client.users_profile_set(profile=profile)
                 return f"updated Slack status: {emoji} {text}".strip()
             except Exception as exc:  # noqa: BLE001
-                return _error(f"failed to set status: {exc}")
+                return _error(f"failed to set status: {redact_error(str(exc), 160)}")
         if action == "clear":
             try:
                 await ctx.user_client.users_profile_set(
@@ -4868,7 +5060,7 @@ class Toolbox:
                 )
                 return "cleared Slack status."
             except Exception as exc:  # noqa: BLE001
-                return _error(f"failed to clear status: {exc}")
+                return _error(f"failed to clear status: {redact_error(str(exc), 160)}")
         return _error(f"unknown slack_status action: {action}")
 
     async def _tool_slack_dnd(self, args: dict[str, Any], ctx: ToolContext) -> str:
@@ -4889,10 +5081,10 @@ class Toolbox:
                     }
                 )
             except Exception as exc:  # noqa: BLE001
-                return _error(f"failed to get dnd info: {exc}")
+                return _error(f"failed to get dnd info: {redact_error(str(exc), 160)}")
         if action == "snooze":
             try:
-                minutes = int(args.get("minutes") or 0)
+                minutes = _int_arg(args, "minutes", 0, 0, 10080)
             except (TypeError, ValueError):
                 minutes = 0
             if minutes <= 0:
@@ -4901,13 +5093,13 @@ class Toolbox:
                 await ctx.user_client.dnd_setSnooze(num_minutes=minutes)
                 return f"snoozed notifications for {minutes} minute(s)."
             except Exception as exc:  # noqa: BLE001
-                return _error(f"failed to set snooze: {exc}")
+                return _error(f"failed to set snooze: {redact_error(str(exc), 160)}")
         if action == "end":
             try:
                 await ctx.user_client.dnd_endSnooze()
                 return "ended DND snooze."
             except Exception as exc:  # noqa: BLE001
-                return _error(f"failed to end snooze: {exc}")
+                return _error(f"failed to end snooze: {redact_error(str(exc), 160)}")
         return _error(f"unknown slack_dnd action: {action}")
 
     async def _tool_slack_react(self, args: dict[str, Any], ctx: ToolContext) -> str:
@@ -4957,7 +5149,7 @@ class Toolbox:
         owner_id = ctx.settings.owner_user_id
         query = str(args.get("query") or "").strip() or f"to:me OR <@{owner_id}>"
         try:
-            limit = max(1, min(20, int(args.get("limit") or 10)))
+            limit = _int_arg(args, "limit", 10, 1, 20)
         except (TypeError, ValueError):
             limit = 10
         try:
@@ -5048,7 +5240,7 @@ class Toolbox:
 
         if action in {"list", "search"}:
             try:
-                days = max(1, min(90, int(args.get("days") or 7)))
+                days = _int_arg(args, "days", 7, 1, 90)
             except (TypeError, ValueError):
                 days = 7
             params: dict[str, Any] = {
@@ -5212,11 +5404,11 @@ class Toolbox:
                 resp = await http.delete(f"{events_url}/{quote(event_id, safe='')}")
             if resp.status_code not in {200, 204}:
                 return _google_api_error("Google Calendar", resp)
-            return f"deleted calendar event `{event_id}`."
+            return f"deleted calendar event `{inline_code(str(event_id))}`."
 
         if action in {"freebusy", "find_slot"}:
             try:
-                days = max(1, min(90, int(args.get("days") or 1)))
+                days = _int_arg(args, "days", 1, 1, 90)
             except (TypeError, ValueError):
                 days = 1
             window_end = now + timedelta(days=days)
@@ -5241,12 +5433,12 @@ class Toolbox:
                 return _json({"window_days": days, "busy": busy})
 
             try:
-                duration = max(15, min(240, int(args.get("duration") or 30)))
+                duration = _int_arg(args, "duration", 30, 15, 240)
             except (TypeError, ValueError):
                 duration = 30
             try:
-                start_hour = max(0, min(23, int(args.get("start_hour") or 9)))
-                end_hour = max(start_hour + 1, min(24, int(args.get("end_hour") or 18)))
+                start_hour = _int_arg(args, "start_hour", 9, 0, 23)
+                end_hour = max(start_hour + 1, _int_arg(args, "end_hour", 18, 0, 24))
             except (TypeError, ValueError):
                 start_hour, end_hour = 9, 18
 
@@ -5344,7 +5536,7 @@ class Toolbox:
         if action in {"list", "search"}:
             query = str(args.get("query") or ("is:unread" if action == "list" else "")).strip()
             try:
-                limit = max(1, min(20, int(args.get("limit") or 5)))
+                limit = _int_arg(args, "limit", 5, 1, 20)
             except (TypeError, ValueError):
                 limit = 5
             params: dict[str, Any] = {"maxResults": limit}
@@ -5387,13 +5579,13 @@ class Toolbox:
             if not msg_id:
                 return _error("message_id is required")
             async with httpx.AsyncClient(timeout=15, headers=headers) as http:
-                resp = await http.get(
-                    f"{base}/messages/{quote(msg_id)}",
-                    params={"format": "full"},
+                status, data = await _get_json_capped(
+                    http, f"{base}/messages/{quote(msg_id)}", params={"format": "full"}
                 )
-            if resp.status_code != 200:
-                return _google_api_error("Gmail", resp)
-            data = resp.json()
+            if status != 200:
+                return _error(f"gmail read failed (HTTP {status})")
+            if data is None:
+                return _error("that email is too large to read whole; search for a snippet instead")
             payload = data.get("payload") or {}
             hdrs = header_map(data)
 
@@ -5693,13 +5885,18 @@ class Toolbox:
             wanted_id = str(args.get("attachment_id") or "").strip()
             wanted_name = str(args.get("filename") or "").strip().lower()
             async with httpx.AsyncClient(timeout=20, headers=headers) as http:
-                resp = await http.get(
+                status, msg_data = await _get_json_capped(
+                    http,
                     f"{base}/messages/{quote(msg_id)}",
                     params={"format": "full"},
                 )
-                if resp.status_code != 200:
-                    return _google_api_error("Gmail", resp)
-                attachments = attachments_of((resp.json() or {}).get("payload") or {})
+                if status != 200:
+                    return _error(f"gmail read failed (HTTP {status})")
+                if msg_data is None:
+                    return _error(
+                        "that email is too large to inspect; search for a snippet instead"
+                    )
+                attachments = attachments_of((msg_data or {}).get("payload") or {})
                 if not attachments:
                     return "that message has no attachments."
                 chosen = None
@@ -5719,13 +5916,20 @@ class Toolbox:
                             "hint": "pass attachment_id or filename to save one",
                         }
                     )
-                raw_resp = await http.get(
+                # base64 inflates ~4/3, so 16MB of JSON covers the 10MB sandbox cap
+                raw_status, raw_data = await _get_json_capped(
+                    http,
                     f"{base}/messages/{quote(msg_id)}/attachments/"
-                    f"{quote(str(chosen['attachment_id']))}"
+                    f"{quote(str(chosen['attachment_id']))}",
+                    max_bytes=16_000_000,
                 )
-            if raw_resp.status_code != 200:
-                return _google_api_error("Gmail", raw_resp)
-            encoded = str((raw_resp.json() or {}).get("data") or "")
+            if raw_status != 200:
+                return _error(f"gmail attachment download failed (HTTP {raw_status})")
+            if raw_data is None:
+                return _error(
+                    f"'{chosen['filename']}' is too large to download (over ~12MB)"
+                )
+            encoded = str((raw_data or {}).get("data") or "")
             try:
                 blob = base64.urlsafe_b64decode(encoded + "===")
             except Exception:  # noqa: BLE001
@@ -5778,7 +5982,7 @@ class Toolbox:
         if action in {"list", "search"}:
             query_str = str(args.get("query") or "").strip()
             try:
-                limit = max(1, min(25, int(args.get("limit") or 10)))
+                limit = _int_arg(args, "limit", 10, 1, 25)
             except (TypeError, ValueError):
                 limit = 10
             if query_str:
@@ -5797,7 +6001,7 @@ class Toolbox:
                     },
                 )
             if resp.status_code != 200:
-                return _error(f"drive API error ({resp.status_code}): {resp.text[:300]}")
+                return _error(f"drive API error ({resp.status_code}): {redact_error(resp.text, 300)}")
             files = resp.json().get("files") or []
             if not files:
                 return "no matching Drive files found."
@@ -5813,7 +6017,7 @@ class Toolbox:
                     params={"fields": "id,name,mimeType"},
                 )
                 if meta.status_code != 200:
-                    return _error(f"drive metadata error ({meta.status_code}): {meta.text[:300]}")
+                    return _error(f"drive metadata error ({meta.status_code}): {redact_error(meta.text, 300)}")
                 info = meta.json()
                 mime = info.get("mimeType") or ""
                 export_map = {
@@ -5821,21 +6025,29 @@ class Toolbox:
                     "application/vnd.google-apps.spreadsheet": "text/csv",
                     "application/vnd.google-apps.presentation": "text/plain",
                 }
+                # Stream with a cap: a non-streaming GET would buffer a whole
+                # (potentially huge) Drive file before the [:6000] truncation.
                 if mime in export_map:
-                    content = await http.get(
-                        f"https://www.googleapis.com/drive/v3/files/{quote(file_id)}/export",
-                        params={"mimeType": export_map[mime]},
-                    )
+                    url = f"https://www.googleapis.com/drive/v3/files/{quote(file_id)}/export"
+                    params = {"mimeType": export_map[mime]}
                 elif mime.startswith("application/vnd.google-apps."):
                     return _error(f"cannot export Google workspace file of type {mime}")
                 else:
-                    content = await http.get(
-                        f"https://www.googleapis.com/drive/v3/files/{quote(file_id)}",
-                        params={"alt": "media"},
-                    )
-            if content.status_code != 200:
-                return _error(f"drive read error ({content.status_code}): {content.text[:300]}")
-            return _json({"id": info.get("id"), "name": info.get("name"), "mimeType": mime, "content": content.text[:6000]})
+                    url = f"https://www.googleapis.com/drive/v3/files/{quote(file_id)}"
+                    params = {"alt": "media"}
+                from urllib.parse import urlencode
+
+                status, body, _ = await _download_capped(
+                    http, f"{url}?{urlencode(params)}", MAX_DRIVE_READ_BYTES
+                )
+            if status != 200 or body is None:
+                return _error(f"drive read error ({status})" + (": too large" if body is None else ""))
+            return _json({
+                "id": info.get("id"),
+                "name": info.get("name"),
+                "mimeType": mime,
+                "content": body.decode("utf-8", errors="replace")[:6000],
+            })
 
         if action == "upload":
             url = str(args.get("url") or "").strip()
@@ -5901,7 +6113,7 @@ class Toolbox:
                             http, url, 20 * 1024 * 1024, headers=download_headers
                         )
                 except Exception as exc:  # noqa: BLE001
-                    return _error(f"could not download that file: {exc}")
+                    return _error(f"could not download that file: {redact_error(str(exc), 160)}")
                 if status != 200 or not body:
                     return _error(f"could not download that file (HTTP {status})")
                 if _looks_like_html(body, resp_headers):
@@ -6012,7 +6224,7 @@ class Toolbox:
                     if inserted.status_code != 200:
                         return _error(
                             "doc created but writing it failed "
-                            f"({inserted.status_code}): {inserted.text[:300]}"
+                            f"({inserted.status_code}): {redact_error(inserted.text, 300)}"
                         )
             link = f"https://docs.google.com/document/d/{doc_id}/edit"
             return f"created Google Doc '{title}' ({link})."
@@ -6060,14 +6272,16 @@ class Toolbox:
 
         if action == "read":
             try:
-                max_chars = max(200, min(20000, int(args.get("max_chars") or 6000)))
+                max_chars = _int_arg(args, "max_chars", 6000, 200, 20000)
             except (TypeError, ValueError):
                 max_chars = 6000
             async with httpx.AsyncClient(timeout=20, headers=headers) as http:
-                doc = await http.get(f"{base}/{quote(doc_id)}")
-            if doc.status_code != 200:
-                return _google_api_error("Google Docs", doc)
-            data = doc.json() or {}
+                status, data = await _get_json_capped(http, f"{base}/{quote(doc_id)}")
+            if status != 200:
+                return _error(f"google docs read failed (HTTP {status})")
+            if data is None:
+                return _error("that document is too large to read whole")
+            data = data or {}
             text = _docs_text((data.get("body") or {}).get("content") or [])
             return _json(
                 {
@@ -6117,7 +6331,7 @@ class Toolbox:
                     if wrote.status_code != 200:
                         return _error(
                             "sheet created but writing headers failed "
-                            f"({wrote.status_code}): {wrote.text[:300]}"
+                            f"({wrote.status_code}): {redact_error(wrote.text, 300)}"
                         )
             return f"created spreadsheet '{title}' ({link})."
 
@@ -6130,10 +6344,13 @@ class Toolbox:
             target = rng or "A1:Z1000"
             url = f"{base}/{quote(sheet_id)}/values/{quote(target, safe='!:')}"
             async with httpx.AsyncClient(timeout=20, headers=headers) as http:
-                resp = await http.get(url, params={"majorDimension": "ROWS"})
-            if resp.status_code != 200:
-                return _google_api_error("Google Sheets", resp)
-            data = resp.json() or {}
+                status, data = await _get_json_capped(
+                    http, url, params={"majorDimension": "ROWS"}
+                )
+            if status != 200:
+                return _error(f"google sheets read failed (HTTP {status})")
+            if data is None:
+                return _error("that range response is too large; narrow the range")
             values = data.get("values") or []
             return _json(
                 {
@@ -6265,7 +6482,7 @@ class Toolbox:
                 return f"completed Google Task '{((resp.json() or {}).get('title')) or task_id}'."
             if resp.status_code not in {200, 204}:
                 return _google_api_error("Google Tasks", resp)
-            return f"deleted Google Task `{task_id}`."
+            return f"deleted Google Task `{inline_code(str(task_id))}`."
 
         return _error(f"unknown google_tasks action: {action}")
 
@@ -6279,7 +6496,7 @@ class Toolbox:
         if not query:
             return _error("query is required")
         try:
-            limit = max(1, min(30, int(args.get("limit") or 10)))
+            limit = _int_arg(args, "limit", 10, 1, 30)
         except (TypeError, ValueError):
             limit = 10
         headers = {"Authorization": f"Bearer {token}"}
@@ -6399,7 +6616,7 @@ class Toolbox:
                     if updated.status_code != 200:
                         return _error(
                             "presentation created but adding slides failed "
-                            f"({updated.status_code}): {updated.text[:300]}"
+                            f"({updated.status_code}): {redact_error(updated.text, 300)}"
                         )
                 if wanted:
                     detail = await http.get(f"{base}/{quote(presentation_id)}")
@@ -6444,7 +6661,7 @@ class Toolbox:
                             if filled.status_code != 200:
                                 return _error(
                                     "presentation created but writing slide text failed "
-                                    f"({filled.status_code}): {filled.text[:300]}"
+                                    f"({filled.status_code}): {redact_error(filled.text, 300)}"
                                 )
             link = f"https://docs.google.com/presentation/d/{presentation_id}/edit"
             return (
@@ -6562,7 +6779,7 @@ class Toolbox:
                 data = {}
             status = str(data.get("status") or "")
             if resp.status_code != 200 or status != "OK":
-                detail = data.get("error_message") or resp.text[:200]
+                detail = data.get("error_message") or redact_error(resp.text, 200)
                 return _error(f"maps directions error ({status or resp.status_code}): {detail}")
             routes = data.get("routes") or []
             if not routes:
@@ -6592,7 +6809,7 @@ class Toolbox:
                 data = {}
             status = str(data.get("status") or "")
             if resp.status_code != 200 or status not in {"OK", "ZERO_RESULTS"}:
-                detail = data.get("error_message") or resp.text[:200]
+                detail = data.get("error_message") or redact_error(resp.text, 200)
                 return _error(f"places error ({status or resp.status_code}): {detail}")
             results = data.get("results") or []
             if not results:
@@ -6712,11 +6929,11 @@ class Toolbox:
                     "search.google.com/search-console first"
                 )
         try:
-            days = max(1, min(180, int(args.get("days") or 28)))
+            days = _int_arg(args, "days", 28, 1, 180)
         except (TypeError, ValueError):
             days = 28
         try:
-            limit = max(1, min(50, int(args.get("limit") or 20)))
+            limit = _int_arg(args, "limit", 20, 1, 50)
         except (TypeError, ValueError):
             limit = 20
         dimension = "query" if action == "queries" else "page"
@@ -6769,11 +6986,11 @@ class Toolbox:
             )
         action = str(args.get("action") or "traffic").lower().strip()
         try:
-            days = max(1, min(90, int(args.get("days") or 7)))
+            days = _int_arg(args, "days", 7, 1, 90)
         except (TypeError, ValueError):
             days = 7
         try:
-            limit = max(1, min(50, int(args.get("limit") or 10)))
+            limit = _int_arg(args, "limit", 10, 1, 50)
         except (TypeError, ValueError):
             limit = 10
         headers = {"Authorization": f"Bearer {token}"}
@@ -6844,13 +7061,23 @@ class Toolbox:
                 return _error("the Mac bridge URL must use https unless it is loopback")
             headers = {"Authorization": f"Bearer {bridge_token}"} if bridge_token else {}
             try:
-                async with httpx.AsyncClient(timeout=20, headers=headers) as http:
-                    resp = await http.post(f"{bridge_url.rstrip('/')}/action", json=args)
-                if resp.status_code != 200:
-                    return _error(f"mac bridge error ({resp.status_code}): {resp.text[:300]}")
-                return resp.text[:4000]
+                # stream so a misbehaving bridge cannot make the bot buffer
+                # an unbounded response before the truncation below
+                async with httpx.AsyncClient(timeout=20, headers=headers) as http, http.stream(
+                    "POST", f"{bridge_url.rstrip('/')}/action", json=args
+                ) as resp:
+                        status = resp.status_code
+                        buf = bytearray()
+                        async for chunk in resp.aiter_bytes():
+                            buf.extend(chunk)
+                            if len(buf) > 64_000:
+                                break
+                text = bytes(buf).decode("utf-8", errors="replace")
+                if status != 200:
+                    return _error(f"mac bridge error ({status}): {text[:300]}")
+                return text[:4000]
             except Exception as exc:  # noqa: BLE001
-                return _error(f"mac bridge request failed: {exc}")
+                return _error(f"mac bridge request failed: {redact_error(str(exc), 160)}")
 
         if sys.platform != "darwin":
             return _error("Mac link unavailable: not running on macOS and MAC_BRIDGE_URL is not configured.")
@@ -7015,7 +7242,7 @@ class Toolbox:
             return _error("that host resolves to a private address")
 
         try:
-            offset = int(args.get("offset") or 0)
+            offset = _int_arg(args, "offset", 0, 0, 100000)
         except (TypeError, ValueError):
             offset = 0
         find = str(args.get("find") or "").strip()
@@ -7155,7 +7382,7 @@ class Toolbox:
                 content = (data.get("choices") or [{}])[0].get("message", {}).get("content", "")
                 return _json({"query": query, "answer": content})
         except Exception as exc:  # noqa: BLE001
-            return _error(f"web search failed: {exc}")
+            return _error(f"web search failed: {redact_error(str(exc), 160)}")
 
     async def _tool_generate_image(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not image_access.can_generate(ctx.settings, ctx.db, ctx.user_id):
@@ -7183,7 +7410,7 @@ class Toolbox:
         try:
             image_bytes, mime = await _generate_image(prompt, ratio)
         except Exception as exc:  # noqa: BLE001
-            return _error(f"image generation failed: {exc}")
+            return _error(f"image generation failed: {redact_error(str(exc), 160)}")
         cfg = images.imagine_config(ctx.settings, ctx.db)
         if runtime.budget is not None:
             runtime.budget.record(
@@ -7205,7 +7432,7 @@ class Toolbox:
             )
             return f"image successfully generated and uploaded to conversation for: {prompt}"
         except Exception as exc:  # noqa: BLE001
-            return _error(f"failed to upload image: {exc}")
+            return _error(f"failed to upload image: {redact_error(str(exc), 160)}")
 
     async def _tool_speak(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_owner(ctx):
@@ -7238,7 +7465,7 @@ class Toolbox:
         except tts.TTSError as exc:
             return _error(_tts_error(exc))
         except Exception as exc:  # noqa: BLE001
-            return _error(f"voice generation failed: {exc}")
+            return _error(f"voice generation failed: {redact_error(str(exc), 160)}")
 
         if runtime.budget is not None:
             runtime.budget.record(
@@ -7257,7 +7484,7 @@ class Toolbox:
                 title="voice clip",
             )
         except Exception as exc:  # noqa: BLE001
-            return _error(f"failed to upload voice clip: {exc}")
+            return _error(f"failed to upload voice clip: {redact_error(str(exc), 160)}")
         return f"voice clip uploaded ({len(clipped)} characters spoken)"
 
     async def _tool_make_chart(self, args: dict[str, Any], ctx: ToolContext) -> str:
@@ -7335,7 +7562,7 @@ class Toolbox:
             fig.savefig(buf, format="png")
             plt.close(fig)
         except Exception as exc:  # noqa: BLE001
-            return _error(f"chart rendering failed: {exc}")
+            return _error(f"chart rendering failed: {redact_error(str(exc), 160)}")
 
         try:
             await ctx.client.files_upload_v2(
@@ -7343,10 +7570,10 @@ class Toolbox:
                 thread_ts=ctx.thread_ts,
                 file=buf.getvalue(),
                 filename=f"chart-{int(time.time())}.png",
-                initial_comment=f":bar_chart: {title}" if title else ":bar_chart: chart",
+                initial_comment=f":bar_chart: {escape_mrkdwn(title)}" if title else ":bar_chart: chart",
             )
         except Exception as exc:  # noqa: BLE001
-            return _error(f"failed to upload chart: {exc}")
+            return _error(f"failed to upload chart: {redact_error(str(exc), 160)}")
         return f"chart uploaded ({kind})" + (f": {title}" if title else "")
 
     async def _tool_make_deck(self, args: dict[str, Any], ctx: ToolContext) -> str:
@@ -7392,7 +7619,7 @@ class Toolbox:
             buf = io.BytesIO()
             prs.save(buf)
         except Exception as exc:  # noqa: BLE001
-            return _error(f"deck build failed: {exc}")
+            return _error(f"deck build failed: {redact_error(str(exc), 160)}")
 
         try:
             await ctx.client.files_upload_v2(
@@ -7400,10 +7627,10 @@ class Toolbox:
                 thread_ts=ctx.thread_ts,
                 file=buf.getvalue(),
                 filename=f"deck-{int(time.time())}.pptx",
-                initial_comment=f":bar_chart: {title} ({len(raw_slides) + 1} slides)",
+                initial_comment=f":bar_chart: {escape_mrkdwn(title)} ({len(raw_slides) + 1} slides)",
             )
         except Exception as exc:  # noqa: BLE001
-            return _error(f"failed to upload deck: {exc}")
+            return _error(f"failed to upload deck: {redact_error(str(exc), 160)}")
         return f"deck uploaded: {title} ({len(raw_slides) + 1} slides)"
 
     async def _tool_add_emoji(self, args: dict[str, Any], ctx: ToolContext) -> str:
@@ -7459,12 +7686,12 @@ class Toolbox:
                 # them, never failed attempts or the conversations they came from.
                 rows = db.emoji_uploads(name=name, user_id=user, limit=20, status="added")
                 lines = [
-                    f"{row['created_at']} `:{row.get('name') or '?'}:` added by "
+                    f"{row['created_at']} `:{inline_code(str(row.get('name') or '?'))}:` added by "
                     + (f"<@{row['user_id']}>" if row.get("user_id") else "someone")
                     for row in rows
                 ]
             if not rows:
-                return "no emoji uploads logged yet" + (f" for `:{name}:`" if name else "") + "."
+                return "no emoji uploads logged yet" + (f" for `:{inline_code(str(name))}:`" if name else "") + "."
             return "recent emoji uploads, newest first:\n" + "\n".join(lines)
         if action != "add":
             return _error(f"unknown action: {action}")
@@ -7650,7 +7877,7 @@ class Toolbox:
 
         clients = [ctx.client, ctx.bot_client, ctx.user_client]
         try:
-            size = int(args.get("size") or emoji_export.DEFAULT_EXPORT_SIZE)
+            size = _int_arg(args, "size", emoji_export.DEFAULT_EXPORT_SIZE, 1, 100000)
         except (TypeError, ValueError):
             size = emoji_export.DEFAULT_EXPORT_SIZE
         artifact = None
@@ -7686,7 +7913,7 @@ class Toolbox:
             return _error(str(exc))
         except Exception as exc:
             logger.exception("emoji export delivery failed")
-            return _error(f"couldn't send the emoji export: {exc}")
+            return _error(f"couldn't send the emoji export: {redact_error(str(exc), 160)}")
 
         where = (
             "this dm"
@@ -7740,7 +7967,7 @@ class Toolbox:
                 resp.raise_for_status()
                 return _json(resp.json())
         except Exception as exc:  # noqa: BLE001
-            return _error(f"flaron lookup failed: {exc}")
+            return _error(f"flaron lookup failed: {redact_error(str(exc), 160)}")
 
     async def _tool_fetch_slack_message(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_private(ctx):
@@ -7774,7 +8001,7 @@ class Toolbox:
                 except Exception as inner_exc:  # noqa: BLE001
                     return _error(f"failed to fetch slack message: {inner_exc}")
             else:
-                return _error(f"failed to fetch slack message: {exc}")
+                return _error(f"failed to fetch slack message: {redact_error(str(exc), 160)}")
         if not msgs:
             return f"no message found in <#{cid}> at {ts}"
         msg = msgs[0]
@@ -7859,7 +8086,7 @@ class Toolbox:
             else:
                 alt = ctx.bot_client or ctx.client
             if not alt or alt is client:
-                return _error(f"failed to read thread: {exc}")
+                return _error(f"failed to read thread: {redact_error(str(exc), 160)}")
             try:
                 digest = await summarize_thread(
                     alt,
@@ -7923,7 +8150,7 @@ class Toolbox:
                     },
                 )
                 if response.status_code != 200:
-                    return _error(f"ocr failed with http {response.status_code}: {response.text[:200]}")
+                    return _error(f"ocr failed with http {response.status_code}: {redact_error(response.text, 200)}")
                 data = response.json()
                 pages = [
                     (p.get("markdown") or "").strip()
@@ -7935,7 +8162,7 @@ class Toolbox:
                     return "ocr returned no readable text"
                 return text[:MAX_TOOL_RESULT]
         except Exception as exc:  # noqa: BLE001
-            return _error(f"ocr failed: {exc}")
+            return _error(f"ocr failed: {redact_error(str(exc), 160)}")
 
     async def _tool_public_holidays(self, args: dict[str, Any], ctx: ToolContext) -> str:
         country = str(args.get("country") or "US").strip().upper()
@@ -7968,7 +8195,7 @@ class Toolbox:
                 lines.append(f"- {date_str}: {label}")
             return "\n".join(lines)
         except Exception as exc:  # noqa: BLE001
-            return _error(f"failed to fetch holidays: {exc}")
+            return _error(f"failed to fetch holidays: {redact_error(str(exc), 160)}")
 
     async def _tool_check_emails(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_private(ctx):
@@ -7989,7 +8216,7 @@ class Toolbox:
         query = str(args.get("query") or "").strip()
         email_id = str(args.get("email_id") or "").strip()
         folder = str(args.get("folder") or "INBOX").strip()
-        limit = max(1, min(20, int(args.get("limit") or 5)))
+        limit = _int_arg(args, "limit", 5, 1, 20)
         return await asyncio.to_thread(
             _sync_imap_op, host, port, user, password, folder, action, query, email_id, limit
         )
@@ -8021,7 +8248,7 @@ class Toolbox:
             }
             return _json(out)
         except Exception as exc:  # noqa: BLE001
-            return _error(f"failed to fetch hackatime stats: {exc}")
+            return _error(f"failed to fetch hackatime stats: {redact_error(str(exc), 160)}")
 
     async def _tool_github_info(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_private(ctx):
@@ -8069,7 +8296,7 @@ class Toolbox:
                 ]
                 return _json(items) if items else "no unread GitHub notifications."
             except Exception as exc:  # noqa: BLE001
-                return _error(f"github notifications error: {exc}")
+                return _error(f"github notifications error: {redact_error(str(exc), 160)}")
 
         if target and action != "user" and not re.fullmatch(
             r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:#\d+)?", target
@@ -8229,7 +8456,7 @@ class Toolbox:
                     "updated_at": r.get("updated_at"),
                 })
         except Exception as exc:  # noqa: BLE001
-            return _error(f"github api error: {exc}")
+            return _error(f"github api error: {redact_error(str(exc), 160)}")
 
     async def _push_sandbox_branch(
         self,
@@ -8321,7 +8548,7 @@ class Toolbox:
         if risky:
             return _error(
                 "refusing to push: the sandbox git config sets "
-                + ", ".join(f"`{key}`" for key in risky[:6])
+                + ", ".join(f"`{inline_code(str(key))}`" for key in risky[:6])
                 + ", which can redirect the credential. remove it and try again."
             )
 
@@ -8372,7 +8599,7 @@ class Toolbox:
         if push.code != 0:
             return _error(f"git push failed: {(push.stderr or push.stdout)[:1000]}")
 
-        result = f"pushed `{branch}` to `{repo}`."
+        result = f"pushed `{inline_code(str(branch))}` to `{inline_code(str(repo))}`."
         if bool(args.get("open_pr", False)):
             pr = await self._tool_github_write(
                 {
@@ -8408,7 +8635,7 @@ class Toolbox:
 
         def number_arg() -> int | None:
             try:
-                value = int(args.get("number") or 0)
+                value = _int_arg(args, "number", 0, -2**31, 2**31 - 1)
             except (TypeError, ValueError):
                 return None
             return value if value > 0 else None
@@ -8507,7 +8734,7 @@ class Toolbox:
                     return _error(f"unknown action: {action}")
 
                 if resp.status_code >= 400:
-                    detail = resp.text[:500]
+                    detail = redact_error(resp.text, 500)
                     return _error(f"github {action} failed ({resp.status_code}): {detail}")
                 data = resp.json() if getattr(resp, "content", b"") else {}
                 if action in {"create_pr", "create_issue"}:
@@ -8529,7 +8756,7 @@ class Toolbox:
                     }
                 )
         except Exception as exc:  # noqa: BLE001
-            return _error(f"github write failed: {exc}")
+            return _error(f"github write failed: {redact_error(str(exc), 160)}")
 
     async def _tool_run_code(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_private(ctx):
@@ -8539,9 +8766,15 @@ class Toolbox:
         code = str(args.get("code") or "").strip()
         if not code:
             return _error("code is required")
+        if len(code) > 20_000:
+            return _error("code is too long (max 20000 characters)")
         # ponytail: for multi-tenant code execution, upgrade to Sandbox SDK or gVisor container.
         env = safe_env()
         env["PYTHONPATH"] = ""
+        # Point HOME at an empty dir so host-run snippets cannot read the bot
+        # user's real home (ssh keys, cloud credentials, the repo's .env).
+        empty_home = tempfile.mkdtemp(prefix="nugget-home-")
+        env["HOME"] = empty_home
         try:
             proc = await asyncio.create_subprocess_exec(
                 sys.executable,
@@ -8551,8 +8784,9 @@ class Toolbox:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=env,
-                cwd=tempfile.gettempdir(),
+                cwd=empty_home,
                 start_new_session=True,
+                preexec_fn=make_child_limits(cpu_seconds=10),
             )
             captured = await communicate_capped(
                 proc, timeout=5.0, max_bytes=64_000, kill_group=True
@@ -8569,7 +8803,9 @@ class Toolbox:
                 output += "\n…(output truncated)"
             return output[:MAX_TOOL_RESULT]
         except Exception as exc:  # noqa: BLE001
-            return _error(f"execution failed: {exc}")
+            return _error(f"execution failed: {redact_error(str(exc), 160)}")
+        finally:
+            shutil.rmtree(empty_home, ignore_errors=True)
 
     async def _tool_inspect_code(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_owner(ctx):
@@ -8611,71 +8847,54 @@ class Toolbox:
                 if is_forbidden(target_path):
                     return _error("access denied: sensitive file")
                 return f"file: {target_path.relative_to(repo_root)} ({target_path.stat().st_size} bytes)"
-            entries = []
             try:
-                for item in sorted(target_path.iterdir()):
-                    if item.name.startswith(".") and item.name in {".git", ".pytest_cache", ".mypy_cache"}:
-                        continue
-                    if item.name in {"__pycache__", ".venv", "venv", "node_modules"}:
-                        continue
-                    if is_forbidden(item):
-                        continue
-                    suffix = "/" if item.is_dir() else ""
-                    entries.append(f"{item.relative_to(repo_root)}{suffix}")
+                return (await asyncio.wait_for(
+                    asyncio.to_thread(_inspect_list_sync, target_path, repo_root, is_forbidden),
+                    timeout=_INSPECT_SEARCH_TIMEOUT,
+                ))[:MAX_TOOL_RESULT]
+            except TimeoutError:
+                return _error("list timed out")
             except Exception as exc:
-                return _error(f"failed to list directory: {exc}")
-            return "\n".join(entries[:150])[:MAX_TOOL_RESULT] or "(empty directory)"
+                return _error(f"failed to list directory: {redact_error(str(exc), 160)}")
 
         if action == "read":
             if not target_path.exists() or not target_path.is_file():
                 return _error(f"file not found: {rel_path}")
             if is_forbidden(target_path):
                 return _error("access denied: sensitive file")
+            # reading is blocking and uncapped files can be huge: refuse big
+            # files instead of pulling them into memory on the event loop
             try:
-                offset = max(1, int(args.get("offset") or 1))
-                limit = max(1, min(500, int(args.get("limit") or 150)))
-                lines = target_path.read_text(encoding="utf-8", errors="replace").splitlines()
-                slice_lines = lines[offset - 1 : offset - 1 + limit]
-                formatted = [f"{i}: {line}" for i, line in enumerate(slice_lines, start=offset)]
-                return "\n".join(formatted)[:MAX_TOOL_RESULT]
+                if target_path.stat().st_size > 2_000_000:
+                    return _error("file is too large to read whole; use search instead")
+                offset = _int_arg(args, "offset", 1, 1, 100000)
+                limit = _int_arg(args, "limit", 150, 1, 500)
+                return (await asyncio.wait_for(
+                    asyncio.to_thread(_inspect_read_sync, target_path, offset, limit),
+                    timeout=_INSPECT_SEARCH_TIMEOUT,
+                ))[:MAX_TOOL_RESULT]
+            except TimeoutError:
+                return _error("read timed out")
             except Exception as exc:
-                return _error(f"failed to read file: {exc}")
+                return _error(f"failed to read file: {redact_error(str(exc), 160)}")
 
         if action == "search":
             pattern = str(args.get("pattern") or "").strip()
             if not pattern:
                 return _error("pattern is required for search")
+            # The walk + regex over the repo is blocking, so it runs in a
+            # worker thread with a hard timeout: a pathological (backtracking)
+            # pattern must not freeze the single-process event loop or hang
+            # the turn forever.
             try:
-                rx = re.compile(pattern, re.IGNORECASE)
-            except re.error:
-                rx = re.compile(re.escape(pattern), re.IGNORECASE)
-            matches = []
-            try:
-                for p in repo_root.rglob("*"):
-                    if not p.is_file() or p.is_symlink() or is_forbidden(p):
-                        continue
-                    rel = p.relative_to(repo_root)
-                    parts = set(rel.parts)
-                    if any(bad in parts for bad in {".git", ".venv", "venv", "__pycache__", ".pytest_cache", "data"}):
-                        continue
-                    if p.stat().st_size > 512_000:
-                        continue
-                    try:
-                        content_lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
-                        for idx, line in enumerate(content_lines, 1):
-                            if rx.search(line):
-                                matches.append(f"{rel}:{idx}: {line.strip()}")
-                                if len(matches) >= 60:
-                                    break
-                    except Exception:
-                        continue
-                    if len(matches) >= 60:
-                        break
+                return (await asyncio.wait_for(
+                    asyncio.to_thread(_inspect_search_sync, repo_root, pattern, is_forbidden),
+                    timeout=_INSPECT_SEARCH_TIMEOUT,
+                ))[:MAX_TOOL_RESULT]
+            except TimeoutError:
+                return _error("search timed out (the pattern may be too complex)")
             except Exception as exc:
-                return _error(f"search failed: {exc}")
-            if not matches:
-                return f"no matches for pattern: {pattern}"
-            return "\n".join(matches)[:MAX_TOOL_RESULT]
+                return _error(f"search failed: {redact_error(str(exc), 160)}")
 
         return _error(f"unknown action: {action}")
 
@@ -8716,6 +8935,10 @@ class Toolbox:
                 str(dest),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                # own process group, so a timed-out clone takes its
+                # git-remote-https child down with it instead of leaving it
+                # running and writing into the sandbox
+                start_new_session=True,
                 env={
                     **safe_env(),
                     "GIT_TERMINAL_PROMPT": "0",
@@ -8723,10 +8946,10 @@ class Toolbox:
                 },
             )
             captured = await communicate_capped(
-                proc, timeout=timeout, max_bytes=64_000, kill_group=False
+                proc, timeout=timeout, max_bytes=64_000, kill_group=True
             )
         except Exception as exc:  # noqa: BLE001
-            return f"failed to run git clone: {exc}"
+            return f"failed to run git clone: {redact_error(str(exc), 160)}"
         if captured.timed_out:
             return f"git clone timed out after {int(timeout)}s"
         if proc.returncode != 0:
@@ -8756,13 +8979,22 @@ class Toolbox:
                     return manager.read(
                         "repo",
                         str(args.get("path") or ""),
-                        offset=int(args.get("offset") or 1),
-                        limit=int(args.get("limit") or 150),
+                        offset=_int_arg(args, "offset", 1, 1, 100000),
+                        limit=_int_arg(args, "limit", 150, 1, 1000),
                     )[:MAX_TOOL_RESULT]
                 if action == "search":
-                    return manager.search(
-                        "repo", str(args.get("pattern") or "")
-                    )[:MAX_TOOL_RESULT]
+                    # In a worker thread with a hard timeout: a slow or
+                    # backtracking regex must neither freeze the single-process
+                    # event loop nor hang this turn forever.
+                    try:
+                        return (await asyncio.wait_for(
+                            asyncio.to_thread(
+                                manager.search, "repo", str(args.get("pattern") or "")
+                            ),
+                            timeout=20.0,
+                        ))[:MAX_TOOL_RESULT]
+                    except TimeoutError:
+                        return _error("search timed out (the pattern may be too complex)")
             except SandboxError as exc:
                 return _error(str(exc))
             return _error(f"unknown action: {action}")
@@ -8786,6 +9018,9 @@ class Toolbox:
             max_workspaces=int(getattr(settings, "sandbox_max_workspaces", 20) or 20),
             exec_timeout=int(getattr(settings, "sandbox_exec_timeout", 120) or 120),
             max_exec_timeout=int(getattr(settings, "sandbox_max_exec_timeout", 600) or 600),
+            min_free_bytes=int(
+                max(0.0, float(getattr(settings, "storage_min_free_gb", 1.0) or 1.0)) * 1024**3
+            ),
         )
 
     @staticmethod
@@ -8897,7 +9132,7 @@ class Toolbox:
                         name,
                         str(args.get("command") or ""),
                         cwd=str(args.get("cwd") or "").strip() or None,
-                        timeout=int(args.get("timeout") or 0) or None,
+                        timeout=(_int_arg(args, "timeout", 0, 0, 600) or None),
                     )
                     return _json(
                         {
@@ -8911,7 +9146,7 @@ class Toolbox:
                     name,
                     str(args.get("command") or ""),
                     cwd=str(args.get("cwd") or "").strip() or None,
-                    timeout=int(args.get("timeout") or 0) or None,
+                    timeout=(_int_arg(args, "timeout", 0, 0, 600) or None),
                 )
                 return _json(
                     {
@@ -8929,8 +9164,8 @@ class Toolbox:
                 return manager.read(
                     name,
                     str(args.get("path") or ""),
-                    offset=int(args.get("offset") or 1),
-                    limit=int(args.get("limit") or 150),
+                    offset=_int_arg(args, "offset", 1, 1, 100000),
+                    limit=_int_arg(args, "limit", 150, 1, 1000),
                 )[:MAX_TOOL_RESULT]
 
             if action == "write":
@@ -8947,7 +9182,7 @@ class Toolbox:
                     str(args.get("path") or ""),
                     str(args.get("find") or ""),
                     str(args.get("replace") or ""),
-                    count=int(args.get("count") or 0),
+                    count=_int_arg(args, "count", 0, 0, 10000),
                 )
 
             if action == "diff":
@@ -8980,10 +9215,10 @@ class Toolbox:
                         thread_ts=ctx.thread_ts,
                         file=data,
                         filename=safe_file,
-                        initial_comment=f":paperclip: `{safe_file}` from sandbox `{name}`",
+                        initial_comment=f":paperclip: `{inline_code(str(safe_file))}` from sandbox `{inline_code(str(name))}`",
                     )
                 except Exception as exc:  # noqa: BLE001
-                    return _error(f"couldn't upload {safe_file}: {exc}")
+                    return _error(f"couldn't upload {safe_file}: {redact_error(str(exc), 160)}")
                 return f"uploaded {safe_file} ({len(data)} bytes)"
 
             if action == "list_files":
@@ -8992,9 +9227,11 @@ class Toolbox:
                 )[:MAX_TOOL_RESULT]
 
             if action == "search":
-                return manager.search(
-                    name, str(args.get("pattern") or "")
-                )[:MAX_TOOL_RESULT]
+                # In a worker thread: a slow/backtracking regex must not
+                # freeze the single-process event loop.
+                return (await asyncio.to_thread(
+                    manager.search, name, str(args.get("pattern") or "")
+                ))[:MAX_TOOL_RESULT]
 
             if action == "delete":
                 deleted = manager.delete(name)
@@ -9011,7 +9248,7 @@ class Toolbox:
         category = str(args.get("category") or "top").lower().strip()
         if category not in {"top", "new", "best", "ask", "show"}:
             category = "top"
-        limit = max(1, min(10, int(args.get("limit") or 5)))
+        limit = _int_arg(args, "limit", 5, 1, 10)
         try:
             async with httpx.AsyncClient(timeout=10, headers={"User-Agent": "chicen-nugget-bot"}) as http:
                 resp = await http.get(f"https://hacker-news.firebaseio.com/v0/{category}stories.json")
@@ -9034,7 +9271,7 @@ class Toolbox:
                             })
                 return _json(stories)
         except Exception as exc:  # noqa: BLE001
-            return _error(f"failed to fetch hacker news: {exc}")
+            return _error(f"failed to fetch hacker news: {redact_error(str(exc), 160)}")
 
     async def _tool_http_status(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_owner(ctx):
@@ -9051,14 +9288,13 @@ class Toolbox:
             return _error("private IP addresses are blocked")
         try:
             start = time.perf_counter()
+            # Read response headers only. A status check never needs the
+            # body, and a large body should not be buffered here.
             async with public_http(
                 timeout=15,
                 follow_redirects=True,
                 headers={"User-Agent": "chicen-nugget-bot/1.0"},
-            ) as http:
-                # Read response headers only. A status check never needs the
-                # body, and a large body should not be buffered here.
-                async with http.stream("GET", raw) as resp:
+            ) as http, http.stream("GET", raw) as resp:
                     duration_ms = round((time.perf_counter() - start) * 1000)
                     return _json({
                         "url": raw,
@@ -9071,7 +9307,7 @@ class Toolbox:
                         "redirects": len(resp.history),
                     })
         except Exception as exc:  # noqa: BLE001
-            return _error(f"http check failed: {exc}")
+            return _error(f"http check failed: {redact_error(str(exc), 160)}")
 
     async def _tool_dog_fact(self, args: dict[str, Any], ctx: ToolContext) -> str:
         try:
@@ -9086,7 +9322,7 @@ class Toolbox:
                         return f":dog: dog fact: {fact}"
             return "dogs are loyal, intelligent, and awesome companions."
         except Exception as exc:  # noqa: BLE001
-            return _error(f"failed to fetch dog fact: {exc}")
+            return _error(f"failed to fetch dog fact: {redact_error(str(exc), 160)}")
 
     async def _tool_taco_recipe(self, args: dict[str, Any], ctx: ToolContext) -> str:
         theme = str(args.get("theme") or "").lower().strip()
@@ -9159,7 +9395,7 @@ class Toolbox:
                 res += f"\n\n*Example:*\n_{example}_"
             return res[:MAX_TOOL_RESULT]
         except Exception as exc:  # noqa: BLE001
-            return _error(f"urban dictionary lookup failed: {exc}")
+            return _error(f"urban dictionary lookup failed: {redact_error(str(exc), 160)}")
 
     async def _tool_image_access(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_owner_only(ctx):
@@ -9409,14 +9645,14 @@ class Toolbox:
                 ):
                     status = integrations.mask_secret(db_val)
                 elif db_val is not None:
-                    status = f"`{db_val}`"
+                    status = f"`{inline_code(str(db_val))}`"
                 else:
                     status = "(default)"
                 lines.append(f"- *{k}*: {status}")
             if ctx.db and hasattr(ctx.db, "kv_prefix"):
                 for ok, ov in ctx.db.kv_prefix("config:recaps:"):
                     cid = ok.removeprefix("config:recaps:")
-                    lines.append(f"- *recaps (<#{cid}>)*: `{ov}`")
+                    lines.append(f"- *recaps (<#{cid}>)*: `{inline_code(str(ov))}`")
             return "\n".join(lines)
 
         if not key:
@@ -9440,7 +9676,7 @@ class Toolbox:
             chan_key = f"config:recaps:{channel_id}"
             if action == "get":
                 db_val = ctx.db.kv_get(chan_key)
-                return f"recaps for <#{channel_id}>: `{db_val or '(default)'}`."
+                return f"recaps for <#{channel_id}>: `{inline_code(str(db_val or '(default)'))}`."
             if action == "reset":
                 ctx.db.kv_del(chan_key)
                 try:
@@ -9465,7 +9701,7 @@ class Toolbox:
         if action == "get":
             db_val = ctx.db.kv_get(f"config:{key}")
             if key == "ambient_channels":
-                source = "default" if db_val is None else f"stored `{db_val}`"
+                source = "default" if db_val is None else f"stored `{inline_code(str(db_val))}`"
                 return (
                     f"ambient_channels is {source}; effective: "
                     f"{ambient.describe(ctx.settings, ctx.db)}."
@@ -9484,7 +9720,7 @@ class Toolbox:
                     f"setting *{key}* is currently {masked}. "
                     "the endpoint itself stays out of chat; use `/nugget setup` to inspect it."
                 )
-            return f"setting *{key}* is currently `{db_val}`."
+            return f"setting *{key}* is currently `{inline_code(str(db_val))}`."
 
         if action == "reset":
             ctx.db.kv_del(f"config:{key}")
@@ -9608,7 +9844,7 @@ class Toolbox:
                     models = provider.models if provider else ()
                     normalized_val, tool_matches = only_tools_policy(value, models)
                     if not tool_matches:
-                        configured = ", ".join(f"`{model}`" for model in models) or "none"
+                        configured = ", ".join(f"`{inline_code(str(model))}`" for model in models) or "none"
                         return _error(
                             f"couldn't match '{value}' to a configured fallback "
                             f"model. configured: {configured}."
@@ -9691,7 +9927,7 @@ class Toolbox:
                 )
 
             if key == "ai_router_model_tools" and tool_matches:
-                names = ", ".join(f"`{model}`" for model in tool_matches)
+                names = ", ".join(f"`{inline_code(str(model))}`" for model in tool_matches)
                 return (
                     f"tools now on only for {names}; every other fallback "
                     "model is off. applies to new turns."
@@ -9711,7 +9947,7 @@ class Toolbox:
                 "ai_router_supports_tools",
                 "ai_router_model_tools",
             }:
-                return f"*{key}* set to `{normalized_val}`. it applies to new turns."
+                return f"*{key}* set to `{inline_code(str(normalized_val))}`. it applies to new turns."
 
             if key == "admin_channel_id":
                 if normalized_val == "dm":
@@ -9764,7 +10000,7 @@ class Toolbox:
                     return "unprompted thread replies off. i'll only answer when tagged in a thread."
                 return "unprompted thread replies on."
 
-            return f"updated *{key}* to `{normalized_val}`."
+            return f"updated *{key}* to `{inline_code(str(normalized_val))}`."
 
         return _error(f"unknown action '{action}'")
 
@@ -9795,7 +10031,7 @@ class Toolbox:
         canonical = command_router.normalize_message_command(raw, allow_bare=True)
         if canonical is None:
             return _error(
-                f"`{raw}` isn't a /nugget command. try `/nugget help` for the list, "
+                f"`{inline_code(str(raw))}` isn't a /nugget command. try `/nugget help` for the list, "
                 "or answer the question directly if this wasn't a command."
             )
         if not canonical:
@@ -9913,7 +10149,9 @@ class Toolbox:
             if not title:
                 return _error("task title is required")
             task_id = ctx.db.add_task(user_id, title)
-            return f":white_check_mark: added task `#{task_id}`: {title}"
+            if not task_id:
+                return _error("your task list is full (200 pending). complete or remove some first.")
+            return f":white_check_mark: added task `#{task_id}`: {escape_mrkdwn(title)}"
 
         if action == "list":
             show_all = bool(args.get("show_all", False))
@@ -9923,13 +10161,14 @@ class Toolbox:
             lines = [f"*your tasks ({'all' if show_all else 'pending'}):*"]
             for t in tasks:
                 box = ":white_check_mark:" if t["done"] else ":white_square:"
-                title = f"~{t['title']}~" if t["done"] else t["title"]
+                title = escape_mrkdwn(str(t["title"]))
+                title = f"~{title}~" if t["done"] else title
                 lines.append(f"{box} `#{t['id']}` {title}")
             return "\n".join(lines)
 
         if action == "complete":
             try:
-                task_id = int(args.get("task_id") or 0)
+                task_id = _int_arg(args, "task_id", 0, 0, 2**31 - 1)
             except (ValueError, TypeError):
                 task_id = 0
             if not task_id:
@@ -9939,7 +10178,7 @@ class Toolbox:
 
         if action == "uncomplete":
             try:
-                task_id = int(args.get("task_id") or 0)
+                task_id = _int_arg(args, "task_id", 0, 0, 2**31 - 1)
             except (ValueError, TypeError):
                 task_id = 0
             if not task_id:
@@ -9949,7 +10188,7 @@ class Toolbox:
 
         if action == "delete":
             try:
-                task_id = int(args.get("task_id") or 0)
+                task_id = _int_arg(args, "task_id", 0, 0, 2**31 - 1)
             except (ValueError, TypeError):
                 task_id = 0
             if not task_id:
@@ -10026,31 +10265,38 @@ class Toolbox:
             **auth_headers(service, token),
         }
         try:
-            async with httpx.AsyncClient(timeout=20.0) as http:
-                response = await http.request(
-                    method,
-                    url,
-                    params=query or None,
-                    json=body if method != "GET" else None,
-                    headers=headers,
-                )
+            # stream and cap while reading: a non-streaming request would
+            # buffer the whole body before the size check below
+            async with httpx.AsyncClient(timeout=20.0) as http, http.stream(
+                method,
+                url,
+                params=query or None,
+                json=body if method != "GET" else None,
+                headers=headers,
+            ) as response:
+                    status = response.status_code
+                    ok = response.is_success
+                    buf = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        buf.extend(chunk)
+                        if len(buf) > MAX_API_RESPONSE_BYTES:
+                            return _error(
+                                f"{preset['label']} response is too large "
+                                f"(max {MAX_API_RESPONSE_BYTES} bytes)"
+                            )
+                    content = bytes(buf)
         except Exception as exc:  # noqa: BLE001
-            return _error(f"{preset['label']} request failed: {exc}")
+            return _error(f"{preset['label']} request failed: {redact_error(str(exc), 160)}")
 
-        content = getattr(response, "content", b"") or b""
-        if len(content) > MAX_API_RESPONSE_BYTES:
-            return _error(
-                f"{preset['label']} response is too large (max {MAX_API_RESPONSE_BYTES} bytes)"
-            )
         try:
-            parsed = response.json()
+            parsed = json.loads(content.decode("utf-8", errors="replace"))
         except ValueError:
-            parsed = response.text[:MAX_TOOL_RESULT]
+            parsed = content.decode("utf-8", errors="replace")[:MAX_TOOL_RESULT]
         return _json(
             {
                 "service": preset["label"],
-                "status": response.status_code,
-                "ok": response.is_success,
+                "status": status,
+                "ok": ok,
                 "body": parsed,
             }
         )
@@ -10113,7 +10359,7 @@ class Toolbox:
                         initial_comment=":camera: browser screenshot",
                     )
                 except Exception as exc:  # noqa: BLE001
-                    return _error(f"couldn't upload the screenshot: {exc}")
+                    return _error(f"couldn't upload the screenshot: {redact_error(str(exc), 160)}")
                 return f"uploaded {filename}"
             if action == "click":
                 selector = str(args.get("selector") or "").strip()
@@ -10146,13 +10392,13 @@ class Toolbox:
         except BrowserError as exc:
             return _error(str(exc))
         except Exception as exc:  # noqa: BLE001
-            return _error(f"browser failed: {exc}")
+            return _error(f"browser failed: {redact_error(str(exc), 160)}")
 
     async def _tool_daily_briefing(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_private(ctx):
             return _private_denied("build a personal briefing")
         try:
-            days = max(1, min(7, int(args.get("days") or 1)))
+            days = _int_arg(args, "days", 1, 1, 7)
         except (TypeError, ValueError):
             days = 1
         include = args.get("include")
@@ -10311,7 +10557,7 @@ class Toolbox:
         if channel_id:
             return channel_id
         if value and value[0] in {"C", "G", "D"} and re.match(r"^[CGD][A-Za-z0-9_\-]+$", value):
-            return value
+            return value.upper()
         needle = value.lstrip("#").lower()
         clients = []
         for candidate in (ctx.bot_client, ctx.client, ctx.user_client):

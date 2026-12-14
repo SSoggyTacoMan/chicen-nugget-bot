@@ -192,3 +192,40 @@ def test_tick_respects_the_enabled_flag_interval_and_posts_new_items(
         assert first_check > 0
     finally:
         runtime.db, runtime.settings, runtime.user_client, runtime.client = old
+
+
+def test_parse_feed_sanitizes_mrkdwn_delimiters_and_schemes():
+    feed = b"""<?xml version="1.0"?>
+<rss version="2.0"><channel>
+<item><title>Evil &gt;title| &lt;https://evil.example|x&gt;</title><link>https://ok.example/a</link><guid>e1</guid></item>
+<item><title>Bad scheme</title><link>javascript:alert(1)</link><guid>e2</guid></item>
+<item><title>No link</title><link></link><guid>e3</guid></item>
+</channel></rss>"""
+    items = news._parse_feed(feed)
+    by_guid = {item["guid"]: item for item in items}
+    # mrkdwn delimiters stripped from the title
+    assert by_guid["e1"]["title"] == "Evil title https://evil.examplex"
+    assert by_guid["e1"]["link"] == "https://ok.example/a"
+    # non-http(s) link dropped, title kept
+    assert by_guid["e2"]["link"] == ""
+    assert by_guid["e2"]["title"] == "Bad scheme"
+    assert by_guid["e3"]["link"] == ""
+    # rendering falls back to a plain bullet when there is no link
+    assert news._line(by_guid["e2"]) == "• Bad scheme"
+    assert news._line(by_guid["e1"]) == "• <https://ok.example/a|Evil title https://evil.examplex>"
+
+
+def test_parse_feed_strips_link_delimiters():
+    from bot.features import news
+
+    xml = (
+        "<rss><channel>"
+        "<item><title>t</title><link>https://x.example/a&gt;|b>c</link><guid>g</guid></item>"
+        "</channel></rss>"
+    ).encode()
+    items = news._parse_feed(xml)
+    assert items[0]["link"] == "https://x.example/a|b>c".replace("|", "").replace(">", "")
+    assert "<" not in items[0]["link"] and ">" not in items[0]["link"] and "|" not in items[0]["link"]
+    line = news._line(items[0])
+    # the rendered bullet must stay a single well-formed link
+    assert line.count("<") == 1 and line.count("|") == 1

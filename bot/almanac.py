@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 
+from bot.slack_api import fetch_json_capped
 from bot.utils.tz import tzinfo
 
 logger = logging.getLogger(__name__)
@@ -19,9 +20,10 @@ HEADERS = {"User-Agent": "chicen-nugget-bot/1.0"}
 async def _get(path: str) -> dict[str, Any] | None:
     try:
         async with httpx.AsyncClient(timeout=10, headers=HEADERS) as http:
-            response = await http.get(ONTHISDAY + path)
-            response.raise_for_status()
-            data = response.json()
+            status, data = await fetch_json_capped(http, ONTHISDAY + path)
+            if status != 200 or not isinstance(data, dict):
+                logger.warning("on-this-day fetch failed: HTTP %s %s", status, path)
+                return None
     except Exception:  # noqa: BLE001
         logger.warning("on-this-day fetch failed: %s", path, exc_info=True)
         return None
@@ -55,12 +57,12 @@ async def public_holidays_today(country: str = "US") -> list[str]:
     now = datetime.now(tzinfo())
     try:
         async with httpx.AsyncClient(timeout=10, headers=HEADERS) as http:
-            response = await http.get(
-                f"https://date.nager.at/api/v3/PublicHolidays/{now.year}/{country}"
+            status, data = await fetch_json_capped(
+                http, f"https://date.nager.at/api/v3/PublicHolidays/{now.year}/{country}"
             )
-            if response.status_code != 200:
+            if status != 200 or not isinstance(data, list):
+                logger.warning("public holiday fetch failed: HTTP %s", status)
                 return []
-            data = response.json()
     except Exception:  # noqa: BLE001
         logger.warning("public holiday fetch failed", exc_info=True)
         return []

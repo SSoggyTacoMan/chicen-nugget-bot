@@ -14,6 +14,8 @@ from typing import Any
 import httpx
 
 from bot.runtime import runtime
+from bot.slack_api import fetch_json_capped
+from bot.utils.text import escape_mrkdwn
 from bot.utils.tz import tzinfo
 
 logger = logging.getLogger(__name__)
@@ -55,25 +57,25 @@ async def _get(method: str, **extra: Any) -> dict[str, Any] | None:
     params.update({key: str(value) for key, value in extra.items() if value is not None})
     try:
         async with httpx.AsyncClient(timeout=12, headers={"User-Agent": "chicen-nugget-bot"}) as http:
-            response = await http.get(API_URL, params=params)
-            response.raise_for_status()
-            data = response.json()
-    except httpx.HTTPStatusError as exc:
-        # The request URL carries api_key in its query string.
-        logger.warning(
-            "last.fm %s failed: HTTP %s", method, exc.response.status_code
-        )
-        return None
+            status, data = await fetch_json_capped(http, API_URL, params=params)
     except Exception as exc:  # noqa: BLE001
+        # The request URL carries api_key in its query string.
         logger.warning("last.fm %s failed: %s", method, type(exc).__name__)
+        return None
+    if status != 200:
+        logger.warning("last.fm %s failed: HTTP %s", method, status)
+        return None
+    if data is None:
+        logger.warning("last.fm %s failed: unreadable or oversized response", method)
         return None
     return data if isinstance(data, dict) else None
 
 
 def _track_line(track: dict[str, Any]) -> str:
-    artist = (track.get("artist") or {}).get("#text") or "?"
-    album = (track.get("album") or {}).get("#text") or ""
-    line = f"{track.get('name') or '?'} by {artist}"
+    # names come from the Last.fm API; escape before they reach mrkdwn
+    artist = escape_mrkdwn(str((track.get("artist") or {}).get("#text") or "?"))
+    album = escape_mrkdwn(str((track.get("album") or {}).get("#text") or ""))
+    line = f"{escape_mrkdwn(str(track.get('name') or '?'))} by {artist}"
     return f"{line} ({album})" if album else line
 
 
@@ -115,9 +117,9 @@ async def top(kind: str = "artists", period: str = "7day", limit: int = 10) -> l
     items = section.get(kind[:-1]) or []
     lines = []
     for item in items:
-        name = str(item.get("name") or "?")
+        name = escape_mrkdwn(str(item.get("name") or "?"))
         if kind != "artists":
-            name += f" by {(item.get('artist') or {}).get('name') or '?'}"
+            name += f" by {escape_mrkdwn(str((item.get('artist') or {}).get('name') or '?'))}"
         lines.append(f"{name} ({item.get('playcount') or '?'} plays)")
     return lines
 

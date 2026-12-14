@@ -9,10 +9,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 
 from bot.ai.tools import (
+    MAX_API_RESPONSE_BYTES,
     ToolContext,
     Toolbox,
     _docs_text,
     _free_slots,
+    _get_json_capped,
     _google_api_error,
     _task_due,
 )
@@ -443,29 +445,28 @@ def test_gmail_attachment_writes_into_sandbox():
     ctx = _context(approval_token="approved")
     box = _box(ctx)
 
-    async def fake_get(self, url, *args, **kwargs):
+    def payload_for(url):
         if "/attachments/" in url:
-            return FakeResponse(
-                200, {"data": base64.urlsafe_b64encode(b"hello").decode("ascii")}
-            )
-        return FakeResponse(
-            200,
-            {
-                "payload": {
-                    "parts": [
-                        {
-                            "filename": "a.txt",
-                            "mimeType": "text/plain",
-                            "body": {"attachmentId": "att1", "size": 5},
-                        }
-                    ]
-                }
-            },
-        )
+            return {"data": base64.urlsafe_b64encode(b"hello").decode("ascii")}
+        return {
+            "payload": {
+                "parts": [
+                    {
+                        "filename": "a.txt",
+                        "mimeType": "text/plain",
+                        "body": {"attachmentId": "att1", "size": 5},
+                    }
+                ]
+            }
+        }
+
+    def fake_stream(self, method, url, *args, **kwargs):
+        body = json.dumps(payload_for(url)).encode()
+        return _FakeStreamResp(200, [body], {"content-length": str(len(body))})
 
     sandbox = MagicMock()
     sandbox.write_bytes.return_value = "wrote 5 bytes to a.txt"
-    with patch.object(httpx.AsyncClient, "get", new=fake_get), patch.object(
+    with patch.object(httpx.AsyncClient, "stream", new=fake_stream), patch.object(
         Toolbox, "_sandbox", return_value=sandbox
     ):
         result = asyncio.run(
@@ -775,3 +776,112 @@ def test_google_sheets_escapes_formulas_by_default():
 
     assert sent[0]["values"] == [["'=IMPORTXML(\"https://evil\", \"/x\")", "'@name"]]
     assert sent[1]["values"] == [["=SUM(A1:A2)"]]
+
+
+class _FakeStreamResp:
+    """Async-context-manager stand-in for httpx's streaming response."""
+
+    def __init__(self, status_code=200, chunks=(), headers=None):
+        self.status_code = status_code
+        self._chunks = list(chunks)
+        self.headers = headers or {}
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def aiter_bytes(self):
+        for chunk in self._chunks:
+            yield chunk
+
+
+def _patch_stream(resp):
+    def fake_stream(self, method, url, *args, **kwargs):
+        return resp
+
+    return patch.object(httpx.AsyncClient, "stream", new=fake_stream)
+
+
+def test_get_json_capped_parses_small_body():
+    payload = json.dumps({"ok": True}).encode()
+    resp = _FakeStreamResp(200, [payload], {"content-length": str(len(payload))})
+    with _patch_stream(resp):
+        status, data = asyncio.run(
+            _get_json_capped(httpx.AsyncClient(), "https://example.test/x")
+        )
+    assert status == 200
+    assert data == {"ok": True}
+
+
+def test_get_json_capped_rejects_non_200():
+    resp = _FakeStreamResp(403, [b"nope"])
+    with _patch_stream(resp):
+        status, data = asyncio.run(
+            _get_json_capped(httpx.AsyncClient(), "https://example.test/x")
+        )
+    assert status == 403
+    assert data is None
+
+
+def test_get_json_capped_rejects_declared_oversize_without_reading():
+    resp = _FakeStreamResp(
+        200, [b"x" * 10], {"content-length": str(MAX_API_RESPONSE_BYTES + 1)}
+    )
+    with _patch_stream(resp):
+        status, data = asyncio.run(
+            _get_json_capped(httpx.AsyncClient(), "https://example.test/x")
+        )
+    assert status == 200
+    assert data is None
+
+
+def test_get_json_capped_stops_mid_stream_past_cap():
+    chunk = b"a" * (MAX_API_RESPONSE_BYTES // 2 + 1)
+    resp = _FakeStreamResp(200, [chunk, chunk, chunk])
+    with _patch_stream(resp):
+        status, data = asyncio.run(
+            _get_json_capped(httpx.AsyncClient(), "https://example.test/x")
+        )
+    assert status == 200
+    assert data is None
+
+
+def test_get_json_capped_rejects_invalid_json():
+    resp = _FakeStreamResp(200, [b"not json at all{"])
+    with _patch_stream(resp):
+        status, data = asyncio.run(
+            _get_json_capped(httpx.AsyncClient(), "https://example.test/x")
+        )
+    assert status == 200
+    assert data is None
+
+
+def test_gmail_attachment_oversized_is_rejected_without_buffering():
+    ctx = _context(approval_token="approved")
+    box = _box(ctx)
+
+    msg = {"payload": {"parts": [{"filename": "big.bin", "body": {"attachmentId": "att9", "size": 1}}]}}
+    msg_body = json.dumps(msg).encode()
+
+    def fake_stream(self, method, url, *args, **kwargs):
+        if "/attachments/" in url:
+            return _FakeStreamResp(
+                200, [b"x"], {"content-length": str(16_000_001)}
+            )
+        return _FakeStreamResp(200, [msg_body], {"content-length": str(len(msg_body))})
+
+    sandbox = MagicMock()
+    with patch.object(httpx.AsyncClient, "stream", new=fake_stream), patch.object(
+        Toolbox, "_sandbox", return_value=sandbox
+    ):
+        result = asyncio.run(
+            box.execute(
+                "gmail",
+                {"action": "attachment", "message_id": "m1", "workspace": "work"},
+                ctx,
+            )
+        )
+    assert "too large to download" in result
+    sandbox.write_bytes.assert_not_called()

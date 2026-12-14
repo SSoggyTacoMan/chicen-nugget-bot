@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from urllib.parse import urlparse
 
 MAX_SLACK_TEXT = 3900
 # A short reply should arrive as one message even when it has paragraphs.
@@ -29,8 +30,21 @@ def chunk_text(text: str, limit: int = MAX_SLACK_TEXT) -> list[str]:
             cut = window.rfind(" ")
         if cut < limit // 2:
             cut = limit
-        chunks.append(remaining[:cut].rstrip())
-        remaining = remaining[cut:].lstrip()
+        # Never cut inside an inline code span: a mention that format_mrkdwn
+        # intentionally leaves inside `...` must not end up in the plain prose
+        # of another chunk and ping.
+        if remaining[:cut].count("`") % 2 == 1:
+            closing = remaining.find("`", cut)
+            opening = remaining.rfind("`", 0, cut)
+            if closing != -1 and closing - cut <= limit // 2:
+                cut = closing + 1
+            elif opening > limit // 2:
+                cut = opening
+        # No rstrip/lstrip here: dropping the separator at the cut would merge
+        # words if chunks are ever rejoined ("word" + "word" -> "wordword").
+        # Trailing whitespace in a posted message is harmless.
+        chunks.append(remaining[:cut])
+        remaining = remaining[cut:]
     if remaining:
         chunks.append(remaining)
     return chunks
@@ -82,6 +96,30 @@ def chat_chunks(
     for paragraph in paragraphs:
         chunks.extend(chunk_text(paragraph, limit))
     return chunks
+
+
+_SECRETISH = re.compile(
+    r"(?:sk|pk|rk|xox[a-z]|ghp|gho|hcai)[-_][A-Za-z0-9_-]{8,}"
+    r"|Bearer\s+\S+"
+    r"|[A-Za-z0-9_-]{32,}",
+    re.IGNORECASE,
+)
+
+
+def redact_secrets(text: str) -> str:
+    """Remove anything key-shaped (tokens, bearer headers, long ids) from text."""
+    return _SECRETISH.sub("[redacted]", str(text or ""))
+
+
+def redact_error(text: str, limit: int = 200) -> str:
+    """One short line of an error, with anything key-shaped removed.
+
+    Provider/tool errors sometimes echo the request (URL, headers, a key
+    prefix), so this runs before an error reaches Slack or the log.
+    """
+    line = " ".join(str(text or "").split()).replace("`", "'")
+    line = redact_secrets(line)
+    return line if len(line) <= limit else line[: limit - 1] + "…"
 
 
 def strip_mentions(text: str) -> str:
@@ -190,10 +228,6 @@ def has_owner_signature(text: str) -> bool:
     return "sent by <@" in (text or "").lower()
 
 
-def user_mention(user_id: str) -> str:
-    return f"<@{user_id}>"
-
-
 def channel_mention(channel_id: str) -> str:
     return f"<#{channel_id}>"
 
@@ -233,10 +267,10 @@ def extract_id(value: str, prefix: str) -> str | None:
         if m and re.search(r"\d", m.group(1)):
             return m.group(1).upper()
         return None
-    match = re.match(rf"^<[{prefix}]([A-Z0-9]+)(?:\|[^>]+)?>$", value, re.IGNORECASE)
+    match = re.match(rf"^<({prefix}[A-Z0-9]+)(?:\|[^>]+)?>$", value, re.IGNORECASE)
     if match:
         return match.group(1).upper()
-    match = re.match(rf"^([{prefix}][A-Z0-9]+)$", value, re.IGNORECASE)
+    match = re.match(rf"^({prefix}[A-Z0-9]+)$", value, re.IGNORECASE)
     return match.group(1).upper() if match else None
 
 
@@ -250,16 +284,74 @@ def escape_mrkdwn(text: str) -> str:
     )
 
 
+def inline_code(text: str) -> str:
+    """Make user text safe inside backticks: escape mrkdwn and defuse backticks,
+    so a title like ``x` <@U999>`` can't close the code span and ping someone."""
+    return escape_mrkdwn(text).replace("`", "ʼ")
+
+
 def disarm_broadcasts(text: str) -> str:
     """Disarm Slack broadcast mentions (<!channel>, <!everyone>, <!here>, <!subteam^...>) to prevent unwanted pings."""
     return re.sub(r"<!(channel|everyone|here|subteam\^[A-Z0-9]+)(?:\|[^>]*)?>", r"@\1", text or "")
+
+
+_SLACK_ENTITY_RE = re.compile(r"<([^<>\n]*)>")
+_ENTITY_SCHEME_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*):")
+_BROADCAST_RE = re.compile(
+    r"!(channel|everyone|here|subteam\^[A-Z0-9]+)(?:\|[^>]*)?", re.IGNORECASE
+)
+_KEPT_SCHEMES = {"http", "https", "mailto"}
+
+
+def _disarm_entities(text: str, *, keep_links: bool = True) -> str:
+    """Neutralize Slack entities (mentions, broadcasts, odd-scheme links).
+
+    Model output can contain `<@U...>` / `<#C...>` / `<!...>` or
+    `<scheme:...>` pasted from a fetched page, and Slack would render those
+    as live mentions/links. Web links stay intact unless keep_links is off;
+    code spans are protected by the caller (they render literally).
+    """
+
+    def repl(match: re.Match[str]) -> str:
+        inner = match.group(1)
+        if inner.startswith("!"):
+            # same rendering as disarm_broadcasts: a harmless @name, never a ping
+            broadcast = _BROADCAST_RE.match(inner)
+            if broadcast:
+                return "@" + broadcast.group(1)
+            return "&lt;" + inner + "&gt;"
+        if inner.startswith(("@", "#")):
+            return "&lt;" + inner + "&gt;"
+        scheme = _ENTITY_SCHEME_RE.match(inner)
+        if scheme:
+            if scheme.group(1).lower() not in _KEPT_SCHEMES:
+                return "&lt;" + inner + "&gt;"
+            if not keep_links:
+                # keep the visible label (or the bare url), drop the link syntax
+                label = inner.split("|", 1)[1] if "|" in inner else inner
+                return label
+        return match.group(0)
+
+    return _SLACK_ENTITY_RE.sub(repl, text)
+
+
+def disarm_mentions(text: str, *, keep_links: bool = True) -> str:
+    """Neutralize Slack mention/link entities in stored or model text.
+
+    `<@U...>` / `<#C...>` become entity-escaped literals, `<!channel>`
+    renders as `@channel`; web links are kept unless keep_links is off.
+    Code spans are not special here — callers that protect them run this
+    per prose token.
+    """
+    return _disarm_entities(text or "", keep_links=keep_links)
 
 
 def format_mrkdwn(text: str) -> str:
     """Normalize common Markdown constructs (bold, links, headings, dashes) to Slack mrkdwn.
 
     Protects fenced code blocks and inline code spans from modification, strips
-    unsupported code block language tags, and auto-closes dangling code fences.
+    unsupported code block language tags, auto-closes dangling code fences, and
+    neutralizes mention/broadcast entities so pasted text cannot ping anyone.
     """
     if not text:
         return ""
@@ -287,7 +379,66 @@ def format_mrkdwn(text: str) -> str:
         t = re.sub(r"~~(.+?)~~", r"~\1~", t)
         t = re.sub(r"\[([^\]\n]+)\]\((https?://[^\)\s]+)\)", r"<\2|\1>", t)
         t = re.sub(r"(?m)^#{1,6}[ \t]+([^\n]+)$", r"*\1*", t)
+        t = _disarm_entities(t)
         out.append(t)
     return "".join(out)
 
 
+
+
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def check_http_url(
+    url: str,
+    *,
+    https_only: bool = False,
+    http_loopback_only: bool = False,
+) -> str | None:
+    """Return an error message when ``url`` is not a safe plain web URL, else None.
+
+    Only http(s) URLs with a host and no embedded credentials pass, so a
+    configured endpoint can never smuggle a ``file:``/``gopher:`` scheme or a
+    ``user:pass@host`` login into a request. ``https_only`` rejects plain http
+    outright; ``http_loopback_only`` allows plain http on loopback only (the
+    Mac bridge and the OAuth loopback redirect run there).
+    """
+    parsed = urlparse((url or "").strip())
+    host = (parsed.hostname or "").lower()
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not host
+        or parsed.username
+        or parsed.password
+    ):
+        return "must be a plain http(s) URL without embedded credentials"
+    if parsed.scheme == "http":
+        if https_only:
+            return "must use https"
+        if http_loopback_only and host not in _LOOPBACK_HOSTS:
+            return "plain http is only allowed for loopback; use https for remote hosts"
+    return None
+
+
+_GIT_SHORTHAND_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+_REPO_SHELL_META = (";", "&", "|", "`", "$", "\n")
+
+
+def check_repo_url(url: str) -> str | None:
+    """Syntactic check for a cloneable repo URL: ``owner/repo`` or an http(s) URL.
+
+    Mirrors what the clone tool accepts; the private-host check still happens
+    at clone time, where DNS is available.
+    """
+    raw = (url or "").strip()
+    if not raw:
+        return "repo_url is required"
+    if any(ch.isspace() for ch in raw):
+        return "must not contain whitespace"
+    if raw.startswith("-") or any(ch in raw for ch in _REPO_SHELL_META):
+        return "must not start with '-' or contain shell metacharacters"
+    if _GIT_SHORTHAND_RE.fullmatch(raw):
+        return None
+    if check_http_url(raw):
+        return "only 'owner/repo' or http(s) repository URLs are allowed"
+    return None

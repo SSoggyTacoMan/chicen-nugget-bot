@@ -40,8 +40,9 @@ def channels(settings: Settings, db: Database | None) -> frozenset[str]:
         default = getattr(settings, "ai_ambient_channels", frozenset())
         if not isinstance(default, (set, frozenset, list, tuple)):
             default = frozenset()
-        return frozenset(str(part) for part in default if str(part).strip())
-    return frozenset(part.strip() for part in raw.split(",") if part.strip())
+        # slack channel ids are uppercase; normalize so a lowercase entry works
+        return frozenset(str(part).strip().upper() for part in default if str(part).strip())
+    return frozenset(part.strip().upper() for part in raw.split(",") if part.strip())
 
 
 def allowed(settings: Settings, db: Database | None, channel_id: str | None) -> bool:
@@ -51,7 +52,7 @@ def allowed(settings: Settings, db: Database | None, channel_id: str | None) -> 
     if not settings.ai_allowed(channel_id):
         return False
     allowed_channels = channels(settings, db)
-    return "*" in allowed_channels or channel_id in allowed_channels
+    return "*" in allowed_channels or channel_id.upper() in allowed_channels
 
 
 def describe(settings: Settings, db: Database | None) -> str:

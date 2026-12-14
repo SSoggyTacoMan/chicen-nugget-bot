@@ -221,3 +221,20 @@ def test_fit_history_never_returns_more_than_the_cap():
     kept = fit_history(history, "y" * 100, max_chars=1000)
     assert len(kept) <= 1
     assert sum(len(item["content"]) for item in kept) <= 900
+
+
+def test_record_sanitizes_non_finite_provider_cost(tmp_path):
+    budget, db = make_budget(tmp_path, limit=1.0)
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        cost = budget.record(
+            kind="chat", model="some-model", user_id="U1",
+            prompt_tokens=1000, completion_tokens=10, cost_usd=bad,
+        )
+        assert cost == cost and cost >= 0.0
+    # a negative provider cost clamps to zero, never negative spend
+    cost = budget.record(
+        kind="chat", model="some-model", user_id="U1", cost_usd=-5.0
+    )
+    assert cost == 0.0
+    spent = db.ai_spend(utc_day())
+    assert spent == spent and spent >= 0.0

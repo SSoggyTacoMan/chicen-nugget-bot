@@ -221,6 +221,18 @@ def test_cmd_storage_reports_and_prunes(tmp_path, monkeypatch):
                 "scheduled_tasks": 8,
                 "pending_actions": 9,
                 "anchor_proposals": 10,
+                "kv_keys": 11,
+                "expired_bans": 12,
+                "feedback": 13,
+                "notes": 14,
+                "member_events": 15,
+                "message_counts": 16,
+                "bot_threads": 17,
+                "closed_polls": 18,
+                "emoji_uploads": 19,
+                "usage_rows": 20,
+                "access_requests": 21,
+                "ping_police": 22,
             },
         )
 
@@ -252,6 +264,7 @@ def test_cmd_storage_reports_and_prunes(tmp_path, monkeypatch):
         )
         assert "pruned: 1 messages" in ephemeral.await_args.args[3]
         assert "workflow rows: 7 reminders" in ephemeral.await_args.args[3]
+        assert "13 feedback, 14 notes" in ephemeral.await_args.args[3]
     finally:
         runtime.db, runtime.settings = old
 

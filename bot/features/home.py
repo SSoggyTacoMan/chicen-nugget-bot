@@ -23,7 +23,8 @@ from bot.identity import assistant_name
 from bot.reminders import confirmation_text, create_reminder, dm_target
 from bot.runtime import runtime
 from bot import nonai
-from bot.slack_api import post, post_ephemeral
+from bot.slack_api import post, post_ephemeral, user_info
+from bot.utils.text import disarm_broadcasts, escape_mrkdwn, inline_code
 from bot.utils.timeparse import describe_recurrence, format_when, parse_when
 from bot.utils.tz import tzinfo
 
@@ -77,8 +78,7 @@ def _short(text: str, limit: int = 120) -> str:
     return clean if len(clean) <= limit else clean[: limit - 1].rstrip() + "…"
 
 
-_NAME_CACHE: dict[str, tuple[float, str]] = {}
-_NAME_TTL = 600.0
+
 
 
 def _first_name(name: str) -> str:
@@ -87,18 +87,10 @@ def _first_name(name: str) -> str:
 
 
 async def _display_name(client: Any, user_id: str) -> str:
-    """The caller's Slack name, cached so republishes stay cheap."""
+    """The caller's Slack name; user_info's TTL cache keeps republishes cheap."""
     if not user_id:
         return ""
-    now = time.monotonic()
-    cached = _NAME_CACHE.get(user_id)
-    if cached and now - cached[0] < _NAME_TTL:
-        return cached[1]
-    try:
-        response = await client.users_info(user=user_id)
-    except Exception:  # noqa: BLE001 - a greeting without a name is fine
-        return ""
-    user = response.get("user") if isinstance(response, dict) else None
+    user = await user_info(client, user_id)
     if not isinstance(user, dict):
         return ""
     profile = user.get("profile") or {}
@@ -109,8 +101,6 @@ async def _display_name(client: Any, user_id: str) -> str:
         or user.get("name")
         or ""
     ).strip()
-    if name:
-        _NAME_CACHE[user_id] = (now, name)
     return name
 
 
@@ -318,7 +308,7 @@ def _attention_blocks(
             return []
         label = "overdue" if seconds < 0 else "due soon"
         emoji = "⚠️" if seconds < 0 else "⏰"
-        text = _short(str(row.get("text") or "reminder"), 60)
+        text = _escape_mrkdwn(_short(str(row.get("text") or "reminder"), 60))
         return [
             {
                 "type": "section",
@@ -447,7 +437,7 @@ def _calendar_blocks(
     lines = []
     for event in events[:3]:
         when = str(event.get("time") or "")
-        line = "• " + (f"`{when}` " if when else "")
+        line = "• " + (f"`{inline_code(when)}` " if when else "")
         line += _escape_mrkdwn(str(event.get("title") or "event"))
         location = str(event.get("location") or "")
         if location:
@@ -551,11 +541,12 @@ def _connection_states(
         google_state = "not set"
         google_ok = False
 
-    if github.get("token") and github.get("username"):
-        github_state = f"@{github['username']}"
+    github_user = escape_mrkdwn(str(github.get("username") or ""))
+    if github.get("token") and github_user:
+        github_state = f"@{github_user}"
         github_ok = True
-    elif github.get("username"):
-        github_state = f"@{github['username']} (public)"
+    elif github_user:
+        github_state = f"@{github_user} (public)"
         github_ok = False
     else:
         github_state = "not set"
@@ -576,7 +567,7 @@ def _connection_states(
 
     boi_ok = runtime.user_client is not None
     boi_state = (
-        f"connected as {assistant_name(settings, db)}" if boi_ok else "not set"
+        f"connected as {escape_mrkdwn(assistant_name(settings, db))}" if boi_ok else "not set"
     )
     ai_ok = bool(getattr(settings, "ai_enabled", False))
 
@@ -822,7 +813,7 @@ def _notes_blocks(db: Any, user_id: str) -> list[dict[str, Any]]:
         return []
     lines = []
     for note in notes:
-        lines.append(f"• {_short(str(note.get('text') or ''), 80)}")
+        lines.append(f"• {disarm_broadcasts(_escape_mrkdwn(_short(str(note.get('text') or ''), 80)))}")
     text = "*notes* · your recent ones\n" + "\n".join(lines)
     if len(notes) == 3:
         text += "\n+more · `/nugget note list`"
@@ -1051,7 +1042,7 @@ def _reminder_blocks(
         suffix = f" · {recurrence}" if row.get("recurrence") else ""
         marker = "⚠️ " if when < current else ""
         label = (
-            f"{marker}*#{reminder_id}* {_short(str(row.get('text') or 'reminder'), 60)}\n"
+            f"{marker}*#{reminder_id}* {disarm_broadcasts(_escape_mrkdwn(_short(str(row.get('text') or 'reminder'), 60)))}\n"
             f"{format_when(when, tz)}{suffix} · {_relative_when(when, current)}"
         )
         blocks.append(
@@ -1142,8 +1133,8 @@ def _status_blocks(db: Any, settings: Any, message_line: str) -> list[dict[str, 
         {
             "type": "mrkdwn",
             "text": (
-                f"*runtime*\nbot `{bot_model}` · boi `{boi_model}`\n"
-                f"code `{code_model}`"
+                f"*runtime*\nbot `{inline_code(str(bot_model))}` · boi `{inline_code(str(boi_model))}`\n"
+                f"code `{inline_code(str(code_model))}`"
             ),
         },
         {
@@ -1263,7 +1254,7 @@ def _greeting_blocks(
     display_name: str = "",
     now: datetime,
 ) -> list[dict[str, Any]]:
-    name = _first_name(display_name)
+    name = escape_mrkdwn(_first_name(display_name))
     headline = f"*{_greeting(now)}, {name}* 👋" if name else f"*{_greeting(now)}* 👋"
     summary = _day_summary(db, user_id, now)
     return [
@@ -1880,7 +1871,9 @@ async def on_home_reminder(ack, body, client) -> None:
             )
         else:
             try:
-                minutes = max(1, int(argument))
+                # cap at a week: the snooze value is user-controlled and a huge
+                # number would overflow the datetime math
+                minutes = max(1, min(10080, int(argument)))
             except ValueError:
                 return
             when = now + timedelta(minutes=minutes)

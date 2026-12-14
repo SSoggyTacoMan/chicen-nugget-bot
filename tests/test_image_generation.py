@@ -39,6 +39,28 @@ def test_oversized_data_uri_is_rejected(monkeypatch):
         ai_commands._decode_data_image(data)
 
 
+
+
+class _StreamResp:
+    """Async-CM stand-in for httpx's streaming response around a fake."""
+
+    def __init__(self, response):
+        self._response = response
+        self.status_code = response.status_code
+        self.headers = getattr(response, "headers", {})
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def aiter_bytes(self):
+        import json as _json
+
+        yield _json.dumps(self._response.json()).encode()
+
+
 def test_generate_image_accepts_a_data_uri_response():
     raw = _png()
     response = SimpleNamespace(
@@ -71,6 +93,9 @@ def test_generate_image_accepts_a_data_uri_response():
 
         async def post(self, *args, **kwargs):
             return response
+
+        def stream(self, *args, **kwargs):
+            return _StreamResp(response)
 
     settings = SimpleNamespace(
         ai_base_url="https://ai.example/v1",
@@ -130,6 +155,9 @@ def test_generate_image_accepts_a_remote_url():
 
         async def post(self, *args, **kwargs):
             return response
+
+        def stream(self, *args, **kwargs):
+            return _StreamResp(response)
 
     old = (runtime.settings, runtime.db)
     runtime.settings, runtime.db = settings, None

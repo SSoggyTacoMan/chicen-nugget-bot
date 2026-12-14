@@ -36,6 +36,7 @@ def test_reporter_posts_updates_and_deletes():
         await reporter.step("searching Slack")
         for _ in range(5):
             await asyncio.sleep(0)
+        reporter._last_update = 0.0  # simulate the throttle window passing
         await reporter.step("reading a page")
         await reporter.finish()
 
@@ -43,6 +44,37 @@ def test_reporter_posts_updates_and_deletes():
         client.chat_update.assert_awaited_once()
         client.chat_delete.assert_awaited_once()
         assert "reading a page" in client.chat_update.await_args.kwargs["text"]
+
+    asyncio.run(main())
+
+
+def test_reporter_throttles_rapid_status_updates():
+    async def main():
+        client = AsyncMock()
+        client.chat_postMessage.return_value = SimpleNamespace(data={"ts": "9.1"})
+        reporter = ProgressReporter(client, "C1", "1.2", delay=0)
+        reporter.start()
+        await reporter.step("searching Slack")
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert reporter._message_ts == "9.1"
+        # first update once the message exists goes through...
+        await reporter.step("reading a page")
+        assert client.chat_update.await_count == 1
+        # ...but rapid follow-ups inside the 2s window only move the label
+        await reporter.step("calling a tool")
+        await reporter.step("one more thing")
+        assert client.chat_update.await_count == 1
+        assert reporter._label == "one more thing"
+        # once the window passes the pending label is posted
+        reporter._last_update = 0.0
+        await reporter.step("calling a tool")
+        assert client.chat_update.await_count == 2
+        assert "calling a tool" in client.chat_update.await_args.kwargs["text"]
+        await reporter.finish()
+
+        client.chat_postMessage.assert_awaited_once()
+        client.chat_delete.assert_awaited_once()
 
     asyncio.run(main())
 

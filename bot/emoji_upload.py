@@ -29,6 +29,11 @@ from urllib.parse import urljoin, urlparse
 import httpx
 from PIL import Image, ImageSequence
 
+# Pillow's own decompression-bomb guard, tuned below the 150M decoded-pixel
+# budget: a crafted gif/webp can declare huge frame dimensions in a tiny file,
+# and Pillow would otherwise allocate up to its ~179M-pixel default first.
+Image.MAX_IMAGE_PIXELS = 40_000_000
+
 from bot.slack_api import (
     _blocked_address,
     _download_capped,
@@ -37,6 +42,7 @@ from bot.slack_api import (
     is_slack_file_url,
     slack_host_filter,
 )
+from bot.utils.text import escape_mrkdwn, inline_code, redact_error
 
 logger = logging.getLogger(__name__)
 
@@ -391,7 +397,7 @@ async def download_slack_file(
                     http, url, MAX_SOURCE_BYTES, headers=headers
                 )
             except Exception as exc:  # noqa: BLE001
-                logger.warning("emoji source download failed: %s", exc)
+                logger.warning("emoji source download failed: %s", redact_error(str(exc), 160))
                 continue
             if status == 200 and content and _sniff_image_mime(content):
                 return content
@@ -534,8 +540,8 @@ async def workspace_api_base(user_client: Any) -> str:
 def _explain(code: str, name: str) -> str:
     template = _ERRORS.get(code)
     if template:
-        return template.format(name=name)
-    return f"slack refused the emoji ({code or 'unknown error'})."
+        return template.format(name=inline_code(name))
+    return f"slack refused the emoji ({escape_mrkdwn(str(code or 'unknown error'))})."
 
 
 async def add_emoji(
@@ -575,7 +581,7 @@ async def add_emoji(
                 raise EmojiUploadError("couldn't reach slack to add the emoji.") from exc
             except httpx.HTTPError as exc:
                 raise EmojiUploadError(
-                    f"slack didn't answer in time, so `:{name}:` may or may not have been added.",
+                    f"slack didn't answer in time, so `:{inline_code(str(name))}:` may or may not have been added.",
                     uncertain=True,
                 ) from exc
             try:
@@ -602,7 +608,7 @@ async def add_emoji(
             if response.status_code >= 500:
                 # A gateway error doesn't say whether the write went through.
                 raise EmojiUploadError(
-                    f"slack answered http {response.status_code}, so `:{name}:` may or may not have been added.",
+                    f"slack answered http {response.status_code}, so `:{inline_code(str(name))}:` may or may not have been added.",
                     uncertain=True,
                 )
             if response.status_code != 200:
@@ -615,7 +621,7 @@ async def add_emoji(
 # ------------------------------------------------------------------ log
 def log_line(row: Mapping[str, Any]) -> str:
     who = f"<@{row.get('user_id')}>" if row.get("user_id") else "someone"
-    name = row.get("name") or "?"
+    name = inline_code(str(row.get("name") or "?"))
     kind = "animated emoji" if row.get("animated") else "emoji"
     where = f" in <#{row['channel_id']}>" if row.get("channel_id") else ""
     status = row.get("status")
@@ -624,6 +630,6 @@ def log_line(row: Mapping[str, Any]) -> str:
     if status == "pending":
         return f"`:{name}:` {kind} was being added for {who}{where} (no answer from slack recorded)"
     if status == "unknown":
-        return f"`:{name}:` may have been added for {who}{where}: {row.get('error') or 'no answer from slack'}"
-    reason = str(row.get("error") or "").strip()
+        return f"`:{name}:` may have been added for {who}{where}: {escape_mrkdwn(str(row.get('error') or 'no answer from slack'))}"
+    reason = escape_mrkdwn(str(row.get("error") or "").strip())
     return f"`:{name}:` was not added for {who}{where}: {reason}"

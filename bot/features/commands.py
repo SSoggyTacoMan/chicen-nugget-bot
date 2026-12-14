@@ -36,7 +36,15 @@ from bot.slack_api import (
     user_info,
 )
 from bot.utils import dice
-from bot.utils.text import display_name, escape_mrkdwn, extract_id
+from bot.utils.text import (
+    check_http_url,
+    check_repo_url,
+    display_name,
+    escape_mrkdwn,
+    extract_id,
+    inline_code,
+    redact_error,
+)
 from bot.utils.timeparse import parse_when
 from bot.utils.tz import tzinfo
 
@@ -88,6 +96,22 @@ FREE_TEXT_CONFIG_KEYS = frozenset(
     }
 )
 
+# Settings that hold a single endpoint URL or a URL list. "off" clears them
+# (storing the literal "false" would make request code treat it as a host).
+_URL_CONFIG_KEYS = frozenset(
+    {
+        "ai_router_base_url",
+        "google_redirect_uri",
+        "mac_bridge_url",
+        "repo_url",
+        "watch_urls",
+    }
+)
+
+_CLEAR_WORDS = frozenset(
+    {"none", "off", "false", "no", "disable", "disabled", "0", "clear", "-"}
+)
+
 _background_tasks: set[asyncio.Task] = set()
 
 
@@ -108,7 +132,7 @@ def _private_access(user: str) -> bool:
 HELP = """*{bot}: everything lives under `/nugget`*
 
 *basics*
-• `/nugget` - a random nugget fact
+• `/nugget` - a random nugget fact · `/nugget 8ball <question>` - magic 8-ball
 • `/nugget help` - this message
 • `/nugget accounts` - explain the bot, Boi, your profile, and Jev
 • `/nugget boi [name <new name>]` - owner: show or rename the Boi Slack account
@@ -135,6 +159,11 @@ HELP = """*{bot}: everything lives under `/nugget`*
 • `/nugget mcp [list|add|token|refresh|tools|enable|disable|remove]` - owner: connect MCP servers
 • `/nugget id` - show channel/user ids
 • `/nugget whois @someone`
+
+*fun*
+• `/nugget roll 2d6+3` - dice (`d20`, `4d8-1`) · `/nugget flip` - coin flip
+• `/nugget choose pizza | tacos | sushi` - pick one for you
+• `/nugget poll "lunch?" "pizza" "tacos"` - run a quick poll (`/nugget pollclose <id>` to close)
 
 *welcoming / access*
 • `/nugget access` - request tier 2 access
@@ -165,7 +194,7 @@ HELP = """*{bot}: everything lives under `/nugget`*
 • `/nugget emoji export :peak:` - download a custom emoji as a png (private)
 • `/nugget emoji :peak: --bg white --size 512` - flatten a transparent png
 • `/nugget chats` - your DM chats, one thread each
-• `/nugget chat new [title]` - start a new DM chat
+• `/nugget chat new [title]` (or `/nugget newchat`) - start a new DM chat
 • `/nugget chat use <n>` - switch to an earlier chat
 • `/nugget secret [title]` - unsaved, in-memory chat (web only)
 • `/nugget end [--burn]` - end a secret chat, optionally delete my replies
@@ -202,7 +231,6 @@ HELP = """*{bot}: everything lives under `/nugget`*
 • `/nugget config` - view or change runtime settings (recaps, tier2, admin_channel, welcomer, etc.)
 • `/nugget stats` - admin workspace stats
 • `/nugget digest` - admin: daily digest now
-• `/nugget budget` - admin: today's ai spend and limits
 
 or just DM me / mention me and talk to my AI brain."""
 
@@ -227,11 +255,11 @@ async def cmd_ping(ack, command, client) -> None:
         pass
     elapsed = (time.perf_counter() - started) * 1000
     settings = runtime.settings
-    ai = f"on · `{settings.ai_model}`" if settings.ai_enabled else "off"
+    ai = f"on · `{inline_code(str(settings.ai_model))}`" if settings.ai_enabled else "off"
     await post(
         client,
         command["channel_id"],
-        f":ping_pong: pong - {settings.bot_name} is awake "
+        f":ping_pong: pong - {escape_mrkdwn(settings.bot_name)} is awake "
         f"({elapsed:.0f} ms api round trip, up {format_uptime(runtime.started_at)}). ai: {ai}",
     )
 
@@ -263,11 +291,11 @@ async def cmd_accounts(ack, command, client) -> None:
     lines = [
         "*account architecture*",
         "",
-        f"• *Bot app* — {escape_mrkdwn(settings.bot_name)} (<@{bot_id}>) · `[APP]` · model `{bot_model}`",
+        f"• *Bot app* — {escape_mrkdwn(settings.bot_name)} (<@{bot_id}>) · `[APP]` · model `{inline_code(str(bot_model))}`",
         "  - the public/community face: slash commands, channel mentions, ambient replies, access panels, recaps.",
         "  - Jev decides whether unaddressed channel chatter is worth a reply. Jev is a gate model, not an account.",
         "",
-        f"• *Boi* — {escape_mrkdwn(assistant_name(settings, runtime.db))} (<@{user_id}>) · `[USER]` · model `{assistant_model}`",
+        f"• *Boi* — {escape_mrkdwn(assistant_name(settings, runtime.db))} (<@{user_id}>) · `[USER]` · model `{inline_code(str(assistant_model))}`",
         "  - your personal DM operator: normal user account, typing indicators, reminders, notes, research, CI, code.",
         "  - Boi's own account has no `APP` badge. normal chat replies are delivered by the bot app under Boi's name, so those keep the app badge.",
         "  - Boi DMs and direct mentions do not go through Jev.",
@@ -283,7 +311,7 @@ async def cmd_accounts(ack, command, client) -> None:
         "  - add your own user token with `/nugget setup slack` for a native post; Boi's token can never post as you.",
         "",
         "• *shared brain*: the bot app and Boi use the same code, SQLite memory, notes, tasks, and runtime config.",
-        f"• *welcomer*: {watched} (change with `/nugget config watched_channels #channel`).",
+        f"• *welcomer*: {escape_mrkdwn(watched)} (change with `/nugget config watched_channels #channel`).",
         "",
         "_Bot app for channels and community; Boi in DMs for personal operator work._",
     ]
@@ -407,12 +435,12 @@ async def cmd_id(ack, command, client) -> None:
         f"• user: `{command.get('user_id')}`",
         f"• team: `{command.get('team_id')}`",
         f"• ai allowed here: `{str(settings.ai_allowed(channel)).lower()}`",
-        f"• bot model: `{bot_model}` · Boi model: `{boi_model}`" if settings.ai_enabled else "• ai: `off`",
+        f"• bot model: `{inline_code(str(bot_model))}` · Boi model: `{inline_code(str(boi_model))}`" if settings.ai_enabled else "• ai: `off`",
         f"• welcomer watches here: `{str(watched_here).lower()}`",
         f"• thread helper: `{str(settings.thread_helper).lower()}` · "
         f"ping guard: `{str(settings.usergroup_guard).lower()}`",
-        f"• recaps: `{recap_status}`",
-        f"• timezone: `{settings.timezone}`",
+        f"• recaps: `{inline_code(str(recap_status))}`",
+        f"• timezone: `{inline_code(str(settings.timezone))}`",
     ]
     from bot.features.access import access_channel_id, access_enabled
     if access_enabled():
@@ -432,11 +460,11 @@ async def cmd_whois(ack, command, client) -> None:
         return
     profile = user.get("profile") or {}
     lines = [
-        f"*{display_name(user)}* (<@{user.get('id')}>)",
-        f"• id: `{user.get('id')}`",
-        f"• username: `{user.get('name')}`",
-        f"• title: {profile.get('title') or '-'}",
-        f"• timezone: `{user.get('tz') or '-'}` ({user.get('tz_label') or '-'})",
+        f"*{escape_mrkdwn(display_name(user))}* (<@{user.get('id')}>)",
+        f"• id: `{inline_code(str(user.get('id') or ''))}`",
+        f"• username: `{inline_code(str(user.get('name') or ''))}`",
+        f"• title: {escape_mrkdwn(str(profile.get('title') or '-'))}",
+        f"• timezone: `{inline_code(str(user.get('tz') or '-'))}` ({escape_mrkdwn(str(user.get('tz_label') or '-'))})",
         f"• bot: `{str(user.get('is_bot')).lower()}` · admin: `{str(user.get('is_admin')).lower()}`",
     ]
     await _say(client, command, "\n".join(lines), ephemeral=True)
@@ -459,7 +487,7 @@ async def cmd_emoji(ack, command, client) -> None:
         emoji_export.parse_background(options.background)
     except emoji_export.EmojiExportError as exc:
         await ack()
-        await _say(client, command, str(exc), ephemeral=True)
+        await _say(client, command, escape_mrkdwn(redact_error(str(exc), 200)), ephemeral=True)
         return
     if not options.names:
         await ack()
@@ -498,13 +526,15 @@ async def cmd_emoji(ack, command, client) -> None:
                 reaction_client=runtime.client if not is_dm else None,
             )
         except emoji_export.EmojiExportError as exc:
-            await _say(client, command, f":x: {exc}", ephemeral=not is_dm)
+            await _say(
+                client, command, f":x: {escape_mrkdwn(redact_error(str(exc)))}", ephemeral=not is_dm
+            )
         except Exception:
             logger.exception("emoji export failed for %s", name)
             await _say(
                 client,
                 command,
-                f":x: couldn't export `:{name}:`. check my logs?",
+                f":x: couldn't export `:{inline_code(str(name))}:`. check my logs?",
                 ephemeral=not is_dm,
             )
 
@@ -670,6 +700,14 @@ async def cmd_roll(ack, command, client) -> None:
             ephemeral=True,
         )
         return
+    if notation.lower() in {"coin", "coinflip", "flip", "d2", "1d2"}:
+        side = "heads" if result.total == 1 else "tails"
+        await post(
+            client,
+            command["channel_id"],
+            f"<@{command['user_id']}> flipped a coin: *{side}* :coin:",
+        )
+        return
     await post(
         client,
         command["channel_id"],
@@ -729,11 +767,11 @@ async def cmd_budget(ack, command, client) -> None:
         f"• requests: *{settings.ai_rate_limit_per_minute or 'off'}* per user/min · "
         f"*{settings.ai_global_rate_limit_per_minute or 'off'}* workspace/min",
         f"• context: *{settings.ai_max_context_chars:,}* chars per request",
-        f"• models: `{settings.ai_model}` → `{settings.ai_fallback_model or 'no fallback'}`",
+        f"• models: `{inline_code(str(settings.ai_model))}` → `{inline_code(str(settings.ai_fallback_model or 'no fallback'))}`",
     ]
     router = fallback_provider(settings, runtime.db)
     router_models = (
-        ", ".join(f"`{model}`" for model in router.models)
+        ", ".join(f"`{inline_code(str(model))}`" for model in router.models)
         if router
         else "not configured"
     )
@@ -743,7 +781,7 @@ async def cmd_budget(ack, command, client) -> None:
         router_models = f"{router_models} ({describe_provider(router.provider)})"
         tool_models = [model for model in router.models if router.supports_tools_for(model)]
         router_mode = (
-            " · tools: " + ", ".join(f"`{model}`" for model in tool_models)
+            " · tools: " + ", ".join(f"`{inline_code(str(model))}`" for model in tool_models)
             if tool_models
             else " · tools off"
         )
@@ -762,7 +800,7 @@ async def cmd_budget(ack, command, client) -> None:
         if runtime.settings.ai_gate_enabled:
             jev_models = [m for _, _, m in jev_fallbacks(runtime.settings, runtime.db)]
             lines.append(
-                "• jev fallback: " + ", ".join(f"`{m}`" for m in jev_models)
+                "• jev fallback: " + ", ".join(f"`{inline_code(str(m))}`" for m in jev_models)
                 if jev_models
                 else "• jev fallback: off"
             )
@@ -775,7 +813,7 @@ async def cmd_budget(ack, command, client) -> None:
         lines.append("*your breakdown*")
         for row in rows[:8]:
             lines.append(
-                f"• `{row['kind']}` · `{row['model']}`: {row['calls']} calls · "
+                f"• `{inline_code(str(row['kind']))}` · `{inline_code(str(row['model']))}`: {row['calls']} calls · "
                 f"${row['cost_usd']:.4f}"
             )
 
@@ -1026,14 +1064,14 @@ async def cmd_config(ack, command, client) -> None:
             elif val is not None and k in SENSITIVE_CONFIG_KEYS and not can_read_sensitive:
                 status = "_(owner only)_"
             elif val is not None:
-                status = f"`{val}`"
+                status = f"`{inline_code(str(val))}`"
             else:
                 status = "_(default)_"
             lines.append(f"• *{k}*: {status}")
         if runtime.db and hasattr(runtime.db, "kv_prefix"):
             for ok, ov in runtime.db.kv_prefix("config:recaps:"):
                 cid = ok.removeprefix("config:recaps:")
-                lines.append(f"• *recaps (<#{cid}>)*: `{ov}`")
+                lines.append(f"• *recaps (<#{cid}>)*: `{inline_code(str(ov))}`")
         lines.append("\n_use `/nugget config <key> <value>` or `/nugget config reset <key>`_")
         await _say(client, command, "\n".join(lines), ephemeral=True)
         return
@@ -1045,7 +1083,7 @@ async def cmd_config(ack, command, client) -> None:
         raw_key = parts[1].lower()
         key = key_aliases.get(raw_key, raw_key)
         if key not in known_keys:
-            await _say(client, command, f"unknown setting `{raw_key}`. valid settings: {', '.join(known_keys)}", ephemeral=True)
+            await _say(client, command, f"unknown setting `{inline_code(raw_key)}`. valid settings: {', '.join(known_keys)}", ephemeral=True)
             return
         if (
             key in SENSITIVE_CONFIG_KEYS
@@ -1082,7 +1120,7 @@ async def cmd_config(ack, command, client) -> None:
         raw_key = parts[1].lower()
         key = key_aliases.get(raw_key, raw_key)
         if key not in known_keys:
-            await _say(client, command, f"unknown setting `{raw_key}`. valid settings: {', '.join(known_keys)}", ephemeral=True)
+            await _say(client, command, f"unknown setting `{inline_code(raw_key)}`. valid settings: {', '.join(known_keys)}", ephemeral=True)
             return
         if key in SENSITIVE_CONFIG_KEYS and not _private_access(user):
             await _say(
@@ -1096,7 +1134,7 @@ async def cmd_config(ack, command, client) -> None:
         if val is not None and key in integrations.SECRET_CONFIG_KEYS:
             status = integrations.mask_secret(val)
         else:
-            status = f"`{val}`" if val is not None else "_(default)_"
+            status = f"`{inline_code(str(val))}`" if val is not None else "_(default)_"
         await _say(client, command, f"• *{key}*: {status}", ephemeral=True)
         return
 
@@ -1123,7 +1161,7 @@ async def cmd_config(ack, command, client) -> None:
         if len(raw_val) >= 2 and raw_val[0] == raw_val[-1] and raw_val[0] in "\"'":
             raw_val = raw_val[1:-1].strip()
     if key not in known_keys:
-        await _say(client, command, f"unknown setting `{raw_key}`. valid settings: {', '.join(known_keys)}", ephemeral=True)
+        await _say(client, command, f"unknown setting `{inline_code(raw_key)}`. valid settings: {', '.join(known_keys)}", ephemeral=True)
         return
 
     if key in SENSITIVE_CONFIG_KEYS and not _private_access(user):
@@ -1194,7 +1232,7 @@ async def cmd_config(ack, command, client) -> None:
                 await _say(
                     client,
                     command,
-                    f"could not resolve any channels in `{raw_val}`. "
+                    f"could not resolve any channels in `{inline_code(str(raw_val))}`. "
                     "use channel ids or names like `#welcome`.",
                     ephemeral=True,
                 )
@@ -1228,7 +1266,7 @@ async def cmd_config(ack, command, client) -> None:
                 await _say(
                     client,
                     command,
-                    f"could not resolve any channels in `{raw_val}`. "
+                    f"could not resolve any channels in `{inline_code(str(raw_val))}`. "
                     "use channel ids or names like `#general`, `*` for everywhere, or `off`.",
                     ephemeral=True,
                 )
@@ -1318,7 +1356,7 @@ async def cmd_config(ack, command, client) -> None:
             if unknown or not resolved_auto:
                 # Never replace the list because of a typo: that would quietly
                 # drop every channel already on it.
-                missing = ", ".join(f"`{part}`" for part in unknown) or "nothing"
+                missing = ", ".join(f"`{inline_code(str(part))}`" for part in unknown) or "nothing"
                 await _say(
                     client,
                     command,
@@ -1359,15 +1397,64 @@ async def cmd_config(ack, command, client) -> None:
             models = provider.models if provider else ()
             norm, tool_matches = only_tools_policy(raw_val, models)
             if not tool_matches:
-                configured = ", ".join(f"`{model}`" for model in models) or "none"
+                configured = ", ".join(f"`{inline_code(str(model))}`" for model in models) or "none"
                 await _say(
                     client,
                     command,
-                    f"couldn't match `{raw_val}` to a configured fallback model. "
+                    f"couldn't match `{inline_code(str(raw_val))}` to a configured fallback model. "
                     f"configured: {configured}.",
                     ephemeral=True,
                 )
                 return
+    elif key in {"ai_router_base_url", "mac_bridge_url", "google_redirect_uri"}:
+        # Endpoint URLs get a scheme/host sanity check at set time so a typo
+        # fails here instead of as a cryptic request error (or a key sent to
+        # a non-web scheme). Plain http is fine for the local router; the Mac
+        # bridge and the OAuth redirect allow it on loopback only.
+        if val_lower in _CLEAR_WORDS:
+            norm = ""
+        else:
+            err = check_http_url(
+                raw_val,
+                http_loopback_only=key in {"mac_bridge_url", "google_redirect_uri"},
+            )
+            if err:
+                await _say(client, command, f"`{key}` {err}.", ephemeral=True)
+                return
+            norm = raw_val.strip()
+    elif key == "watch_urls":
+        if val_lower in _CLEAR_WORDS:
+            norm = ""
+        else:
+            urls: list[str] = []
+            bad = ""
+            for token in re.split(r"[,\s]+", raw_val):
+                if not token:
+                    continue
+                err = check_http_url(token, https_only=True)
+                if err:
+                    bad = f"`{inline_code(str(token))}` {err}"
+                    break
+                if token not in urls:
+                    urls.append(token)
+            if bad:
+                await _say(
+                    client,
+                    command,
+                    f"`watch_urls`: {bad}. use comma-separated https links.",
+                    ephemeral=True,
+                )
+                return
+            norm = ",".join(urls)
+    elif key == "repo_url":
+        if val_lower in _CLEAR_WORDS:
+            norm = ""
+        else:
+            err = check_repo_url(raw_val)
+            if err:
+                await _say(client, command, f"`repo_url` {err}.", ephemeral=True)
+                return
+            norm = raw_val.strip()
     elif key in FREE_TEXT_CONFIG_KEYS:
         # Free-text settings: "off" means clear, not the word "false".
         norm = (
@@ -1455,7 +1542,7 @@ async def cmd_config(ack, command, client) -> None:
         return
 
     if key == "ai_router_model_tools" and tool_matches:
-        names = ", ".join(f"`{model}`" for model in tool_matches)
+        names = ", ".join(f"`{inline_code(str(model))}`" for model in tool_matches)
         await _say(
             client,
             command,
@@ -1482,7 +1569,7 @@ async def cmd_config(ack, command, client) -> None:
         await _say(
             client,
             command,
-            f":white_check_mark: *{key}* set to `{norm}`. it applies to new turns.",
+            f":white_check_mark: *{key}* set to `{inline_code(str(norm))}`. it applies to new turns.",
             ephemeral=True,
         )
         return
@@ -1520,7 +1607,14 @@ async def cmd_config(ack, command, client) -> None:
         await _say(client, command, ":white_check_mark: daily digest enabled.", ephemeral=True)
         return
 
-    await _say(client, command, f":white_check_mark: updated *{key}* to `{norm}`.", ephemeral=True)
+    if key in _URL_CONFIG_KEYS:
+        if norm:
+            await _say(client, command, f":white_check_mark: *{key}* set to `{inline_code(str(norm))}`.", ephemeral=True)
+        else:
+            await _say(client, command, f":white_check_mark: *{key}* cleared; back to the default.", ephemeral=True)
+        return
+
+    await _say(client, command, f":white_check_mark: updated *{key}* to `{inline_code(str(norm))}`.", ephemeral=True)
 
 
 async def cmd_imageaccess(ack, command, client) -> None:
@@ -1595,7 +1689,8 @@ async def cmd_todo(ack, command, client) -> None:
         lines = [f"*your tasks ({'all' if show_all else 'pending'}):*"]
         for t in tasks:
             box = ":white_check_mark:" if t["done"] else ":white_square:"
-            title = f"~{t['title']}~" if t["done"] else t["title"]
+            title = escape_mrkdwn(str(t["title"]))
+            title = f"~{title}~" if t["done"] else title
             lines.append(f"{box} `#{t['id']}` {title}")
         lines.append("\n_use `/nugget todo add <text>`, `/nugget todo done <id>`, `/nugget todo rm <id>`_")
         await _say(client, command, "\n".join(lines), ephemeral=True)
@@ -1606,7 +1701,15 @@ async def cmd_todo(ack, command, client) -> None:
             await _say(client, command, "usage: `/nugget todo add <task description>`", ephemeral=True)
             return
         task_id = runtime.db.add_task(user, arg) if runtime.db else 0
-        await _say(client, command, f":white_check_mark: added task `#{task_id}`: {arg}", ephemeral=True)
+        if not task_id:
+            await _say(
+                client,
+                command,
+                "you have 200 pending tasks already. finish or remove some first (`/nugget todo clear`).",
+                ephemeral=True,
+            )
+            return
+        await _say(client, command, f":white_check_mark: added task `#{task_id}`: {inline_code(arg)}", ephemeral=True)
         return
 
     if sub in {"done", "complete", "check", "finish", "x"}:
@@ -1655,7 +1758,7 @@ async def cmd_todo(ack, command, client) -> None:
 
     # Treat bare `/nugget todo buy milk` as adding a task directly
     task_id = runtime.db.add_task(user, text) if runtime.db else 0
-    await _say(client, command, f":white_check_mark: added task `#{task_id}`: {text}", ephemeral=True)
+    await _say(client, command, f":white_check_mark: added task `#{task_id}`: {inline_code(text)}", ephemeral=True)
 
 
 # ------------------------------------------------------------------- helpers
@@ -1691,7 +1794,7 @@ async def cmd_memory(ack, command, client) -> None:
         await _say(
             client,
             command,
-            f"semantic memory: *{state}* · model `{index.model or 'none'}` · `{count}` turns indexed",
+            f"semantic memory: *{state}* · model `{inline_code(str(index.model or 'none'))}` · `{count}` turns indexed",
             ephemeral=True,
         )
         return
@@ -1723,11 +1826,11 @@ async def cmd_memory(ack, command, client) -> None:
         if not results:
             await _say(client, command, "nothing matching that in semantic memory.", ephemeral=True)
             return
-        lines = [f"*memory matches for* `{arg}`"]
+        lines = [f"*memory matches for* `{inline_code(arg)}`"]
         for item in results:
             lines.append(
-                f"- `{float(item.get('score') or 0):.2f}` {str(item.get('conversation') or '')[:40]}: "
-                f"{(item.get('text') or '')[:180]}"
+                f"- `{float(item.get('score') or 0):.2f}` {inline_code(str(item.get('conversation') or '')[:40])}: "
+                f"{inline_code(str(item.get('text') or '')[:180])}"
             )
         await _say(client, command, "\n".join(lines), ephemeral=True)
         return
@@ -1773,7 +1876,14 @@ async def cmd_storage(ack, command, client) -> None:
             f"\n• workflow rows: {result['reminders']} reminders, "
             f"{result['scheduled_tasks']} scheduled tasks, "
             f"{result['pending_actions']} approvals, "
-            f"{result['anchor_proposals']} anchor proposals"
+            f"{result['anchor_proposals']} anchor proposals, "
+            f"{result['expired_bans']} expired bans, "
+            f"{result['kv_keys']} old kv keys"
+            f"\n• misc rows: {result['feedback']} feedback, {result['notes']} notes, "
+            f"{result['member_events']} member events, {result['message_counts']} message counts, "
+            f"{result['bot_threads']} bot threads, {result['closed_polls']} closed polls, "
+            f"{result['emoji_uploads']} emoji uploads, {result['usage_rows']} usage rows, "
+            f"{result['access_requests']} access requests, {result['ping_police']} ping rows"
         )
     else:
         report += "\n_`/nugget storage prune` to clear old history and stale sandboxes now_"
@@ -1781,6 +1891,9 @@ async def cmd_storage(ack, command, client) -> None:
 
 
 async def _say(client, command: dict[str, Any], text: str, *, ephemeral: bool = True) -> None:
+    # post/post_ephemeral split oversized text into labeled Slack-sized
+    # chunks centrally, so long output (help, config list, ...) needs no
+    # special handling here.
     if ephemeral:
         await post_ephemeral(client, command["channel_id"], command["user_id"], text)
     else:

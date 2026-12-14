@@ -73,6 +73,13 @@ def test_watcher_config_reads_overrides_and_clamps_values(tmp_path):
         assert config["email_limit"] == 10
         assert config["urls"] == ("https://a.example", "https://b.example")
         assert config["url_timeout"] == 5
+
+        # the URL list is capped so one config value can't become a request storm
+        many = ",".join(f"https://u{i}.example" for i in range(100))
+        db.kv_set("config:watch_urls", many + "," + "x" * 3000)
+        config = watchers.watcher_config()
+        assert len(config["urls"]) == 25
+        assert all(len(url) <= 2000 for url in config["urls"])
     finally:
         runtime.db, runtime.settings = old
 
@@ -258,11 +265,20 @@ def test_notify_requires_owner_quiet_and_proactive_permission(tmp_path, monkeypa
         runtime.db, runtime.settings, runtime.client = old
 
 
-def test_url_up_checks_the_status_code(monkeypatch):
-    class Response:
-        status_code = 204
+def test_url_up_checks_the_status_code_without_reading_the_body(monkeypatch):
+    class StreamResp:
+        def __init__(self, status_code):
+            self.status_code = status_code
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
 
     class FakeHttp:
+        status_code = 204
+
         def __init__(self, *args, **kwargs):
             pass
 
@@ -272,21 +288,23 @@ def test_url_up_checks_the_status_code(monkeypatch):
         async def __aexit__(self, *args):
             return False
 
-        async def get(self, url):
-            return Response()
+        def stream(self, method, url):
+            return StreamResp(self.status_code)
+
+        def get(self, url):
+            raise AssertionError("status check must not download the body")
 
     monkeypatch.setattr(watchers.httpx, "AsyncClient", FakeHttp)
     assert asyncio.run(watchers._url_up("https://example.com", 5)) is True
 
     class BadHttp(FakeHttp):
-        async def get(self, url):
-            return SimpleNamespace(status_code=500)
+        status_code = 500
 
     monkeypatch.setattr(watchers.httpx, "AsyncClient", BadHttp)
     assert asyncio.run(watchers._url_up("https://example.com", 5)) is False
 
     class BrokenHttp(FakeHttp):
-        async def get(self, url):
+        def stream(self, method, url):
             raise RuntimeError("offline")
 
     monkeypatch.setattr(watchers.httpx, "AsyncClient", BrokenHttp)

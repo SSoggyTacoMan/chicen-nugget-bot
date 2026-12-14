@@ -18,6 +18,7 @@ from bot.config import Settings
 from bot.db import Database
 from bot.integrations import owner_token_config
 from bot.runtime import runtime
+from bot.utils.text import redact_error
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +93,9 @@ async def validate_owner_token(
     try:
         auth = await client.auth_test()
     except Exception as exc:  # noqa: BLE001
-        return OwnerPostingResult(error=f"Slack rejected the owner token: {exc}")
+        return OwnerPostingResult(
+            error=f"Slack rejected the owner token: {redact_error(str(exc), 160)}"
+        )
 
     user_id = str(auth.get("user_id") or "")
     if not user_id or user_id != settings.owner_user_id:

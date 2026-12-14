@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 
 from bot.runtime import runtime
+from bot.slack_api import fetch_json_capped
 
 logger = logging.getLogger(__name__)
 
@@ -43,12 +44,15 @@ def home_location() -> str:
 async def _place(location: str) -> dict[str, Any] | None:
     try:
         async with httpx.AsyncClient(timeout=10, headers={"User-Agent": "chicen-nugget-bot"}) as http:
-            response = await http.get(
+            status, payload = await fetch_json_capped(
+                http,
                 "https://geocoding-api.open-meteo.com/v1/search",
                 params={"name": location, "count": 1, "language": "en", "format": "json"},
             )
-            response.raise_for_status()
-            results = (response.json() or {}).get("results") or []
+            if status != 200 or not isinstance(payload, dict):
+                logger.warning("weather geocode http %s", status)
+                return None
+            results = payload.get("results") or []
     except Exception:  # noqa: BLE001
         logger.warning("weather geocode failed", exc_info=True)
         return None
@@ -64,7 +68,8 @@ async def current(location: str | None = None) -> dict[str, Any] | None:
         return None
     try:
         async with httpx.AsyncClient(timeout=10, headers={"User-Agent": "chicen-nugget-bot"}) as http:
-            response = await http.get(
+            status, data = await fetch_json_capped(
+                http,
                 "https://api.open-meteo.com/v1/forecast",
                 params={
                     "latitude": place["latitude"],
@@ -75,8 +80,9 @@ async def current(location: str | None = None) -> dict[str, Any] | None:
                     "forecast_days": 1,
                 },
             )
-            response.raise_for_status()
-            data = response.json()
+            if status != 200 or not isinstance(data, dict):
+                logger.warning("weather forecast http %s", status)
+                return None
     except Exception:  # noqa: BLE001
         logger.warning("weather forecast failed", exc_info=True)
         return None

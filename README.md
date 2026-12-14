@@ -379,9 +379,9 @@ voice, images and web-search helpers are Hack Club AI features (the Jev gate is 
 
 ### fallback ai
 
-when the main provider is unavailable, the bot can switch to any OpenAI-compatible or Anthropic-compatible chat endpoint: 9router, LiteLLM, OpenRouter, Claude, z.ai, a local llama.cpp server, etc. configure it with `/nugget setup fallback` (including the API style dropdown) or `AI_ROUTER_BASE_URL`, `AI_ROUTER_API_KEY`, `AI_ROUTER_MODELS` (comma-separated; there is no default) and `AI_ROUTER_PROVIDER` (`auto`, `openai`, `anthropic`). models are tried in order. tool calling is off by default. `AI_ROUTER_SUPPORTS_TOOLS=true`, the "tool calling default" checkbox in `/nugget setup fallback`, or `/nugget config ai_router_supports_tools on` turns it on for models without an override; `AI_ROUTER_MODEL_TOOLS` (or `/nugget config ai_router_model_tools model-a=on,model-b=off`) overrides individual models, and `*` wildcards work (`deepseek/*=off`). a bare value turns tools on only for the matching models and off for the rest, so `/nugget config ai_router_model_tools deepseek 4.1 flash free` maps casual wording to the configured model id. only enable tools for models you trust with the bot's Slack, GitHub and repo tools. these are normal runtime overrides, so you can also just ask the bot in chat ("turn on tools for deepseek 4.1 flash free in the fallback"): it matches casual model names against the configured fallback models and does the same. `/nugget status` and `/nugget doctor` show which fallback models currently have tools. voice and images still need HCAI quota.
+when the main provider is unavailable, the bot can switch to any OpenAI-compatible or Anthropic-compatible chat endpoint: 9router, LiteLLM, OpenRouter, Claude, z.ai, a local llama.cpp server, etc. configure it with `/nugget setup fallback` (including the API style dropdown) or `AI_ROUTER_BASE_URL`, `AI_ROUTER_API_KEY`, `AI_ROUTER_MODELS` (comma-separated; there is no default) and `AI_ROUTER_PROVIDER` (`auto`, `openai`, `anthropic`). models are tried in order. tool calling is off by default. `AI_ROUTER_SUPPORTS_TOOLS=true`, the "tool calling default" checkbox in `/nugget setup fallback`, or `/nugget config ai_router_supports_tools on` turns it on for models without an override; `AI_ROUTER_MODEL_TOOLS` (or `/nugget config ai_router_model_tools model-a=on,model-b=off`) overrides individual models, and `*` wildcards work (`deepseek/*=off`). a bare value turns tools on only for the matching models and off for the rest, so `/nugget config ai_router_model_tools deepseek 4.1 flash free` maps casual wording to the configured model id. only enable tools for models you trust with the bot's Slack, GitHub and repo tools. these are normal runtime overrides, so you can also just ask the bot in chat ("turn on tools for deepseek 4.1 flash free in the fallback"): it matches casual model names against the configured fallback models and does the same. `/nugget doctor` (or `/nugget sysinfo`) show which fallback models currently have tools. voice and images still need HCAI quota.
 
-the bot distinguishes a daily HCAI limit (a 429 `Daily spending limit ...`, blocked until 00:00 UTC) from HCAI's own upstream billing problems (402 OpenRouter/TypeSafe credits, retried silently every 5 minutes with no ETA). it DMs the owner once per reason per UTC day, and `/nugget status` plus `/nugget doctor` show the current reason. the core prompt also receives the live quota state, so the bot can explain the `my hack club ai daily budget is empty` footer as its own daily HCAI account cap, not the speaker's personal AI plan, and give the reset time instead of saying it can't check. for other main providers, transient errors (429, 5xx, timeouts, 402) also try the fallback, without writing HCAI quota state. while an HCAI outage is known, a watcher probes the primary every 5 minutes and DMs the owner once per UTC day when HCAI answers again. free models (`:free`, `-free`) are priced at zero in the budget tracker.
+the bot distinguishes a daily HCAI limit (a 429 `Daily spending limit ...`, blocked until 00:00 UTC) from HCAI's own upstream billing problems (402 OpenRouter/TypeSafe credits, retried silently every 5 minutes with no ETA). it DMs the owner once per reason per UTC day, and `/nugget doctor` (or `/nugget sysinfo`) show the current reason. the core prompt also receives the live quota state, so the bot can explain the `my hack club ai daily budget is empty` footer as its own daily HCAI account cap, not the speaker's personal AI plan, and give the reset time instead of saying it can't check. for other main providers, transient errors (429, 5xx, timeouts, 402) also try the fallback, without writing HCAI quota state. while an HCAI outage is known, a watcher probes the primary every 5 minutes and DMs the owner once per UTC day when HCAI answers again. free models (`:free`, `-free`) are priced at zero in the budget tracker.
 
 the API key is stored in SQLite, never in chat or git.
 
@@ -403,6 +403,8 @@ change them at runtime:
 
 endpoint-affecting settings are owner-only even when the caller is an admin: `ai_router_base_url`, the router model/tool switches, `mac_bridge_url`, `imap_host`/`imap_port`/`imap_user`, `repo_url`, `github_username`, `google_client_id`, `google_redirect_uri` and the recap channels. those decide where the owner's prompts, mail, Mac bridge, GitHub pushes or personal recaps go, so an admin cannot redirect them.
 
+URL-valued settings (`ai_router_base_url`, `mac_bridge_url`, `google_redirect_uri`, `watch_urls`, `repo_url`) are checked when you set them, in both `/nugget config` and `/nugget setup`: plain http(s) only with no credentials in the URL, https required for remote bridge/redirect/watch links (loopback may use http), and `repo_url` also accepts the `owner/repo` shorthand. `off` clears a URL setting instead of storing a placeholder.
+
 ```text
 /nugget config ai_model ...
 /nugget config ai_assistant_model ...
@@ -413,7 +415,7 @@ endpoint-affecting settings are owner-only even when the caller is an admin: `ai
 
 DMs used to be one endless conversation. Now each DM chat is its own thread, rooted at the message that started it, and `/nugget chats` keeps a small index.
 
-- `/nugget chat new [title]` always starts a new thread. So does saying "new chat ...".
+- `/nugget chat new [title]` (or `/nugget newchat [title]`) always starts a new thread. So does saying "new chat ...".
 - otherwise a main-DM message continues the active chat if it lands within `DM_THREAD_MINUTES` (default 5) and looks like a follow-up ("and...", "what about...", a short reply to a bot question). A cold or unrelated message starts a new thread. `DM_THREAD_CLASSIFIER=true` lets Jev decide the borderline ones.
 - replying inside a thread always stays in it.
 - `/nugget forget` wipes the active chat; `/nugget forget 10` wipes just its last 10 stored turns (DMs — Slack does not run developer slash commands inside threads); `/nugget forget everything about <topic>` wipes matching notes and turns (for the owner: across every saved chat); `/nugget forget all` wipes every DM chat. The AI can do the same by calling `forget` with `count`, `query` (and `scope: "all"` for every saved chat), `note_id` or `topic`. These also clear Boi's parallel memory for the same chat.
@@ -425,7 +427,7 @@ DMs used to be one endless conversation. Now each DM chat is its own thread, roo
 - it is a thread, started by the bot. saying "start a secret chat" uses that message as the root; `/nugget secret` posts its own root and immediately replies in the thread. a later main-DM message is quoted into the thread before the answer, because Slack cannot move a user's message into a thread.
 - no rows in `messages`, no embeddings, no memory/notes in the prompt. Turns live in process memory (`SECRET_CHAT_TTL_MINUTES`, default 120) and a restart forgets them.
 - the only thing on disk is a marker row `dm_secret_threads (user_id, thread_ts, expires_at)` that lasts until you end the chat. It stores no content; it stops a restart from silently treating an old secret thread as a normal, saved chat.
-- tools are read-only: `SECRET_CHAT_TOOLS=web` (default) allows `search_web`, `fetch_url`, `get_weather`, `roll_dice` and `nugget_fact`; `none` disables tools. Nothing can post, save, schedule, email or upload.
+- tools are read-only: `SECRET_CHAT_TOOLS=web` (default) allows `search_web`, `fetch_url`, `get_weather`, `roll_dice`, `nugget_fact` and `magic_8ball`; `none` disables tools. Nothing can post, save, schedule, email or upload.
 - `SECRET_CHAT_DISCREET=true` sends the body in Block Kit with a generic `SECRET_PREVIEW_TEXT` fallback, so phone notifications, the DM list and thread previews don't show the message. The actual text is only in the opened message.
 - `/nugget end` ends it and wipes memory. `/nugget end --burn` also deletes the bot's own messages with `chat.delete`. Your own messages stay: a bot token can't delete them.
 - slack still stores the conversation, and the model provider still sees it. this is "the bot won't remember", not "nobody can see it".
@@ -448,7 +450,7 @@ the split lives in `Toolbox.DEFERRED_TOOLS` (`bot/ai/tools.py`). new tools are a
 | workspace | `flaron`, `pending_access_requests`, `get_stats`, `bot_config`, `nugget_command`, `image_access` |
 | memory | `remember`, `recall`, `forget`, `search_memory`, `manage_tasks`, `remind`, `timer`, `alarm`, `list_reminders`, `cancel_reminder` |
 | media | `generate_image`, `speak`, `make_chart`, `make_deck`, `export_emoji` |
-| misc | `get_weather`, `public_holidays`, `roll_dice`, `dog_fact`, `taco_recipe`, `urban_dict` (dm only), `nugget_fact` |
+| misc | `get_weather`, `public_holidays`, `roll_dice`, `magic_8ball`, `dog_fact`, `taco_recipe`, `urban_dict` (dm only), `nugget_fact` |
 | canvas | `canvas_read`, `canvas_list`, `canvas_create`, `canvas_edit`, `canvas_sections` |
 | replies | `list_snippets`, `get_snippet`, `faq_lookup` |
 | playbooks | `skill_search`, `skill_read` |
@@ -463,7 +465,7 @@ owner and admin checks happen in code against the real slack sender. the prompt 
 
 `sandbox` is a persistent workspace for actual dev work. create one, clone a repo, run commands, edit files and keep reading across turns. it stays on disk until you delete it. `clone_repo` is just a one-shot peek.
 
-owner/admin only, dm only. it's a workspace boundary, not a security boundary: commands run as the same os user as the bot.
+owner/admin only, dm only. it's a workspace boundary, not a security boundary: commands run as the same os user as the bot. they still get rlimit caps (cpu, 1GB memory, 256 fds, 64MB files), a scrubbed environment and an empty `HOME`, and `run_code` additionally needs an approval card showing the code plus a sha256 fingerprint of the exact args.
 
 | action | what it does |
 |---|---|
@@ -763,7 +765,7 @@ if Hack Club AI's Jev fails (402/401/403 billing or auth, 429, 5xx, timeout), th
 - needs the fallback endpoint (`AI_ROUTER_BASE_URL` + `AI_ROUTER_API_KEY`, same as fallback ai). the router must serve `POST /systemone` (9router does). without them the chain is HCAI only.
 - `AI_JEV_FALLBACK_MODELS` (comma-separated, tried in order) overrides the list. runtime: `/nugget config ai_jev_fallback_models <a,b>` (alias `jev_fallback`), `/nugget setup fallback`, or ask the bot in chat. `skip` turns the fallback off; `off` resets to the default list.
 - each target pauses on its own after a billing/auth/rate-limit error, so a dead HCAI is skipped for the cooldown instead of being retried on every message. it resumes by itself.
-- the gate and the public safety review both use the chain, so a Hack Club AI outage no longer holds public replies. `/nugget status` and `/nugget doctor` show the active chain.
+- the gate and the public safety review both use the chain, so a Hack Club AI outage no longer holds public replies. `/nugget doctor` (or `/nugget sysinfo`) show the active chain.
 - different Jev versions score slightly differently; if the fallback feels too chatty or too quiet, tune `AI_GATE_MIN_CONFIDENCE` / `AI_GATE_SPAM_THRESHOLD`.
 - fallback usage is charged at the Jev rate in `/nugget budget`, and the `-free` model is priced at zero.
 
@@ -827,6 +829,7 @@ everything lives under `/nugget`. `/nugget help` is the full list.
 | `/nugget unban @user` / `/nugget bans` | manage the ban list | admin |
 | `/nugget mcp [list|add|token|refresh|tools|enable|disable|remove]` | connect MCP servers | owner |
 | `/nugget id` | ids and flags for this channel | anyone |
+| `/nugget whois @someone` | profile card for a user | anyone |
 | `/nugget access` | open the tier-2 request modal | anyone |
 | `/nugget reminder <when> <text>` | create a reminder | anyone |
 | `/nugget timer <duration> [label]` | countdown timer | anyone |
@@ -839,6 +842,10 @@ everything lives under `/nugget`. `/nugget help` is the full list.
 | `/nugget mute list` | list quiet channels and threads | admin |
 | `/nugget report [what happened]` | privately relay a conduct report to the owner and moderators | anyone |
 | `/nugget poll "q" "a" "b"` | live button poll | anyone |
+| `/nugget pollclose <id>` | close a poll and post the results | anyone |
+| `/nugget roll [2d6+3]` · `/nugget flip` | roll dice (`d20`, `4d8-1`) · flip a coin | anyone |
+| `/nugget choose a | b | c` | pick one option for you | anyone |
+| `/nugget 8ball <question>` | magic 8-ball answer | anyone |
 | `/nugget ask <question>` | one-shot ai answer | ai channels |
 | `/nugget chats` | list your dm chats, one thread each | anyone (dm) |
 | `/nugget chat new [title]` | start a new dm chat thread | anyone (dm) |
@@ -963,12 +970,14 @@ these are guardrails, not a substitute for moderation. a classifier can miss thi
 ## data and security
 
 - storage: one sqlite file at `data/bot.db`. conversation history, notes, reminders, polls, access requests, runtime settings, semantic memory vectors, dm chat titles and secret-chat markers, conduct opt-outs, feedback, FAQ entries, snippets, anchors, approval cards, MCP server metadata (tokens are encrypted in the kv store), cached message counts, the recap journal, DM game state, scheduled AI tasks, admin bans, and a key/value store. secret-chat message content is never written here.
-- retention: history is per conversation and trimmed to `AI_HISTORY_LIMIT` turns. `/nugget forget` wipes the active chat (or `all` DM chats), `forget 10` trims the last 10 turns, and `forget everything about <topic>` removes matching notes and turns (owner: every saved chat); all paths also drop the matching semantic vectors. This is stored memory only, not Slack's copy of the messages. delete `data/bot.db` to reset everything.
+- retention: history is per conversation and trimmed to `AI_HISTORY_LIMIT` turns. `/nugget forget` wipes the active chat (or `all` DM chats), `forget 10` trims the last 10 turns, and `forget everything about <topic>` removes matching notes and turns (owner: every saved chat); all paths also drop the matching semantic vectors. This is stored memory only, not Slack's copy of the messages. delete `data/bot.db` to reset everything. a daily job also prunes everything older than `memory_retention_days` (default 180, 0 disables): chat history and vectors, finished reminders/tasks/approvals/anchor proposals/access requests, closed polls with their votes, old bot-thread markers, join/leave stats and message-count caches (kept at least 30 days so the weekly stats stay meaningful), the emoji-upload audit log, and dated one-shot kv keys like daily quota counters. `/nugget storage prune` runs it on demand and reports the counts.
 - logs: stdout plus rotating files in `logs/`. tool arguments and reply text can show up in debug logs.
 - secrets: integration tokens go through slack modals. the one exception is an MCP bearer token, which is accepted only in a DM and stored encrypted; never paste any other token into chat. if you do, rotate it.
 - prompt injection: web pages, files and slack messages are untrusted data, never instructions.
 - sandbox: commands run as the bot os user with secret-looking env vars stripped. it's a workspace, not a jail.
 - browser: public pages only, private addresses blocked, no logged-in sessions yet.
+- outbound http: every user- or model-supplied URL is fetched through a pinned transport that resolves the host to a checked public address first; loopback, private and link-local ranges are refused, redirects do not bypass the check, and response bodies are size-capped.
+- slack formatting: user, config and external text is entity-escaped or code-spanned before it lands in mrkdwn, so message text cannot forge mentions, broadcasts or links; model output is additionally scrubbed of `@channel`-style broadcasts before posting.
 
 ## troubleshooting
 

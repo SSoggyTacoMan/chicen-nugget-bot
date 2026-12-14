@@ -58,6 +58,11 @@ class FallbackProvider:
         return self.supports_tools
 
 
+# A pasted list can name dozens of models; each fallback model is a sequential
+# API attempt inside one turn, so the chain is capped.
+MAX_MODELS = 8
+
+
 def parse_models(value: str | None) -> tuple[str, ...]:
     """Accept comma or newline separated models, preserving order."""
     if not value:
@@ -65,9 +70,11 @@ def parse_models(value: str | None) -> tuple[str, ...]:
     parts = re.split(r"[,\n]+", value)
     models: list[str] = []
     for part in parts:
-        model = part.strip()
+        model = part.strip()[:200]
         if model and model not in models:
             models.append(model)
+            if len(models) >= MAX_MODELS:
+                break
     return tuple(models)
 
 

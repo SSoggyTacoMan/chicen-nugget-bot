@@ -47,8 +47,8 @@ from bot.config import Settings
 from bot.db import Database
 from bot.identity import assistant_name
 from bot.runtime import runtime
-from bot.slack_api import channel_info, user_info
-from bot.utils.text import display_name, format_mrkdwn
+from bot.slack_api import channel_info, post, user_info
+from bot.utils.text import display_name, format_mrkdwn, inline_code, redact_error
 from bot.utils.tz import tzinfo
 
 logger = logging.getLogger(__name__)
@@ -203,12 +203,6 @@ def _empty_from_length(response: Any) -> bool:
     return str(getattr(choice, "finish_reason", "") or "") == "length"
 
 
-def is_quota_error(exc: Exception) -> bool:
-    """Backward-compatible wrapper for the quota classifier."""
-
-    return bool(classify_quota_error(exc))
-
-
 # Backstop for the prompt's own self-veto: catches the bot describing *its own*
 # setup in a public channel. General tech words (anthropic, oauth, ssh, api key,
 # .env, token...) are normal coding-help vocabulary and only count when the bot
@@ -276,25 +270,6 @@ def _log_prompt_cache(model: str, usage: Any, prompt_tokens: int) -> None:
         written if written is not None else "n/a",
         prompt_tokens,
     )
-
-
-_SECRETISH = re.compile(
-    r"(?:sk|pk|rk|xox[a-z]|ghp|gho|hcai)[-_][A-Za-z0-9_-]{8,}"
-    r"|Bearer\s+\S+"
-    r"|[A-Za-z0-9_-]{32,}",
-    re.IGNORECASE,
-)
-
-
-def redact_error(text: str, limit: int = 200) -> str:
-    """One short line of a provider error, with anything key-shaped removed.
-
-    Provider errors sometimes echo the request (URL, headers, a key prefix), so
-    this runs before an error reaches Slack or the log.
-    """
-    line = " ".join(str(text or "").split()).replace("`", "'")
-    line = _SECRETISH.sub("[redacted]", line)
-    return line if len(line) <= limit else line[: limit - 1] + "…"
 
 
 _IMAGE_ERROR_PHRASES = (
@@ -1163,9 +1138,9 @@ class Agent:
         try:
             opened = await client.conversations_open(users=user_id)
             channel = (opened.get("channel") or {}).get("id") or user_id
-            await client.chat_postMessage(
-                channel=channel, text=text, unfurl_links=False, unfurl_media=False
-            )
+            delivered = await post(client, channel, text, unfurl_links=False)
+            if delivered is None:
+                return False
         except Exception as exc:  # noqa: BLE001 - fall back to the plain veto line
             logger.warning("public veto: dm to %s failed: %s", user_id, exc)
             return False
@@ -1358,12 +1333,12 @@ class Agent:
         if self.db.kv_get(key):
             return
         self.db.kv_set(key, "1")
-        models = ", ".join(f"`{model}`" for model in provider.models)
+        models = ", ".join(f"`{inline_code(str(model))}`" for model in provider.models)
         tool_models = [
             model for model in provider.models if provider.supports_tools_for(model)
         ]
         tool_note = (
-            "tool use is on for " + ", ".join(f"`{model}`" for model in tool_models)
+            "tool use is on for " + ", ".join(f"`{inline_code(str(model))}`" for model in tool_models)
             if tool_models
             else "tool use is off"
         )
@@ -1510,7 +1485,7 @@ class Agent:
                                 "context you already have. Do not claim to use tools. You "
                                 "cannot inspect the repository, commit log, or live status; "
                                 "do not claim or imply that you did. Configured fallback "
-                                f"models: {', '.join(f'`{item}`' for item in provider_models)}. "
+                                f"models: {', '.join(f'`{inline_code(str(item))}`' for item in provider_models)}. "
                                 "If the owner asks to change tool access for one, tell them "
                                 "to run `/nugget config ai_router_model_tools <model>` with a "
                                 "bare model name; that turns tools on only for that model."

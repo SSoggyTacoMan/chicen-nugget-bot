@@ -707,3 +707,140 @@ def test_bot_config_supports_ping_only_and_ambient_whitelist():
         db.kv_set.assert_any_call("config:ambient_ai", "true")
 
     asyncio.run(run())
+
+
+def test_help_output_is_chunked_within_slacks_text_limit():
+    """HELP exceeds one Slack message; _say hands it to post_ephemeral whole
+    and slack_api splits it into labeled chunks (covered in
+    test_slack_api_retry.py::test_post_ephemeral_splits_oversized_text)."""
+    from unittest.mock import patch
+
+    from bot.features.commands import HELP, cmd_help
+    from bot.utils.text import MAX_SLACK_TEXT
+
+    assert len(HELP) > MAX_SLACK_TEXT  # otherwise this test guards nothing
+
+    posted = []
+
+    async def fake_ephemeral(client, channel, user, text, **kwargs):
+        posted.append(text)
+        return True
+
+    async def run():
+        with patch("bot.features.commands.post_ephemeral", new=fake_ephemeral):
+            await cmd_help(
+                AsyncMock(),
+                {"channel_id": "C1", "user_id": "U1", "text": ""},
+                AsyncMock(),
+            )
+
+    asyncio.run(run())
+    # one handoff of the formatted help; the central chunker does the split
+    assert len(posted) == 1
+    assert "`/nugget roll 2d6+3`" in posted[0]
+    assert "`/nugget choose" in posted[0]
+
+
+def test_roll_coin_renders_heads_or_tails():
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+
+    from bot.features import commands
+
+    posted = []
+
+    async def fake_post(client, channel, text, **kw):
+        posted.append(text)
+        return {"ok": True, "ts": "1.0"}
+
+    async def fake_say(client, command, text, **kw):
+        posted.append(text)
+
+    class R:
+        notation = "d2"
+        total = 1
+        breakdown = "[1]"
+
+    with patch.object(commands, "post", new=fake_post), patch.object(
+        commands, "_say", new=fake_say
+    ), patch.object(commands.dice, "roll", return_value=R()):
+        asyncio.run(
+            commands.cmd_roll(
+                AsyncMock(), {"channel_id": "C1", "user_id": "U1", "text": "coin"}, AsyncMock()
+            )
+        )
+    assert "flipped a coin: *heads*" in posted[-1]
+
+
+def test_router_has_flip_alias():
+    from bot.features import router
+
+    handler, rest = router.resolve("flip")
+    assert handler is not None
+    handler, rest = router.resolve("coinflip")
+    assert handler is not None
+
+
+def test_whois_escapes_profile_fields(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+
+    from bot.features import commands
+
+    user = {
+        "id": "U1",
+        "name": "evil",
+        "tz": "Europe/Berlin",
+        "tz_label": "CET <!channel>",
+        "is_bot": False,
+        "is_admin": False,
+        "profile": {"display_name": "bad <@U999>", "title": "dev <!here>"},
+    }
+    said = []
+
+    async def fake_say(client, command, text, **kw):
+        said.append(text)
+
+    with patch.object(commands, "user_info", new=AsyncMock(return_value=user)), patch.object(
+        commands, "_say", new=fake_say
+    ):
+        asyncio.run(
+            commands.cmd_whois(
+                AsyncMock(),
+                {"text": "@U1", "channel_id": "C1", "user_id": "U9"},
+                AsyncMock(),
+            )
+        )
+    out = said[-1]
+    assert "<@U999>" not in out and "<!channel>" not in out and "<!here>" not in out
+    assert "&lt;@U999&gt;" in out and "&lt;!channel&gt;" in out and "&lt;!here&gt;" in out
+    assert "<@U1>" in out  # the intentional mention stays
+
+
+def test_every_command_handler_is_documented_in_readme_and_help():
+    import re
+    from pathlib import Path
+
+    from bot.features import router
+    from bot.features.commands import HELP
+
+    readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(
+        encoding="utf-8"
+    ).lower()
+    help_l = HELP.lower()
+
+    # SUBCOMMANDS maps canonical names and aliases to handlers; a handler is
+    # documented when at least one of its names appears as a word.
+    by_handler: dict = {}
+    for name, handler in router.SUBCOMMANDS.items():
+        by_handler.setdefault(handler, []).append(name.lower())
+
+    def undocumented(doc: str) -> list[str]:
+        missing = []
+        for handler, names in by_handler.items():
+            if not any(re.search(rf"\b{re.escape(n)}\b", doc) for n in names):
+                missing.append(names[0])
+        return missing
+
+    assert undocumented(readme) == [], undocumented(readme)
+    assert undocumented(help_l) == [], undocumented(help_l)

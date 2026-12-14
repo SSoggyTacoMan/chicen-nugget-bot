@@ -1,4 +1,5 @@
 import asyncio
+import email
 import json
 from email.message import EmailMessage
 from types import SimpleNamespace
@@ -403,3 +404,131 @@ def test_fetch_unseen_skips_unusable_fetches_and_logout_errors(monkeypatch):
     uids, messages = watchers._fetch_unseen("imap.example", 993, "u", "p", 5)
     assert uids == ["1"]
     assert messages == []
+
+
+def test_url_watcher_prunes_state_for_removed_urls(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    old = (runtime.db, runtime.settings)
+    runtime.db, runtime.settings = db, _settings(
+        watch_urls=("https://a.example", "https://b.example")
+    )
+    try:
+        # stale entry for a url that is no longer configured
+        db.kv_set(
+            watchers.URL_STATE_KEY,
+            json.dumps(
+                {
+                    "https://a.example": True,
+                    "https://gone.example": False,
+                }
+            ),
+        )
+        monkeypatch.setattr(watchers, "_last_urls", -1e9)
+        monkeypatch.setattr(watchers, "_url_up", AsyncMock(return_value=True))
+        notify = AsyncMock(return_value=True)
+        monkeypatch.setattr(watchers, "_notify", notify)
+
+        asyncio.run(watchers._urls())
+
+        state = json.loads(db.kv_get(watchers.URL_STATE_KEY) or "{}")
+        assert "https://gone.example" not in state
+        assert state == {"https://a.example": True, "https://b.example": True}
+        # a.example stayed up, so no notification; b.example is new (baseline)
+        assert notify.await_count == 0
+
+        # now a.example goes down -> one down notification, state updated
+        monkeypatch.setattr(watchers, "_last_urls", -1e9)
+        async def flaky(url, timeout):
+            return url != "https://a.example"
+        monkeypatch.setattr(watchers, "_url_up", flaky)
+        asyncio.run(watchers._urls())
+        assert notify.await_count == 1
+        assert ":warning:" in notify.await_args.args[0]
+        state = json.loads(db.kv_get(watchers.URL_STATE_KEY) or "{}")
+        assert state["https://a.example"] is False
+    finally:
+        runtime.db, runtime.settings = old
+
+
+def test_github_notification_escapes_mentions_and_links_in_subject(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    old = (runtime.db, runtime.settings)
+    runtime.db, runtime.settings = db, _settings()
+    try:
+        db.kv_set("config:watch_github_notifications", "true")
+        monkeypatch.setattr(watchers, "_last_notifications", -1e9)
+        monkeypatch.setattr(watchers, "_github_repo", lambda: ("token", "org/repo"))
+        monkeypatch.setattr(watchers.httpx, "AsyncClient", FakeHttp)
+        notify = AsyncMock(return_value=True)
+        monkeypatch.setattr(watchers, "_notify", notify)
+        FakeHttp.response = FakeResponse(payload=[])  # baseline the seen set
+        asyncio.run(watchers._github_notifications())
+        assert notify.await_count == 0
+        monkeypatch.setattr(watchers, "_last_notifications", -1e9)
+        FakeHttp.response = FakeResponse(
+            payload=[
+                {
+                    "id": "evil1",
+                    "repository": {"full_name": "org/repo", "html_url": "https://github/1"},
+                    "subject": {"title": "<@U999> <https://evil.example|pwn> *hi*"},
+                    "reason": "mention",
+                }
+            ]
+        )
+        asyncio.run(watchers._github_notifications())
+        text = notify.await_args.args[0]
+        # mention/link/bold syntax from the feed must be escaped, not live
+        assert "<@U999>" not in text
+        assert "&lt;@U999&gt;" in text
+        assert "<https://evil.example|pwn>" not in text
+        assert "&lt;https://evil.example|pwn&gt;" in text
+    finally:
+        runtime.db, runtime.settings = old
+
+
+def test_fetch_message_skips_body_of_oversized_mail(monkeypatch):
+    calls: list[tuple] = []
+
+    class FakeIMAP:
+        def uid(self, command, *args):
+            calls.append((command, args))
+            if args and args[-1] == "(RFC822.SIZE)":
+                return "OK", [b"1 (UID 1 RFC822.SIZE 99999999)"]
+            if args and args[-1] == "(BODY.PEEK[HEADER])":
+                msg = email.message_from_bytes(
+                    b"Subject: huge mail\r\nFrom: big@example.com\r\n\r\n"
+                )
+                return "OK", [(b"1 (BODY[HEADER])", msg.as_bytes())]
+            return "OK", [(b"1 (RFC822)", b"Subject: small\r\n\r\nbody")]
+
+    client = FakeIMAP()
+    msg = watchers._fetch_message(client, "1")
+    assert msg is not None
+    assert msg["Subject"] == "huge mail"
+    assert calls[-1][1][-1] == "(BODY.PEEK[HEADER])"
+
+    # a small message still gets the full RFC822 fetch
+    class SmallIMAP:
+        def uid(self, command, *args):
+            if args and args[-1] == "(RFC822.SIZE)":
+                return "OK", [b"1 (UID 2 RFC822.SIZE 1234)"]
+            return "OK", [(b"2 (RFC822)", b"Subject: small\r\n\r\nbody")]
+
+    msg = watchers._fetch_message(SmallIMAP(), "2")
+    assert msg is not None
+    assert msg["Subject"] == "small"
+
+
+def test_decode_header_survives_an_unknown_charset():
+    # a raw RFC 2047 encoded word with a bogus charset: decoding the chunk
+    # with it would raise LookupError, the fallback must not
+    raw = "=?x-nonsense-codec?b?c3ViamVjdA==?="
+    out = watchers._decode_header(raw)
+    assert out == "subject"
+
+
+def test_email_snippet_survives_an_unknown_part_charset():
+    msg = email.message_from_bytes(
+        b"Content-Type: text/plain; charset=x-nonsense-codec\r\n\r\nhello body"
+    )
+    assert watchers._email_snippet(msg) == "hello body"

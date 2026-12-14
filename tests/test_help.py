@@ -378,3 +378,33 @@ def test_faq_lookup_tool(tmp_path):
     )
     result = json.loads(asyncio.run(box.execute("faq_lookup", {"query": "verify"}, ctx)))
     assert result["entries"][0]["question"] == "How do I verify?"
+
+
+def test_suggest_mode_escapes_faq_text(tmp_path):
+    db = _db(tmp_path)
+    db.add_help_channel("C0123456789", mode="suggest")
+    db.add_faq("Q <!channel>", "A <@U999> <!here>")
+    settings = _settings()
+    old = (runtime.db, runtime.settings, runtime.bot_user_id, runtime.user_id, runtime.agent)
+    runtime.db, runtime.settings = db, settings
+    runtime.bot_user_id, runtime.user_id = "U_BOT", "U_BOI"
+    runtime.agent = None
+    try:
+        client = AsyncMock()
+        asyncio.run(
+            help_feature.on_help_message(
+                {
+                    "channel": "C0123456789",
+                    "user": "U1",
+                    "ts": "1.1",
+                    "text": "Q <!channel>",
+                },
+                client,
+            )
+        )
+        blocks = client.chat_postEphemeral.await_args.kwargs["blocks"]
+        text = json.dumps(blocks)
+        assert "<!channel>" not in text and "<@U999>" not in text and "<!here>" not in text
+        assert "&lt;!channel&gt;" in text and "&lt;@U999&gt;" in text and "&lt;!here&gt;" in text
+    finally:
+        runtime.db, runtime.settings, runtime.bot_user_id, runtime.user_id, runtime.agent = old

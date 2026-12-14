@@ -348,3 +348,13 @@ def test_ambient_stays_quiet_when_the_safety_check_is_down(tmp_path, monkeypatch
     gate.review = AsyncMock(return_value=SafetyVerdict(allowed=False, unavailable=True))
     monkeypatch.setattr(runtime, "gate", gate, raising=False)
     assert _safety_down_reply(tmp_path, "ambient") == ""
+
+
+def test_report_escapes_mentions_in_the_body(tmp_path, monkeypatch):
+    _db, client = _setup(tmp_path, monkeypatch)
+    asyncio.run(
+        conduct.cmd_report(_ack, _command(text="ping <@U999> and <!here> please"), client)
+    )
+    relayed = client.chat_postMessage.await_args_list[0].kwargs["text"]
+    assert "<@U999>" not in relayed and "<!here>" not in relayed
+    assert "&lt;@U999&gt;" in relayed and "@here" in relayed

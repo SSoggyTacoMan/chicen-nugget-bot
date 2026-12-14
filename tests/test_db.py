@@ -271,6 +271,17 @@ def test_prune_workflows_removes_only_old_terminal_rows(tmp_path):
         (old_iso, old_iso, proposal_id),
     )
 
+    req_id = db.create_access_request("U1", "old request")
+    db.decide_access(req_id, "denied", "U_ADMIN")
+    db._execute(
+        "UPDATE access_requests SET created_at = ?, decided_at = ? WHERE id = ?",
+        (old_iso, old_iso, req_id),
+    )
+    live_req = db.create_access_request("U2", "still pending")
+
+    db.add_ban("U9", reason="old temp ban", created_by="U_ADMIN", expires_at=old_iso)
+    db.add_ban("U8", reason="perm", created_by="U_ADMIN")
+
     counts = db.prune_workflows(30)
     assert counts == {
         "reminders": 1,
@@ -278,12 +289,18 @@ def test_prune_workflows_removes_only_old_terminal_rows(tmp_path):
         "pending_actions": 1,
         "anchor_approvals": 1,
         "anchor_proposals": 1,
+        "access_requests": 1,
+        "bans": 1,
     }
     assert db.reminder(done_reminder) is None
     assert db.reminder(live_reminder) is not None
     assert db.scheduled_task(task_id) is None
     assert db.pending_action(token) is None
     assert db.anchor_proposal(proposal_id) is None
+    assert db.access_request(req_id) is None
+    assert db.access_request(live_req) is not None
+    assert db.ban_for("U9") is None  # expired ban pruned
+    assert db.ban_for("U8") is not None  # permanent ban kept
 
 
 def test_optouts_are_durable(tmp_path):
@@ -309,3 +326,148 @@ def test_optouts_are_durable(tmp_path):
     assert reopened.opt_in("U1") is False
 
 
+
+
+def test_user_content_stores_are_length_capped(tmp_path):
+    db = Database(str(tmp_path / "caps.db"))
+    db.init()
+    from datetime import datetime, timezone
+
+    rid = db.add_reminder(
+        "U1", "dm:U1", "x" * 9000, datetime(2030, 1, 1, tzinfo=timezone.utc), None
+    )
+    assert len(db._one("SELECT text FROM reminders WHERE id = ?", (rid,))["text"]) == 2000
+
+    nid = db.add_note("U1", "y" * 9000)
+    assert len(db.get_note(nid)["text"]) == 4000
+
+    fid = db.add_faq("q" * 9000, "a" * 9000)
+    row = db._one("SELECT question, answer FROM faq_entries WHERE id = ?", (fid,))
+    assert len(row["question"]) == 500
+    assert len(row["answer"]) == 4000
+
+    tid = db.add_scheduled_task(
+        user_id="U1", channel_id="C1", thread_ts=None, prompt="p" * 9000,
+        next_run=1.0, recurrence=None,
+    )
+    row = db._one("SELECT prompt FROM scheduled_tasks WHERE id = ?", (tid,))
+    assert len(row["prompt"]) == 6000
+
+    aid = db.create_anchor_proposal("C1", "t" * 9000, "U1", None)
+    row = db.anchor_proposal(aid)
+    assert len(row["text"]) == 3000
+
+    db.set_ping_rule("C1", "S0123456789", "m" * 9000, created_by="U1")
+    assert len(db.ping_rule("C1", "S0123456789")["message"]) == 1000
+
+    db.add_snippet("n" * 9000, "b" * 9000, created_by="U" * 9000)
+    row = db._one("SELECT name, body, created_by FROM snippets WHERE name = ?", ("n" * 100,))
+    assert len(row["name"]) == 100
+    assert len(row["body"]) == 8000
+    assert len(row["created_by"]) == 100
+
+    arid = db.create_access_request("U1", "r" * 9000)
+    assert len(db.access_request(arid)["reason"]) == 2000
+
+    db.add_dm_chat("U1", "1.0", "t" * 9000)
+    row = db._one("SELECT title FROM dm_chats WHERE user_id = 'U1' AND thread_ts = '1.0'")
+    assert len(row["title"]) == 300
+
+    db.upsert_anchor("C1", "a" * 9000, updated_by="U" * 9000)
+    row = db._one("SELECT text, updated_by FROM anchors WHERE channel_id = 'C1'")
+    assert len(row["text"]) == 3000
+    assert len(row["updated_by"]) == 100
+
+    db.add_feedback(message_ts="1.0", channel_id="C1", thread_ts=None, user_id="U1", author_id="U2", rating=5, kind="note", body="b" * 9000, model="m" * 9000, tools=["t"] * 500)
+    row = db._one("SELECT body, model, tools FROM feedback WHERE message_ts = '1.0'")
+    assert len(row["body"]) == 2000
+    assert len(row["model"]) == 200
+    assert len(row["tools"]) == 2000
+
+    eid = db.add_emoji_upload(name="e" * 9000, user_id="U1", channel_id="C1", message_ts="1.0", source="s" * 9000, status="st" * 9000, error="err" * 9000)
+    row = db._one("SELECT name, source, status, error FROM emoji_uploads WHERE id = ?", (eid,))
+    assert len(row["name"]) == 100
+    assert len(row["status"]) == 50
+    assert len(row["error"]) == 500
+
+    rid = db.add_reminder(
+        "U1", "dm:U1", "x" * 100, datetime(2030, 1, 1, tzinfo=timezone.utc), "r" * 9000
+    )
+    row = db._one("SELECT recurrence FROM reminders WHERE id = ?", (rid,))
+    assert len(row["recurrence"]) == 200
+
+    db.kv_set("k" * 9000, "v" * 200000)
+    assert len(db.kv_prefix("k")[0][0]) == 200
+    assert len(db.kv_get("k" * 200)) == 100000
+
+
+def test_add_message_caps_row_fields(tmp_path):
+    db = Database(str(tmp_path / "msg.db"))
+    db.init()
+    mid = db.add_message("c" * 9000, "r" * 100, "U1", "x" * 50000)
+    row = db._one("SELECT conversation, role, text FROM messages WHERE id = ?", (mid,))
+    assert len(row["conversation"]) == 200
+    assert len(row["role"]) == 20
+    assert len(row["text"]) == 20000
+
+
+def test_more_user_content_columns_are_capped(tmp_path):
+    db = Database(str(tmp_path / "caps2.db"))
+    db.init()
+    db.add_ban("U1", reason="r" * 9000, created_by="c" * 9000)
+    row = db._one("SELECT reason, created_by FROM bans WHERE user_id = 'U1'")
+    assert len(row["reason"]) == 2000
+    assert len(row["created_by"]) == 100
+
+    db.set_game("U1", "g" * 500, "s" * 50000)
+    row = db._one("SELECT game, state FROM games WHERE user_id = 'U1'")
+    assert len(row["game"]) == 50
+    assert len(row["state"]) == 20000
+
+    db.add_mcp_server("n" * 500, "u" * 9000, created_by="c" * 9000)
+    row = db._one("SELECT name, url, created_by FROM mcp_servers WHERE name = ?", ("n" * 100,))
+    assert len(row["name"]) == 100
+    assert len(row["url"]) == 2000
+    assert len(row["created_by"]) == 100
+
+    token = db.create_pending_action(
+        token="t", user_id="U1", channel_id="C1", thread_ts=None,
+        tool_name="n" * 500, args="a" * 20000, summary="s" * 5000, expires_at="x",
+    )
+    row = db._one("SELECT tool_name, args, summary FROM pending_actions WHERE id = ?", (token,))
+    assert len(row["tool_name"]) == 100
+    assert len(row["args"]) == 8000
+    assert len(row["summary"]) == 500
+
+
+def test_kv_cache_is_coherent_across_writes(tmp_path):
+    db = make_db(tmp_path)
+    assert db.kv_get("config:x") is None  # caches the miss
+    db.kv_set("config:x", "1")
+    assert db.kv_get("config:x") == "1"  # served from cache, not the db
+    db.kv_set("config:x", "2")
+    assert db.kv_get("config:x") == "2"
+    db.kv_del("config:x")
+    assert db.kv_get("config:x") is None
+    db.kv_set("config:secret_token", "s3cr3t-value")
+    assert db.kv_get("config:secret_token") == "s3cr3t-value"
+    # a fresh read from disk agrees (cache did not corrupt the stored value)
+    db2 = Database(tmp_path / "test.db")
+    db2.init()
+    assert db2.kv_get("config:secret_token") == "s3cr3t-value"
+    assert db2.kv_get("config:x") is None
+
+
+def test_prune_dm_chats_keeps_newest_in_one_statement(tmp_path):
+    db = make_db(tmp_path)
+    for i in range(8):
+        db.add_dm_chat("U1", f"T{i}", f"chat {i}")
+        # distinct timestamps so "newest" is deterministic
+        db._execute(
+            "UPDATE dm_chats SET last_used_at = ? WHERE user_id = 'U1' AND thread_ts = ?",
+            (f"2026-12-13T10:{i:02d}:00", f"T{i}"),
+        )
+    removed = db.prune_dm_chats("U1", keep=3)
+    assert removed == 5
+    remaining = {row["thread_ts"] for row in db.dm_chats("U1")}
+    assert remaining == {"T5", "T6", "T7"}

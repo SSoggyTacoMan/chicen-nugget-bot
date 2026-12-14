@@ -12,7 +12,9 @@ router's `/systemone` route (see `bot.ai.providers.jev_fallbacks`).
 
 from __future__ import annotations
 
+import json
 import logging
+import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -21,6 +23,7 @@ from typing import Any
 import httpx
 
 from bot.config import Settings
+from bot.utils.text import redact_error
 
 logger = logging.getLogger(__name__)
 
@@ -67,14 +70,16 @@ def parse_answers(payload: dict[str, Any] | None) -> dict[str, Answer]:
         if not isinstance(item, dict):
             continue
         kind = item.get("type")
+        # NaN/inf from a buggy endpoint would compare unpredictably downstream;
+        # drop non-finite numbers so the gate fails closed instead.
         probabilities = {
             str(key): float(value)
             for key, value in (item.get("probabilities") or {}).items()
-            if isinstance(value, (int, float))
+            if isinstance(value, (int, float)) and math.isfinite(value)
         }
         if kind == "noul":
             value = item.get("noul")
-            if not isinstance(value, (int, float)):
+            if not isinstance(value, (int, float)) or not math.isfinite(value):
                 continue
             answers[name] = Answer(
                 type="noul",
@@ -86,20 +91,26 @@ def parse_answers(payload: dict[str, Any] | None) -> dict[str, Answer]:
             chosen = item.get("choice")
             if not isinstance(chosen, str) or not chosen:
                 continue
+            confidence = float(item.get("confidence") or 0.0)
+            if not math.isfinite(confidence):
+                confidence = 0.0
             answers[name] = Answer(
                 type="choice",
                 choice=chosen,
-                confidence=float(item.get("confidence") or 0.0),
+                confidence=confidence,
                 probabilities=probabilities,
             )
         elif kind == "score":
             value = item.get("score")
-            if not isinstance(value, (int, float)):
+            if not isinstance(value, (int, float)) or not math.isfinite(value):
                 continue
+            confidence = float(item.get("confidence") or 0.0)
+            if not math.isfinite(confidence):
+                confidence = 0.0
             answers[name] = Answer(
                 type="score",
                 score=float(value),
-                confidence=float(item.get("confidence") or 0.0),
+                confidence=confidence,
                 probabilities=probabilities,
             )
     return answers
@@ -131,6 +142,10 @@ def _cooldown_for(status: int, retry_after: str | None) -> float:
             wait = _RATE_LIMIT_DEFAULT
         return min(max(wait, 1.0), _RATE_LIMIT_MAX)
     return _COOLDOWN_SECONDS.get(status, 0.0)
+
+
+# a fallback endpoint is owner-configured, but cap its response anyway
+MAX_JEV_RESPONSE_BYTES = 1_000_000
 
 
 @dataclass(frozen=True)
@@ -183,7 +198,9 @@ class Jev:
         seconds = _cooldown_for(status, retry_after)
         if seconds <= 0:
             return
-        reason = f"jev {target.model} returned {status}: {detail[:160]}"
+        # detail is the provider's raw response body; it can echo request
+        # content, so redact key-shaped strings before it is stored or shown
+        reason = f"jev {target.model} returned {status}: {redact_error(str(detail), 160)}"
         self._paused[target] = (self._clock() + seconds, reason)
         self._tripped.add(target)
         logger.warning("%s; skipping it for %.0fs", reason, seconds)
@@ -231,25 +248,31 @@ class Jev:
             "Content-Type": "application/json",
         }
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                response = await client.post(target.url, headers=headers, json=body)
-            if response.status_code != 200:
-                if _cooldown_for(response.status_code, None) > 0:
-                    self._pause(
-                        target,
-                        response.status_code,
-                        response.headers.get("retry-after"),
-                        response.text,
-                    )
+            # stream the POST so a hostile fallback cannot make the bot
+            # buffer an unbounded body
+            async with httpx.AsyncClient(timeout=timeout) as client, client.stream(
+                "POST", target.url, headers=headers, json=body
+            ) as response:
+                    status = response.status_code
+                    retry_after = response.headers.get("retry-after")
+                    buf = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        buf.extend(chunk)
+                        if len(buf) > MAX_JEV_RESPONSE_BYTES:
+                            break
+            text = bytes(buf).decode("utf-8", errors="replace")
+            if status != 200:
+                if _cooldown_for(status, None) > 0:
+                    self._pause(target, status, retry_after, text)
                 else:
                     logger.warning(
                         "jev %s returned %s: %s",
                         target.model,
-                        response.status_code,
-                        response.text[:200],
+                        status,
+                        redact_error(text, 200),
                     )
                 return None
-            payload = response.json()
+            payload = json.loads(text) if text else {}
             if target in self._tripped:
                 self._tripped.discard(target)
                 self._paused.pop(target, None)
@@ -262,7 +285,7 @@ class Jev:
                 completion_tokens=_as_int(usage.get("output_tokens")),
             )
         except Exception as exc:  # noqa: BLE001 - callers fail closed
-            logger.warning("jev %s request failed: %s", target.model, exc)
+            logger.warning("jev %s request failed: %s", target.model, redact_error(str(exc), 160))
             return None
 
 

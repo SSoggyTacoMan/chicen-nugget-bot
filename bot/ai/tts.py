@@ -18,6 +18,7 @@ import httpx
 from bot.config import Settings
 from bot.db import Database
 from bot.slack_api import _download_capped, is_private_host, public_http
+from bot.utils.text import redact_error
 
 logger = logging.getLogger(__name__)
 
@@ -210,9 +211,9 @@ async def synthesize(
         try:
             response = await http.post(url, headers=headers, json={"input": body})
         except httpx.HTTPError as exc:
-            raise TTSError(0, f"tts request failed: {exc}") from exc
+            raise TTSError(0, f"tts request failed: {redact_error(str(exc), 160)}") from exc
         if response.status_code not in {200, 201}:
-            detail = response.text[:400]
+            detail = redact_error(response.text, 400)
             raise TTSError(response.status_code, detail or "tts request failed")
         try:
             payload = response.json()
@@ -242,7 +243,7 @@ async def synthesize(
                     audio_http, audio_url, MAX_AUDIO_BYTES
                 )
         except (httpx.HTTPError, ValueError) as exc:
-            raise TTSError(0, f"audio download failed: {exc}") from exc
+            raise TTSError(0, f"audio download failed: {redact_error(str(exc), 160)}") from exc
         if status_code != 200 or not audio:
             raise TTSError(status_code, "audio download failed")
 

@@ -143,6 +143,22 @@ def test_post_wraps_network_errors(monkeypatch):
     assert "could not reach" in str(exc.value)
 
 
+def test_post_network_error_never_leaks_the_url(monkeypatch):
+    # hosted MCP urls can carry a token in the query string; the httpx error
+    # text embeds the full request URL, so the raised error must not include it
+    class BrokenHttp(FakeHttp):
+        def stream(self, *args, **kwargs):
+            raise mcp.httpx.ConnectError(
+                "connect failed: https://example.com/mcp?access_token=SECRET123"
+            )
+
+    monkeypatch.setattr(mcp.httpx, "AsyncClient", BrokenHttp)
+    with pytest.raises(mcp.MCPError) as exc:
+        asyncio.run(mcp._post("https://example.com/mcp?access_token=SECRET123", "", {}))
+    assert "SECRET123" not in str(exc.value)
+    assert "example.com" not in str(exc.value)
+
+
 def test_parse_body_supports_json_and_event_streams():
     assert mcp._parse_body("", "application/json") == {}
     assert mcp._parse_body('{"result": 1}', "application/json") == {"result": 1}

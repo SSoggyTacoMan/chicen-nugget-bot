@@ -13,7 +13,6 @@ import secrets
 import time
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlparse
 
 import httpx
 
@@ -46,6 +45,7 @@ from bot.owner_posting import (
 )
 from bot.runtime import runtime
 from bot.slack_api import all_channels, error_code, post, post_ephemeral
+from bot.utils.text import check_http_url, check_repo_url, escape_mrkdwn, inline_code
 
 logger = logging.getLogger(__name__)
 
@@ -418,6 +418,22 @@ def chat_setup_area(name: str) -> str | None:
 
 
 def _current_setting(key: str) -> str:
+    # Defense in depth: the guided-chat script is model-facing, so a secret
+    # key must never resolve to its value here even if one is added later.
+    if key in integrations.SECRET_CONFIG_KEYS or key in {
+        "google_client_id",
+        "google_client_secret",
+        "google_redirect_uri",
+        "github_username",
+        "imap_host",
+        "imap_user",
+        "imap_port",
+        "mac_bridge_url",
+        "repo_url",
+        "slack_owner_token",
+        "slack_owner_cookie",
+    }:
+        return "(secret - set it from the setup panel, never in chat)"
     if key == "ambient_ai":
         return "on" if ambient.enabled(runtime.db) else "off (ping-only)"
     if key == "ambient_channels":
@@ -915,17 +931,18 @@ async def _google_health_text() -> str:
     try:
         checks = await check_apis(token)
     except GoogleOAuthError as exc:
-        return f"google check failed: {exc}"
+        return f"google check failed: {escape_mrkdwn(str(exc))}"
 
-    email = integrations.google_email(runtime.db)
+    email = escape_mrkdwn(integrations.google_email(runtime.db) or "")
     lines = [f"*google health*{f' ({email})' if email else ''}"]
     for name, check in checks.items():
         label = API_LABELS.get(name, name)
         if check.get("ok"):
             lines.append(f"• {label}: :white_check_mark: working")
             continue
-        lines.append(f"• {label}: :x: {check.get('hint')}")
+        lines.append(f"• {escape_mrkdwn(str(label))}: :x: {escape_mrkdwn(str(check.get('hint') or ''))}")
         if check.get("url"):
+            # bot-generated console URL, safe as-is
             lines.append(f"   <{check['url']}|enable it>")
     failed = [check for check in checks.values() if not check.get("ok")]
     if failed:
@@ -1022,7 +1039,7 @@ def _google_credentials_modal() -> dict[str, Any]:
             f"<{API_ENABLE_URLS['analytics']}|Analytics>.\n"
             "5. paste both values below\n\n"
             "*Desktop app* clients need no redirect URI: "
-            f"`{redirect}` works as-is, and Google shows no field for it.\n"
+            f"`{inline_code(str(redirect))}` works as-is, and Google shows no field for it.\n"
             "testing mode works, but Google expires test-user grants after 7 days, so expect to "
             "rerun `/nugget setup google link` weekly. if your console offers *Personal* as a user "
             "type, pick that instead: no verification and no weekly expiry."
@@ -1064,6 +1081,11 @@ async def on_google_credentials_submit(ack, body, view, client) -> None:
     if not client_id or not secret:
         await _dm(client, user_id or "", "google needs both a client id and a client secret.")
         return
+    if redirect:
+        err = check_http_url(redirect, http_loopback_only=True)
+        if err:
+            await _dm(client, user_id or "", f"the google redirect URI {err} (https, or http on localhost).")
+            return
 
     changed = client_id != current["client_id"] or secret != current["client_secret"]
     _set("google_client_id", client_id)
@@ -1124,7 +1146,7 @@ async def _send_google_link(client, user_id: str) -> tuple[bool, str]:
             "elements": [
                 {
                     "type": "mrkdwn",
-                    "text": f"redirect URI: `{redirect}` · scopes: calendar, gmail, drive, tasks, contacts, search console, analytics",
+                    "text": f"redirect URI: `{inline_code(str(redirect))}` · scopes: calendar, gmail, drive, tasks, contacts, search console, analytics",
                 }
             ],
         },
@@ -1202,10 +1224,10 @@ async def _complete_google_code(client, user_id: str, raw: str) -> str:
         if "redirect_uri_mismatch" in detail:
             return (
                 "Google rejected the redirect URI. leave it at "
-                f"`{redirect}`: a Desktop app client needs no console entry, and a Web "
+                f"`{inline_code(str(redirect))}`: a Desktop app client needs no console entry, and a Web "
                 "application client needs that exact URL under Authorized redirect URIs."
             )
-        return f"google setup failed: {exc}"
+        return f"google setup failed: {escape_mrkdwn(str(exc))}"
 
     _set("google_access_token", tokens["access_token"])
     if tokens["refresh_token"]:
@@ -1223,7 +1245,7 @@ async def _complete_google_code(client, user_id: str, raw: str) -> str:
     except GoogleOAuthError as exc:
         return (
             "google tokens are saved, but the API check failed: "
-            f"{exc} try `/nugget setup status` or reconnect."
+            f"{escape_mrkdwn(str(exc))} try `/nugget setup status` or reconnect."
         )
 
     email = identity.get("email") or ""
@@ -1237,7 +1259,7 @@ async def _complete_google_code(client, user_id: str, raw: str) -> str:
     ]
     broken = [(name, check) for name, check in checks.items() if not check.get("ok")]
 
-    who = f" as {email}" if email else ""
+    who = f" as {escape_mrkdwn(str(email))}" if email else ""
     lines = [f"google workspace connected{who}."]
     summary = " · ".join(
         f"{API_SHORT_LABELS.get(name, name)} {'works' if check.get('ok') else 'failed'}"
@@ -1247,9 +1269,10 @@ async def _complete_google_code(client, user_id: str, raw: str) -> str:
         lines.append(summary + ".")
     for name, check in broken:
         label = API_LABELS.get(name, name)
-        hint = check.get("hint") or "the check failed"
-        fix = check.get("url") or ""
-        lines.append(f"• {label}: {hint}." + (f" enable it: {fix}" if fix else ""))
+        # hint can carry Google's raw error message; escape before it is posted
+        hint = escape_mrkdwn(str(check.get("hint") or "the check failed"))
+        fix = escape_mrkdwn(str(check.get("url") or ""))
+        lines.append(f"• {escape_mrkdwn(str(label))}: {hint}." + (f" enable it: {fix}" if fix else ""))
 
     missing = [
         label
@@ -1914,6 +1937,11 @@ async def on_github_submit(ack, body, view, client) -> None:
     username = _merge(values.get("username", ""), current["username"])
     token = _merge(values.get("token", ""), current["token"])
     repo = _merge(values.get("repo_url", ""), current["repo"])
+    if repo:
+        err = check_repo_url(repo)
+        if err:
+            await _dm(client, user_id or "", f"repo_url {err}. nothing saved.")
+            return
 
     warning = ""
     if token and token != current["token"]:
@@ -1933,7 +1961,7 @@ async def on_github_submit(ack, body, view, client) -> None:
             if resp.status_code == 200 and not username:
                 username = str((resp.json() or {}).get("login") or "")
         except Exception as exc:  # noqa: BLE001
-            warning = f" saved, but token check failed: {exc}"
+            warning = f" saved, but token check failed: {escape_mrkdwn(str(exc))}"
 
     _set("github_username", username)
     _set("github_token", token)
@@ -1961,7 +1989,7 @@ async def on_email_submit(ack, body, view, client) -> None:
     _set("imap_user", user)
     _set("imap_password", password)
     if host and user and password:
-        await _dm(client, user_id or "", f"email saved for {user} at {host}. ask me to check your inbox to verify.")
+        await _dm(client, user_id or "", f"email saved for {escape_mrkdwn(str(user))} at {escape_mrkdwn(str(host))}. ask me to check your inbox to verify.")
     else:
         await _dm(client, user_id or "", "email needs a host, address, and app password.")
 
@@ -2128,7 +2156,7 @@ async def on_welcome_submit(ack, body, view, client) -> None:
             if channel_id:
                 resolved.append(channel_id)
             else:
-                warnings.append(f"couldn't resolve `{part}`")
+                warnings.append(f"couldn't resolve `{inline_code(part)}`")
         if resolved:
             _set("watched_channel_ids", ",".join(dict.fromkeys(resolved)))
 
@@ -2173,7 +2201,7 @@ async def on_welcome_submit(ack, body, view, client) -> None:
                         "" if raw.strip() == "-" else raw.strip(),
                     )
         else:
-            warnings.append(f"couldn't resolve channel `{raw_channel}`")
+            warnings.append(f"couldn't resolve channel `{inline_code(raw_channel)}`")
 
     text = "saved welcome settings."
     if warnings:
@@ -2242,8 +2270,15 @@ async def on_watchers_submit(ack, body, view, client) -> None:
     for key in ("watch_github_ci", "watch_github_notifications", "watch_email"):
         _set(key, "true" if key in checked else "false")
     raw_urls = values.get("watch_urls", "")
-    if raw_urls:
-        _set("watch_urls", "" if raw_urls.strip() == "-" else raw_urls.strip())
+    if raw_urls and raw_urls.strip() != "-":
+        urls = [tok for tok in re.split(r"[,\s]+", raw_urls.strip()) if tok]
+        bad = next((tok for tok in urls if check_http_url(tok, https_only=True)), "")
+        if bad:
+            await _dm(client, user_id or "", f"watch URLs must be https links; `{inline_code(bad)}` is not. nothing saved.")
+            return
+        _set("watch_urls", ",".join(urls))
+    elif raw_urls:
+        _set("watch_urls", "")
     for key in (
         "watch_github_ci_interval",
         "watch_github_notifications_interval",
@@ -2296,25 +2331,13 @@ async def on_mac_submit(ack, body, view, client) -> None:
     url = _merge(values.get("url", ""), current["url"])
     token = _merge(values.get("token", ""), current["token"])
     if url:
-        parsed = urlparse(url)
-        if (
-            parsed.scheme not in {"http", "https"}
-            or not parsed.hostname
-            or parsed.username
-            or parsed.password
-        ):
-            await _dm(client, user_id or "", "the mac bridge URL must be a plain http(s) URL.")
-            return
-        if parsed.scheme != "https" and parsed.hostname not in {
-            "localhost",
-            "127.0.0.1",
-            "::1",
-        }:
+        err = check_http_url(url, http_loopback_only=True)
+        if err:
             await _dm(
                 client,
                 user_id or "",
-                "use https for a remote bridge (cloudflared/ngrok); plain http is only "
-                "allowed for loopback.",
+                f"the mac bridge URL {err}. use https for a remote bridge "
+                "(cloudflared/ngrok); plain http is only allowed for loopback.",
             )
             return
     _set("mac_bridge_url", url)
@@ -2330,7 +2353,7 @@ async def on_mac_submit(ack, body, view, client) -> None:
         else:
             await _dm(client, user_id or "", f"mac companion saved, but health returned {resp.status_code}.")
     except Exception as exc:  # noqa: BLE001
-        await _dm(client, user_id or "", f"mac companion saved, but i couldn't reach it: {exc}")
+        await _dm(client, user_id or "", f"mac companion saved, but i couldn't reach it: {escape_mrkdwn(str(exc))}")
 
 
 async def on_slack_submit(ack, body, view, client) -> None:
@@ -2359,7 +2382,7 @@ async def on_slack_submit(ack, body, view, client) -> None:
         token=token, cookie=cookie, settings=runtime.settings, quiet=True
     )
     if result.error:
-        await _dm(client, user_id or "", f"owner token not saved: {result.error}")
+        await _dm(client, user_id or "", f"owner token not saved: {escape_mrkdwn(str(result.error))}")
         return
 
     save_owner_credentials(runtime.db, token=token, cookie=cookie)
@@ -2384,7 +2407,7 @@ async def _disconnect(client, command: dict[str, Any], integration: str) -> None
     elif integration in INTEGRATION_NAMES:
         targets = [integration]
     else:
-        await _say(client, command, f"unknown integration `{integration}`.")
+        await _say(client, command, f"unknown integration `{inline_code(integration)}`.")
         return
 
     for name in targets:

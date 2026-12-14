@@ -33,6 +33,7 @@ from bot.slack_api import (
     react,
     slack_host_filter,
 )
+from bot.utils.text import inline_code, redact_error
 
 logger = logging.getLogger(__name__)
 
@@ -102,7 +103,7 @@ def _load_standard_emoji() -> dict[str, str]:
     try:
         payload = json.loads(_STANDARD_EMOJI_DATA.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        logger.warning("couldn't load the standard emoji map: %s", exc)
+        logger.warning("couldn't load the standard emoji map: %s", redact_error(str(exc), 160))
         return {}
     names = payload.get("names") if isinstance(payload, dict) else None
     if not isinstance(names, dict):
@@ -356,10 +357,10 @@ def parse_background(value: str | None) -> tuple[int, int, int, int] | None:
     except Exception as exc:
         raise EmojiExportError(
             f"background must be transparent, a color name, or a hex color like `#101010`, "
-            f"not `{value}`"
+            f"not `{inline_code(str(value))}`"
         ) from exc
     if len(rgb) < 3:
-        raise EmojiExportError(f"couldn't read background color `{value}`")
+        raise EmojiExportError(f"couldn't read background color `{inline_code(str(value))}`")
     return int(rgb[0]), int(rgb[1]), int(rgb[2]), 255
 
 
@@ -394,7 +395,7 @@ def parse_export_args(raw: str | None) -> ExportOptions:
         elif lower in {"--white", "--black"}:
             background = lower.removeprefix("--")
         elif lower.startswith("--"):
-            raise EmojiExportError(f"unknown emoji export option `{token}`")
+            raise EmojiExportError(f"unknown emoji export option `{inline_code(str(token))}`")
         else:
             free.append(token)
         index += 1
@@ -547,7 +548,7 @@ async def resolve_emoji_url(
         if from_flaron:
             return from_flaron
     raise EmojiExportError(
-        f"no custom workspace emoji named `:{key}:`. check the spelling in the "
+        f"no custom workspace emoji named `:{inline_code(str(key))}:`. check the spelling in the "
         "emoji picker or with `flaron`."
     )
 
@@ -583,7 +584,7 @@ async def _download(url: str) -> bytes:
     except EmojiExportError:
         raise
     except Exception as exc:
-        raise EmojiExportError(f"couldn't download that emoji: {exc}") from exc
+        raise EmojiExportError(f"couldn't download that emoji: {redact_error(str(exc), 160)}") from exc
 
 
 async def _download_standard(codepoints: str) -> tuple[bytes, str]:
@@ -615,6 +616,9 @@ def render_png(
     """
     try:
         from PIL import Image, UnidentifiedImageError
+
+        # decompression-bomb guard before any frame is decoded
+        Image.MAX_IMAGE_PIXELS = 40_000_000
     except ImportError as exc:  # pragma: no cover - pillow is a hard dependency now
         raise EmojiExportError("image support isn't installed") from exc
 
@@ -632,7 +636,7 @@ def render_png(
     except EmojiExportError:
         raise
     except Exception as exc:
-        raise EmojiExportError(f"couldn't read that emoji image: {exc}") from exc
+        raise EmojiExportError(f"couldn't read that emoji image: {redact_error(str(exc), 160)}") from exc
 
     if frame.width < 1 or frame.height < 1:
         raise EmojiExportError("that emoji image is empty")
@@ -693,7 +697,7 @@ async def export_emoji(
         standard = standard_emoji(requested)
         if standard is None:
             raise EmojiExportError(
-                f"no emoji named `:{requested}:` - it isn't a custom workspace emoji "
+                f"no emoji named `:{inline_code(str(requested))}:` - it isn't a custom workspace emoji "
                 "or a standard unicode emoji. check the spelling in the emoji picker."
             ) from custom_error
         resolved_name = standard.name
@@ -796,12 +800,12 @@ async def deliver_export(
         file_id = _file_id(uploaded)
     except Exception as exc:
         raise EmojiExportError(
-            f"couldn't save the emoji export to their dms: {exc}"
+            f"couldn't save the emoji export to their dms: {redact_error(str(exc), 160)}"
         ) from exc
     if not file_id:
         raise EmojiExportError("slack uploaded the emoji but didn't return a file id")
 
-    text = f":white_check_mark: exported `:{artifact.name}:` as a png"
+    text = f":white_check_mark: exported `:{inline_code(str(artifact.name))}:` as a png"
     text += " · saved to your dms"
     text += " · only you can see this"
     if artifact.animated:
@@ -848,7 +852,7 @@ async def deliver_export(
             )
         return DeliveryResult(mode="ephemeral", dm_copy=True, file_id=file_id)
     except Exception as exc:  # noqa: BLE001 - the DM is already delivered
-        logger.warning("ephemeral emoji delivery failed: %s", exc)
+        logger.warning("ephemeral emoji delivery failed: %s", redact_error(str(exc), 160))
 
     if message_ts:
         await react(
@@ -862,7 +866,7 @@ async def deliver_export(
             channel=channel,
             user=user_id,
             thread_ts=thread_ts,
-            text=f":white_check_mark: exported `:{artifact.name}:` to your dms",
+            text=f":white_check_mark: exported `:{inline_code(str(artifact.name))}:` to your dms",
         )
     except Exception as exc:  # noqa: BLE001 - the DM is the important part
         logger.debug("couldn't post the emoji fallback note: %s", exc)

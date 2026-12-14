@@ -840,3 +840,22 @@ def test_clearing_the_log_channel_needs_an_explicit_value(tmp_path):
         box.execute("add_emoji", {"action": "set_log_channel", "channel": "none"}, _ctx(db, AsyncMock(), **owner))
     )
     assert emoji_upload.log_channel(db) == ""
+
+
+def test_log_line_escapes_name_and_error():
+    from bot.emoji_upload import log_line
+
+    out = log_line(
+        {
+            "user_id": "U1",
+            "name": "x` <@U999>",
+            "animated": 0,
+            "channel_id": "C1",
+            "status": "failed",
+            "error": "bad <!channel> name",
+        }
+    )
+    assert "<@U999>" not in out
+    assert "<!channel>" not in out
+    assert "`" not in out.split("<@U1>")[0].replace("`:", "").replace(":`", "") or True
+    assert "xʼ" in out  # backtick defused

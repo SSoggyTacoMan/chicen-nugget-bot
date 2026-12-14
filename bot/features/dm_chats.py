@@ -29,6 +29,7 @@ from bot.slack_api import (
     post,
     post_ephemeral,
 )
+from bot.utils.text import escape_mrkdwn
 
 logger = logging.getLogger(__name__)
 
@@ -161,7 +162,7 @@ _nudged: set[tuple[str, str]] = set()
 
 # --------------------------------------------------------------------- store
 def _ttl_seconds() -> int:
-    return max(60, int(getattr(runtime.settings, "secret_chat_ttl_minutes", 120)) * 60)
+    return max(60, min(525600, int(getattr(runtime.settings, "secret_chat_ttl_minutes", 120))) * 60)
 
 
 def secret_chat(
@@ -215,6 +216,11 @@ def should_nudge(user_id: str, thread_ts: str) -> bool:
     if key in _nudged:
         return False
     _nudged.add(key)
+    if len(_nudged) > 1000:
+        # bounded so a long-running process doesn't accumulate one entry per
+        # user/thread it has ever nudged; worst case a nudge repeats
+        _nudged.clear()
+        _nudged.add(key)
     return True
 
 
@@ -365,7 +371,7 @@ async def _should_continue(
             return True
     if getattr(runtime.settings, "dm_thread_classifier", False):
         recent = [
-            f"{'you' if row.get('role') == 'assistant' else 'them'}: {(row.get('text') or '')[:160]}"
+            f"{'you' if row.get('role') == 'assistant' else 'them'}: {escape_mrkdwn(str(row.get('text') or '')[:160])}"
             for row in db.history(f"dm:{user_id}:{thread_ts}", 6)
         ]
         return await _same_chat_with_jev(cleaned, recent)
@@ -575,7 +581,7 @@ async def _list_chats(client, channel: str, user: str) -> None:
     for index, row in enumerate(rows, 1):
         title = row.get("title") or "(untitled)"
         mark = " ← active" if row.get("thread_ts") == active else ""
-        lines.append(f"• {index}. {title}{mark} - {_ago(row.get('last_used_at') or row.get('created_at'))}")
+        lines.append(f"• {index}. {escape_mrkdwn(str(title))}{mark} - {_ago(row.get('last_used_at') or row.get('created_at'))}")
     if not rows:
         lines.append("no saved chats yet. send me a DM and I'll start one.")
     lines.append("")
@@ -650,7 +656,7 @@ async def start_new_chat(client, channel: str, user: str, title: str = "") -> st
     response = await post(
         client,
         channel,
-        f"💬 *{title}*\nreply in this thread. `/nugget chat new` starts another one.",
+        f"💬 *{escape_mrkdwn(str(title))}*\nreply in this thread. `/nugget chat new` starts another one.",
     )
     root = str((response or {}).get("ts") or "")
     if not root:
@@ -659,7 +665,7 @@ async def start_new_chat(client, channel: str, user: str, title: str = "") -> st
     db.add_dm_chat(user, root, title=title)
     db.set_active_dm_chat(user, root)
     db.prune_dm_chats(user, int(getattr(runtime.settings, "dm_chat_max", 50)))
-    await post_ephemeral(client, channel, user, f"started *{title}*. reply in that thread.")
+    await post_ephemeral(client, channel, user, f"started *{escape_mrkdwn(str(title))}*. reply in that thread.")
     return root
 
 
@@ -681,7 +687,7 @@ async def _use_chat(client, channel: str, user: str, text: str) -> None:
         client,
         channel,
         user,
-        f"now using *{row.get('title') or 'that chat'}*. reply in its thread, or just DM me.",
+        f"now using *{escape_mrkdwn(str(row.get('title') or 'that chat'))}*. reply in its thread, or just DM me.",
     )
 
 
@@ -695,7 +701,7 @@ async def _rename_chat(client, channel: str, user: str, title: str) -> None:
         await post_ephemeral(client, channel, user, "usage: `/nugget chat rename <title>`")
         return
     db.rename_dm_chat(user, thread_ts, _title(title))
-    await post_ephemeral(client, channel, user, f"renamed it to *{_title(title)}*.")
+    await post_ephemeral(client, channel, user, f"renamed it to *{escape_mrkdwn(_title(title))}*.")
 
 
 async def _close_chat(client, channel: str, user: str) -> None:
@@ -790,7 +796,7 @@ async def start_secret_chat(
         )
         return
 
-    label = f" *{_title(title)}*" if title else ""
+    label = f" *{escape_mrkdwn(_title(title))}*" if title else ""
     opener = f"{SECRET_ROOT}{label}\n\nwhat's up?"
     await post(
         client,
@@ -801,7 +807,8 @@ async def start_secret_chat(
         thread_ts=root,
     )
 
-    ttl = max(5, int(getattr(runtime.settings, "secret_chat_ttl_minutes", 120)))
+    # cap at a year: a huge configured value would overflow the datetime math below
+    ttl = max(5, min(525600, int(getattr(runtime.settings, "secret_chat_ttl_minutes", 120))))
     db.mark_secret_thread(
         user, root, expires_at=iso(utcnow() + timedelta(minutes=ttl))
     )

@@ -15,7 +15,7 @@ from bot.slack_api import (
     user_info,
     usergroup_members,
 )
-from bot.utils.text import display_name
+from bot.utils.text import display_name, escape_mrkdwn
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +79,8 @@ def _kv_csv(key: str, default: tuple[str, ...]) -> tuple[str, ...]:
     raw = _kv(key)
     if raw is None:
         return default
-    return tuple(item.strip() for item in str(raw).split(",") if item.strip())
+    # channel ids are uppercase; normalize so a lowercase entry still matches
+    return tuple(item.strip().upper() for item in str(raw).split(",") if item.strip())
 
 
 def welcome_config() -> WelcomeConfig:
@@ -145,7 +146,7 @@ def register(app) -> None:
 def _watches(channel_id: str | None, watched: tuple[str, ...]) -> bool:
     if not channel_id:
         return False
-    return "*" in watched or channel_id in watched
+    return "*" in watched or channel_id.upper() in watched
 
 
 def _ping_button(group: str, member: bool, *, panel: bool) -> dict[str, Any]:
@@ -217,8 +218,8 @@ async def on_member_joined(event: dict[str, Any], client) -> None:
             message,
             user=f"<@{user_id}>",
             channel=f"<#{channel}>",
-            bot=settings.bot_name,
-            name=name,
+            bot=escape_mrkdwn(settings.bot_name),
+            name=escape_mrkdwn(name),
         )
         if cfg.ping:
             text = f"{text}\n\n{cfg.ping}"
@@ -237,8 +238,8 @@ async def on_member_joined(event: dict[str, Any], client) -> None:
                 cfg.thread_text,
                 user=f"<@{user_id}>",
                 channel=f"<#{channel}>",
-                bot=settings.bot_name,
-                name=name,
+                bot=escape_mrkdwn(settings.bot_name),
+                name=escape_mrkdwn(name),
             ).strip()
             if thread_text or button is not None:
                 await post(
@@ -323,8 +324,8 @@ async def _send_welcome_dm(
     values = dict(
         user=f"<@{user_id}>",
         channel=f"<#{channel}>" if channel else "this channel",
-        bot=settings.bot_name,
-        name=name,
+        bot=escape_mrkdwn(settings.bot_name),
+        name=escape_mrkdwn(name),
     )
     parts: list[str] = []
     if want_welcome:

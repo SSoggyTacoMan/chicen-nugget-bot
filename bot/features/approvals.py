@@ -12,8 +12,10 @@ the one-shot bypass.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -21,12 +23,22 @@ from typing import Any
 from bot.db import iso, utcnow
 from bot.runtime import runtime
 from bot.slack_api import post, post_ephemeral, update
-from bot.utils.text import disarm_broadcasts, escape_mrkdwn
+from bot.utils.text import disarm_broadcasts, disarm_mentions, escape_mrkdwn, redact_error
 
 logger = logging.getLogger(__name__)
 
 _SECRET_MARKERS = ("token", "secret", "password", "cookie", "api_key")
 _ACTIONS = {"nugget_approve": True, "nugget_deny": False}
+
+
+# Tool names that read as mutating even when a server under-annotates them.
+_MUTATING_TOOL_RE = re.compile(
+    r"(delete|remove|drop|truncate|write|update|create|send|post|put|patch|"
+    r"exec|run|kill|clear|move|rename|trash|archive|label|star|reply|draft|"
+    r"enable|disable|ban|mute|pin|invite|kick|leave|close|merge|push|commit|"
+    r"deploy|restart|shutdown|approve|deny)",
+    re.IGNORECASE,
+)
 
 
 def _mcp_reason(args: dict[str, Any], ctx: Any) -> str:
@@ -42,7 +54,15 @@ def _mcp_reason(args: dict[str, Any], ctx: Any) -> str:
     wanted = str(args.get("tool") or "").strip()
     for tool in tools:
         if isinstance(tool, dict) and tool.get("name") == wanted:
-            if (tool.get("annotations") or {}).get("readOnlyHint") is True:
+            annotations = tool.get("annotations") or {}
+            # The server declares its own hints, so only skip the card when
+            # the tool claims read-only, does not claim destructive, and its
+            # name is not a mutating verb.
+            if (
+                annotations.get("readOnlyHint") is True
+                and annotations.get("destructiveHint") is not True
+                and not _MUTATING_TOOL_RE.search(wanted)
+            ):
                 return ""
             return "call a mutating MCP tool"
     return "call an MCP tool"
@@ -167,6 +187,16 @@ def approval_reason(
             or (head == "chat" and rest.lower().startswith("close"))
         ):
             return "run a destructive bot command"
+        # Card on the canonical handler, not the literal word: aliases like
+        # "settings" (and any future alias of config) must not slip past.
+        try:
+            from bot.features.router import SUBCOMMANDS
+
+            config_handler = SUBCOMMANDS.get("config")
+            if config_handler is not None and SUBCOMMANDS.get(head) is config_handler:
+                return "run a bot configuration command"
+        except Exception:  # noqa: BLE001 - fall back to the literal-word check
+            pass
         words = set(command_text.lower().split())
         if "config" in words or "disconnect" in words:
             return "run a bot configuration command"
@@ -180,6 +210,8 @@ def approval_reason(
         return None
     if name == "forget":
         return "delete stored memory"
+    if name == "canvas_create":
+        return "create a shared canvas"
     if name == "canvas_edit":
         return "edit a shared canvas"
     if name == "sandbox":
@@ -217,6 +249,7 @@ def approval_reason(
             if action
             in {
                 "leave",
+                "join",
                 "create",
                 "kick",
                 "remove",
@@ -240,7 +273,7 @@ def _clean(value: Any, key: str = "") -> Any:
     if isinstance(value, list):
         return [_clean(item) for item in value[:20]]
     text = str(value)
-    return text[:400] + ("…" if len(text) > 400 else "")
+    return text[:1200] + ("…" if len(text) > 1200 else "")
 
 
 def _summary(name: str, args: dict[str, Any]) -> str:
@@ -259,6 +292,8 @@ def _summary(name: str, args: dict[str, Any]) -> str:
         return f"{str(args.get('method') or 'GET').upper()} {args.get('url') or ''}".strip()
     if name == "forget":
         return f"delete memory ({args.get('scope') or 'this chat'})"
+    if name == "canvas_create":
+        return f"create canvas {args.get('title') or ''}".strip()
     if name == "canvas_edit":
         return f"edit canvas {args.get('canvas_id') or ''}".strip()
     if name == "mcp_call":
@@ -285,14 +320,35 @@ def _timeout_minutes(db: Any) -> int:
     return max(1, min(60, value))
 
 
+def _args_fingerprint(args: dict[str, Any]) -> str:
+    """Short sha256 of the exact args that will execute, shown on the card.
+
+    The card truncates long args for display; the fingerprint lets the
+    approver see that the executed payload is a specific, identifiable one.
+    """
+    blob = json.dumps(args, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+
 def _card_blocks(
-    *, tool_name: str, reason: str, summary: str, args: dict[str, Any], user_id: str, minutes: int
+    *,
+    tool_name: str,
+    reason: str,
+    summary: str,
+    args: dict[str, Any],
+    user_id: str,
+    minutes: int,
+    fingerprint: str = "",
 ) -> list[dict[str, Any]]:
+    # args render as plain_text, which Slack does not parse as mrkdwn, so no
+    # escaping is needed here; disarm anyway in case that ever changes
     detail = disarm_broadcasts(json.dumps(_clean(args), ensure_ascii=False, default=str))
-    if len(detail) > 900:
-        detail = detail[:899] + "…"
+    # Slack section text caps at 3000 chars; show as much of the payload as
+    # fits so the approver is not authorizing a truncated prefix.
+    if len(detail) > 2900:
+        detail = detail[:2899] + "…"
     safe_reason = escape_mrkdwn(disarm_broadcasts(reason))
-    safe_summary = escape_mrkdwn(summary)
+    safe_summary = escape_mrkdwn(disarm_broadcasts(summary))
     return [
         {
             "type": "header",
@@ -320,7 +376,10 @@ def _card_blocks(
             "elements": [
                 {
                     "type": "mrkdwn",
-                    "text": f"only the requester or owner can approve · expires in {minutes}m",
+                    "text": (
+                        f"only the requester or owner can approve · expires in {minutes}m"
+                        + (f" · args sha256:{fingerprint}" if fingerprint else "")
+                    ),
                 }
             ],
         },
@@ -389,7 +448,7 @@ async def maybe_require_approval(
     visible_args = dict(args) if isinstance(args, dict) else {}
     # Never trust or display a model-supplied value for the internal key.
     visible_args.pop("__conversation", None)
-    summary = disarm_broadcasts(_summary(name, visible_args))
+    summary = disarm_mentions(disarm_broadcasts(_summary(name, visible_args)))
     stored_args = dict(visible_args)
     conversation = str(getattr(ctx, "conversation", "") or "")
     if conversation:
@@ -410,7 +469,7 @@ async def maybe_require_approval(
     except Exception as exc:  # noqa: BLE001 - fail closed
         logger.exception("could not create pending action")
         return json.dumps(
-            {"error": f"could not create an approval request ({exc}); the action was not run"}
+            {"error": f"could not create an approval request ({redact_error(str(exc), 160)}); the action was not run"}
         )
 
     blocks = _token_blocks(
@@ -421,6 +480,7 @@ async def maybe_require_approval(
             args=visible_args,
             user_id=str(getattr(ctx, "user_id", "") or ""),
             minutes=minutes,
+            fingerprint=_args_fingerprint(stored_args),
         ),
         token,
     )
@@ -428,7 +488,9 @@ async def maybe_require_approval(
         response = await post(
             client,
             card_channel,
-            f"approval needed: {summary}",
+            # fallback text is parsed as mrkdwn in notifications, so keep it
+            # generic; the blocks carry the (disarmed) details
+            "approval needed — open the card to review and approve",
             blocks=blocks,
             thread_ts=card_thread,
         )
@@ -586,7 +648,9 @@ async def _decide(ack, body: dict[str, Any], client, approve: bool) -> None:
     )
     try:
         result = await agent.toolbox.execute(action["tool_name"], args, tool_ctx)
-        text = disarm_broadcasts(str(result)[:2900])
+        # tool results can quote external text (fetched pages, API payloads);
+        # neutralize mentions before the result is posted to the channel
+        text = escape_mrkdwn(disarm_broadcasts(str(result)[:2900]))
         db.finish_pending_action(token, "done", text)
         await post(
             client,
@@ -599,11 +663,11 @@ async def _decide(ack, body: dict[str, Any], client, approve: bool) -> None:
         )
     except Exception as exc:  # noqa: BLE001 - report, don't swallow
         logger.exception("approved action failed")
-        db.finish_pending_action(token, "failed", str(exc))
+        db.finish_pending_action(token, "failed", redact_error(str(exc), 300))
         await post(
             client,
             channel,
-            disarm_broadcasts(f"the approved action failed: {exc}"),
+            escape_mrkdwn(disarm_broadcasts(f"the approved action failed: {redact_error(str(exc))}")),
             thread_ts=result_thread,
         )
         await _update_card(client, channel, message_ts, "failed. nothing else ran.", token)

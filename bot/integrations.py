@@ -14,6 +14,7 @@ from bot.api_keys import API_SERVICES, api_key_status
 from bot.config import Settings
 from bot.db import Database
 from bot.identity import assistant_name
+from bot.utils.text import escape_mrkdwn, inline_code
 
 SETUP_INTEGRATIONS: tuple[tuple[str, str], ...] = (
     ("google", "Google"),
@@ -243,7 +244,7 @@ def setup_status_text(
     owner = owner_token_config(db, settings)
 
     if google["refresh_token"] and google["client_id"] and google["client_secret"]:
-        email = google_email(db)
+        email = escape_mrkdwn(google_email(db) or "")
         google_state = f"connected{f' as {email}' if email else ''}"
     elif google["access_token"]:
         google_state = "access token configured (expires; reconnect for auto-refresh)"
@@ -252,10 +253,11 @@ def setup_status_text(
     else:
         google_state = "not configured"
 
-    if github["token"] and github["username"]:
-        github_state = f"connected as @{github['username']} with a token"
-    elif github["username"]:
-        github_state = f"public API only as @{github['username']} (no token)"
+    github_user = escape_mrkdwn(github["username"] or "")
+    if github["token"] and github_user:
+        github_state = f"connected as @{github_user} with a token"
+    elif github_user:
+        github_state = f"public API only as @{github_user} (no token)"
     elif github["token"]:
         github_state = "token configured, username not set"
     else:
@@ -270,12 +272,14 @@ def setup_status_text(
     api_state = ", ".join(connected_apis) if connected_apis else "none"
 
     if imap["host"] and imap["user"] and imap["password"]:
-        email_state = f"configured for {imap['user']} at {imap['host']}"
+        email_state = (
+            f"configured for {escape_mrkdwn(imap['user'])} at {escape_mrkdwn(imap['host'])}"
+        )
     else:
         email_state = "not configured"
 
     if mac["url"]:
-        mac_state = f"bridge configured at {mac['url']}"
+        mac_state = f"bridge configured at {escape_mrkdwn(mac['url'])}"
     elif sys.platform == "darwin":
         mac_state = "local macOS control available"
     else:
@@ -296,7 +300,7 @@ def setup_status_text(
         )
 
     boi_state = (
-        f"connected as {assistant_name(settings, db)}"
+        f"connected as {escape_mrkdwn(assistant_name(settings, db))}"
         if assistant_identity
         else "not configured (SLACK_USER_TOKEN in the server env)"
     )
@@ -392,7 +396,7 @@ def prompt_integration_lines(
         f"- Boi personal user account ({assistant_name(settings, db)} / SLACK_USER_TOKEN): "
         f"{'connected' if assistant_identity else 'not configured (server env only)'}\n"
         f"- Posting in the owner's name: {owner_state}\n"
-        f"- models: bot app `{bot_model}`, Boi `{assistant_model}`"
+        f"- models: bot app `{inline_code(str(bot_model))}`, Boi `{inline_code(str(assistant_model))}`"
     )
 
 

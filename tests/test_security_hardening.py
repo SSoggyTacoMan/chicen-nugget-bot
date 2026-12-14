@@ -39,6 +39,7 @@ def test_guest_tool_schema_excludes_owner_tools():
 
     assert "roll_dice" in guest
     assert "get_weather" in guest
+    assert "magic_8ball" in guest
     # High-risk capabilities must never be advertised to a guest.
     for name in ("sandbox", "run_code", "browser", "github_info", "github_write", "api_request"):
         assert name not in guest
@@ -274,6 +275,24 @@ def test_api_request_writes_need_confirmation():
             resp.json.return_value = {}
             return resp
 
+        def stream(self, method, url, **kwargs):
+            Client.calls.append(method)
+
+            class _Stream:
+                status_code = 200
+                is_success = True
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *exc):
+                    return False
+
+                async def aiter_bytes(self):
+                    yield b"{}"
+
+            return _Stream()
+
     box = Toolbox(MagicMock())
     db = MagicMock()
     db.kv_get.return_value = "tok"
@@ -307,6 +326,8 @@ def test_guest_turns_cannot_reach_unguarded_tools():
             assert "owner" in out, name
         # The guest set still works.
         out = await box.execute("roll_dice", {"notation": "d6"}, guest)
+        assert "owner" not in out.lower()
+        out = await box.execute("magic_8ball", {"question": "will it rain?"}, guest)
         assert "owner" not in out.lower()
 
     asyncio.run(check())
@@ -459,3 +480,17 @@ def test_guests_cannot_enumerate_private_channels():
             assert "staff-plans" in owner
 
     asyncio.run(run())
+
+
+def test_magic_8ball_tool_answers_and_caps_question():
+    import asyncio
+
+    from bot.features.nuggets import EIGHT_BALL_ANSWERS
+
+    box = Toolbox(MagicMock())
+    ctx = _ctx()
+    out = asyncio.run(box.execute("magic_8ball", {"question": "x" * 500}, ctx))
+    assert any(f"*{a}*" in out for a in EIGHT_BALL_ANSWERS)
+    assert len(out) < 300
+    out = asyncio.run(box.execute("magic_8ball", {}, ctx))
+    assert any(f"*{a}*" in out for a in EIGHT_BALL_ANSWERS)

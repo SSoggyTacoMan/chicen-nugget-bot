@@ -41,6 +41,7 @@ from bot.slack_api import (
     user_info,
 )
 from bot.utils.text import (
+    redact_error,
     MAX_SLACK_TEXT,
     asks_for_silence,
     asks_to_be_left_alone,
@@ -49,6 +50,7 @@ from bot.utils.text import (
     chunk_options,
     disarm_broadcasts,
     display_name,
+    escape_mrkdwn,
     format_mrkdwn,
     has_owner_signature,
     incoming_text,
@@ -253,7 +255,7 @@ async def on_message(event: dict[str, Any], client) -> None:
     ):
         # A real @mention is owned by on_app_mention, which clears the mute and
         # answers. Everything else in a quiet place stays quiet.
-        logger.info(
+        logger.debug(
             "ignored a message in muted %s/%s",
             event.get("channel"),
             event.get("thread_ts") or "root",
@@ -275,8 +277,15 @@ async def on_message(event: dict[str, Any], client) -> None:
             return
         if await _handle_named_mention(event, client):
             return
-        await _handle_thread_continuation(event, client)
-        await _maybe_ambient(event, client)
+        # Each follow-up path is independent: one failing must not starve the
+        # others (the outer gather only isolates whole listeners).
+        for step in (_handle_thread_continuation, _maybe_ambient):
+            try:
+                await step(event, client)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                logger.exception("%s failed", step.__name__)
 
 
 async def on_app_mention(event: dict[str, Any], client) -> None:
@@ -404,7 +413,7 @@ async def on_reaction_added(event: dict[str, Any], client) -> None:
         try:
             await client.pins_add(channel=channel, timestamp=ts)
         except Exception as exc:  # noqa: BLE001
-            logger.info("could not pin %s/%s: %s", channel, ts, exc)
+            logger.info("could not pin %s/%s: %s", channel, ts, redact_error(str(exc), 160))
             return
         await react(client, channel, ts, "white_check_mark")
         return
@@ -790,7 +799,7 @@ async def _handle_dm(event: dict[str, Any], client) -> None:
         nudge = (
             "answered in your 🔒 secret thread ↑ - nothing is saved."
             if secret is not None
-            else f"answered in *{route.title or 'that chat'}*'s thread ↑ - "
+            else f"answered in *{escape_mrkdwn(str(route.title or 'that chat'))}*'s thread ↑ - "
             "`/nugget chat new` starts a new one."
         )
         await post_ephemeral(client, event["channel"], user_id, nudge)
@@ -1132,7 +1141,7 @@ async def _handle_thread_continuation(event: dict[str, Any], client) -> None:
             bot_last=bot_last,
         )
         if not decision.reply:
-            logger.info(
+            logger.debug(
                 "gate suppressed thread continuation for %s in %s: %s",
                 user_id,
                 channel,
@@ -1149,7 +1158,7 @@ async def _handle_thread_continuation(event: dict[str, Any], client) -> None:
         and not explicitly_named
         and time.monotonic() - _last_thread.get(key, _NEVER) < cooldown
     ):
-        logger.info("thread followup cooldown in %s (%ss)", channel, cooldown)
+        logger.debug("thread followup cooldown in %s (%ss)", channel, cooldown)
         return
 
     posted = await _handle_channel(

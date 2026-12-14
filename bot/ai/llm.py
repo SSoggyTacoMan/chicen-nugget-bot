@@ -22,6 +22,8 @@ from typing import Any
 import httpx
 from openai import AsyncOpenAI
 
+from bot.utils.text import redact_error
+
 logger = logging.getLogger(__name__)
 
 PROVIDER_AUTO = "auto"
@@ -203,13 +205,14 @@ class AnthropicChatClient(ChatClient):
                 continue
             if response.status_code >= 400:
                 raise RuntimeError(
-                    f"Error code: {response.status_code} - {response.text[:600]}"
+                    f"Error code: {response.status_code} - {redact_error(response.text, 600)}"
                 )
             try:
                 data = response.json()
             except ValueError as exc:
                 raise RuntimeError(
-                    f"invalid response from the anthropic endpoint: {exc}"
+                    "invalid response from the anthropic endpoint: "
+                    f"{redact_error(str(exc), 160)}"
                 ) from exc
             if not isinstance(data, dict):
                 raise TypeError("invalid response from the anthropic endpoint")

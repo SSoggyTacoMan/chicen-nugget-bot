@@ -8,6 +8,11 @@ from threading import Lock
 
 
 class RateLimiter:
+    # Past this many tracked keys, `allow` sweeps out keys whose newest hit is
+    # outside the window, so a long-running process doesn't accumulate one
+    # deque per user it has ever seen.
+    _SWEEP_THRESHOLD = 1024
+
     def __init__(self, limit_per_minute: int, window_seconds: float = 60.0) -> None:
         self.limit = max(0, limit_per_minute)
         self.window = window_seconds
@@ -28,6 +33,9 @@ class RateLimiter:
                 retry = max(1, int(self.window - (moment - hits[0])) + 1)
                 return False, retry
             hits.append(moment)
+            if len(self._hits) > self._SWEEP_THRESHOLD:
+                for stale in [k for k, d in self._hits.items() if not d or d[-1] <= cutoff]:
+                    self._hits.pop(stale, None)
             return True, 0
 
     def reset(self, key: str | None = None) -> None:

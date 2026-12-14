@@ -324,3 +324,12 @@ def test_review_public_records_usage():
     assert len(budget.records) == 1
     assert budget.records[0]["kind"] == "jev"
     assert budget.records[0]["user_id"] == "U1"
+
+
+def test_state_caps_message_and_recent_line_lengths():
+    state = _state("x" * 9000, "#chan", "someone", ["y" * 9000, "short"], bot_last=False)
+    assert "latest message: " + "x" * 2000 in state
+    assert "x" * 2001 not in state
+    assert "- " + "y" * 500 in state
+    assert "y" * 501 not in state
+    assert "- short" in state

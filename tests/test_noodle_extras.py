@@ -288,3 +288,37 @@ def test_status_block_can_include_a_message_line(tmp_path):
         )
         for block in blocks
     )
+
+
+def test_morning_escapes_external_facts(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from bot.features import morning
+    from bot.runtime import runtime
+
+    monkeypatch.setattr(morning.almanac, "fun_days_today", AsyncMock(return_value=["Nugget <!channel> Day"]))
+    monkeypatch.setattr(morning.almanac, "public_holidays_today", AsyncMock(return_value=[]))
+    monkeypatch.setattr(morning.weather, "line", AsyncMock(return_value=None))
+    monkeypatch.setattr(morning, "_news_line", AsyncMock(return_value="<@U999> headline"))
+    from types import SimpleNamespace
+    monkeypatch.setattr(runtime, "settings", SimpleNamespace(ai_enabled=False, owner_user_id="U_OWNER"))
+    text = asyncio.run(morning.build_morning())
+    assert "<!channel>" not in text
+    assert "&lt;!channel&gt;" in text
+    assert "<@U999>" not in text
+
+
+def test_lastfm_track_lines_escape_api_text():
+    from bot.lastfm import _track_line
+
+    line = _track_line(
+        {
+            "name": "Song <@U999>",
+            "artist": {"#text": "Artist <!channel>"},
+            "album": {"#text": "Album <https://evil.example|x>"},
+        }
+    )
+    assert "<@U999>" not in line and "&lt;@U999&gt;" in line
+    assert "<!channel>" not in line
+    assert "<https://evil.example|x>" not in line
