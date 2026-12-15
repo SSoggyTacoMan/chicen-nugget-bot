@@ -628,6 +628,10 @@ class ImageError(Exception):
         self.status = status
 
 
+class ReferenceImageError(ImageError):
+    """A user-facing invalid or oversized reference image."""
+
+
 async def cmd_imagine(ack, command, client) -> None:
     await ack()
     channel = command["channel_id"]
@@ -933,13 +937,17 @@ def _prepare_reference_image(
 ) -> tuple[bytes, str]:
     """Validate an input image for editing and return (bytes, sniffed mime)."""
     if not raw:
-        raise ImageError(400, f"{label} is empty")
+        raise ReferenceImageError(400, f"{label} is empty")
     if len(raw) > MAX_REFERENCE_IMAGE_BYTES:
         limit_mb = MAX_REFERENCE_IMAGE_BYTES // (1024 * 1024)
-        raise ImageError(400, f"{label} is too large to edit (max {limit_mb}MB)")
+        raise ReferenceImageError(
+            400, f"{label} is too large to edit (max {limit_mb}MB)"
+        )
     mime = _sniff_image_mime(raw)
     if mime not in _REFERENCE_IMAGE_MIMES:
-        raise ImageError(400, f"{label} isn't a png, jpeg, gif or webp image")
+        raise ReferenceImageError(
+            400, f"{label} isn't a png, jpeg, gif or webp image"
+        )
     try:
         from PIL import Image
 
@@ -947,12 +955,12 @@ def _prepare_reference_image(
         with Image.open(io.BytesIO(raw)) as image:
             width, height = image.size
             if width <= 0 or height <= 0 or width * height > MAX_IMAGE_PIXELS:
-                raise ImageError(400, f"{label} has unreasonable dimensions")
-            image.verify()
-    except ImageError:
+                raise ReferenceImageError(400, f"{label} has unreasonable dimensions")
+            image.load()
+    except ReferenceImageError:
         raise
     except Exception as exc:  # noqa: BLE001
-        raise ImageError(400, f"{label} isn't a readable image") from exc
+        raise ReferenceImageError(400, f"{label} isn't a readable image") from exc
     return raw, mime
 
 
@@ -979,14 +987,20 @@ async def _generate_image(
     ratio: str,
     reference_images: list[tuple[bytes, str]] | None = None,
 ) -> tuple[bytes, str]:
-    if len(reference_images or []) > MAX_IMAGE_REFERENCES:
-        raise ImageError(
+    raw_refs = list(reference_images or [])
+    if len(raw_refs) > MAX_IMAGE_REFERENCES:
+        raise ReferenceImageError(
             400, f"up to {MAX_IMAGE_REFERENCES} reference images are supported"
         )
-    prepared_refs = [
-        _prepare_reference_image(raw, f"reference image {index}")
-        for index, (raw, _mime) in enumerate(reference_images or [], start=1)
-    ]
+    prepared_refs = await asyncio.gather(
+        *(
+            asyncio.to_thread(
+                _prepare_reference_image, raw, f"reference image {index}"
+            )
+            for index, (raw, _mime) in enumerate(raw_refs, start=1)
+        )
+    )
+    content = await asyncio.to_thread(_image_request_content, prompt, prepared_refs)
     settings = runtime.settings
     cfg = image_settings.imagine_config(settings, runtime.db)
     models = [model for model in (cfg.model, cfg.fallback) if model]
@@ -996,12 +1010,7 @@ async def _generate_image(
     for model in models:
         payload: dict[str, Any] = {
             "model": model,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": _image_request_content(prompt, prepared_refs),
-                }
-            ],
+            "messages": [{"role": "user", "content": content}],
             "modalities": ["image", "text"],
             "image_config": {"aspect_ratio": ratio},
             "stream": False,

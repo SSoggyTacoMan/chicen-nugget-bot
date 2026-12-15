@@ -53,6 +53,7 @@ def test_prepare_reference_image_validates_type_and_size(monkeypatch):
 
 def test_generate_image_sends_reference_images_to_model():
     reference = _png(size=(4, 4), color=(0, 255, 0, 255))
+    reference2 = _png(size=(4, 4), color=(0, 0, 255, 255))
     output = _png()
     response = SimpleNamespace(
         status_code=200,
@@ -100,17 +101,20 @@ def test_generate_image_sends_reference_images_to_model():
         with patch.object(ai_commands.httpx, "AsyncClient", return_value=FakeClient()):
             image, mime = asyncio.run(
                 ai_commands._generate_image(
-                    "add a santa hat", "1:1", [(reference, "image/png")]
+                    "add a santa hat",
+                    "1:1",
+                    [(reference, "image/png"), (reference2, "image/png")],
                 )
             )
         assert image == output
         assert mime == "image/png"
         content = captured["json"]["messages"][0]["content"]
         assert content[0] == {"type": "text", "text": "add a santa hat"}
-        assert content[1]["type"] == "image_url"
-        data_url = content[1]["image_url"]["url"]
-        assert data_url.startswith("data:image/png;base64,")
-        assert base64.b64decode(data_url.split(",", 1)[1]) == reference
+        assert [part["type"] for part in content[1:]] == ["image_url", "image_url"]
+        for part, expected in zip(content[1:], (reference, reference2)):
+            data_url = part["image_url"]["url"]
+            assert data_url.startswith("data:image/png;base64,")
+            assert base64.b64decode(data_url.split(",", 1)[1]) == expected
     finally:
         runtime.settings, runtime.db = old
 

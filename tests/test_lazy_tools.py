@@ -90,8 +90,9 @@ def test_find_tools_finds_avatar_by_pfp():
         box = Toolbox(MagicMock())
         ctx = _ctx()
         result = json.loads(await box.execute("find_tools", {"query": "pfp"}, ctx))
-        assert result["loaded"] == ["fetch_user_avatar"]
+        assert result["loaded"] == ["fetch_user_avatar", "generate_image"]
         assert "fetch_user_avatar" in ctx.loaded_tools
+        assert "generate_image" in ctx.loaded_tools
 
     asyncio.run(main())
 

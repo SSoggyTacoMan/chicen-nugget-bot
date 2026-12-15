@@ -260,7 +260,7 @@ the `manage_channel` tool can `kick` or `remove` a member from a channel when th
 
 the cost field only affects the bot's internal `/nugget budget`, not the provider's bill. runtime choices override `IMAGINE_MODEL` / `IMAGINE_FALLBACK_MODEL` / `AI_IMAGE_COST_USD`.
 
-the `generate_image` tool can also edit existing images. pass up to four `reference_images`: `me`/`owner`/`@name`/a user id for a Slack profile picture (pfp), `attached` for an image on the triggering message or in the thread, a Slack file id or permalink, or a public image URL. for example, "add a santa hat to my pfp" edits the caller's actual Slack avatar with the configured image model and posts the result in the thread.
+the `generate_image` tool can also edit existing images (owner/admin only). pass up to four `reference_images`: `me`/`owner`/`@name`/a user id for a Slack profile picture (pfp), `attached` for an image on the triggering message or in the thread, a Slack file id or Slack file URL, or a public image URL. for example, "add a santa hat to my pfp" edits the caller's actual Slack avatar with the configured image model and posts the result in the thread.
 
 ### emoji export
 

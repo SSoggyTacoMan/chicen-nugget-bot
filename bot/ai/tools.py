@@ -1023,9 +1023,9 @@ _TOOL_ALIASES: dict[str, tuple[str, ...]] = {
     "skill": ("skill_search", "skill_read"),
     "playbook": ("skill_search", "skill_read"),
     "procedure": ("skill_search", "skill_read"),
-    "pfp": ("fetch_user_avatar",),
-    "avatar": ("fetch_user_avatar",),
-    "profile picture": ("fetch_user_avatar", "lookup_user"),
+    "pfp": ("fetch_user_avatar", "generate_image"),
+    "avatar": ("fetch_user_avatar", "generate_image"),
+    "profile picture": ("fetch_user_avatar", "lookup_user", "generate_image"),
 }
 
 _TOOL_STOP_WORDS = {
@@ -1860,7 +1860,7 @@ class Toolbox:
             ),
             tool(
                 "lookup_user",
-                "Find a Slack user by id, name, display name or email. Returns real ids for mentions and their profile picture (pfp/avatar) link. Use fetch_user_avatar to post the picture itself, or generate_image with reference_images to edit a pfp.",
+                "Find a Slack user by id, name, display name or email. Returns real ids for mentions and their profile picture (pfp/avatar) link. Use fetch_user_avatar to post the picture itself, or (owner/admin) generate_image with reference_images to edit a pfp.",
                 {"query": {"type": "string", "description": "User id, name, display name or email."}},
                 ["query"],
             ),
@@ -2350,7 +2350,7 @@ class Toolbox:
             ),
             tool(
                 "generate_image",
-                "Generate or edit an AI image from a prompt and post it to the channel or DM. Without reference_images it creates a new image. With reference_images it edits or combines existing images, including adding something to a Slack profile picture (pfp): pass 'me', 'owner', '@name' or a user id for a pfp; 'attached' for an image on the triggering message or elsewhere in this thread; a Slack file id (like F0123ABCD) or permalink; or a public http(s) image URL. Up to 4 images. Owner/admin or anyone on the image allowlist.",
+                "Generate or edit an AI image from a prompt and post it to the channel or DM. Without reference_images it creates a new image. With reference_images it edits or combines existing images (owner/admin only), including adding something to a Slack profile picture (pfp): pass 'me', 'owner', '@name' or a user id for a pfp; 'attached' for an image on the triggering message or elsewhere in this thread; a Slack file id (like F0123ABCD) or Slack file URL; or a public http(s) image URL. Up to 4 images. Generating from scratch is open to the owner/admin and anyone on the image allowlist.",
                 {
                     "prompt": {
                         "type": "string",
@@ -2363,7 +2363,7 @@ class Toolbox:
                     "reference_images": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Existing images to edit or combine (up to 4): 'me' / 'owner' / '@name' / a user id for a Slack profile picture (pfp), 'attached' for an image on this message or thread, a Slack file id or permalink, or a public image URL. Omit to generate from scratch.",
+                        "description": "Existing images to edit or combine (up to 4, owner/admin only): 'me' / 'owner' / '@name' / a user id for a Slack profile picture (pfp), 'attached' for an image on this message or thread, a Slack file id or Slack file URL, or a public image URL. Omit to generate from scratch.",
                     },
                 },
                 ["prompt"],
@@ -4240,7 +4240,9 @@ class Toolbox:
                 if status != 200 or not content:
                     continue
                 label = str(file.get("name") or "that Slack image")
-                return ai_commands._prepare_reference_image(content, label)
+                return await asyncio.to_thread(
+                    ai_commands._prepare_reference_image, content, label
+                )
         raise ValueError("couldn't download that Slack image")
 
     async def _reference_from_slack_file(
@@ -4261,8 +4263,11 @@ class Toolbox:
             channels.update(
                 item for item in (file.get(key) or []) if isinstance(item, str)
             )
-        if ctx.channel_id and channels and ctx.channel_id not in channels:
-            raise ValueError("that Slack file isn't shared in this conversation")
+        if not ctx.channel_id or ctx.channel_id not in channels:
+            raise ValueError(
+                "that Slack file isn't shared in this conversation, or its channel "
+                "couldn't be verified"
+            )
         mimetype = str(file.get("mimetype") or "")
         if mimetype and not mimetype.startswith("image/"):
             raise ValueError("that Slack file isn't an image")
@@ -4303,8 +4308,10 @@ class Toolbox:
             raise ValueError(
                 f"couldn't download <@{user_id}>'s profile picture (HTTP {status})"
             )
-        return ai_commands._prepare_reference_image(
-            content, f"<@{user_id}>'s profile picture"
+        return await asyncio.to_thread(
+            ai_commands._prepare_reference_image,
+            content,
+            f"<@{user_id}>'s profile picture",
         )
 
     async def _reference_from_attached(
@@ -4379,7 +4386,9 @@ class Toolbox:
             raise ValueError("that image is too large to edit (max 8MB)")
         if status != 200 or not content:
             raise ValueError(f"couldn't download that image (HTTP {status})")
-        return ai_commands._prepare_reference_image(content, "that image")
+        return await asyncio.to_thread(
+            ai_commands._prepare_reference_image, content, "that image"
+        )
 
     async def _resolve_reference_image(
         self, raw: Any, ctx: ToolContext
@@ -7651,9 +7660,29 @@ class Toolbox:
         from bot.features.ai_commands import (
             MAX_IMAGE_REFERENCES,
             ImageError,
+            ReferenceImageError,
             _generate_image,
         )
 
+        raw_refs = args.get("reference_images")
+        if raw_refs is None:
+            raw_refs = args.get("reference_image")
+        if raw_refs is None:
+            raw_refs = args.get("referenceImages")
+        if raw_refs is None:
+            raw_refs = []
+        elif isinstance(raw_refs, str):
+            raw_refs = [raw_refs]
+        if not isinstance(raw_refs, list):
+            return _error("reference_images must be a list of image references")
+        if len(raw_refs) > MAX_IMAGE_REFERENCES:
+            return _error(
+                f"up to {MAX_IMAGE_REFERENCES} reference images can be edited at once"
+            )
+        if raw_refs and not _need_owner(ctx):
+            return _error(
+                "editing images with reference_images is only for the owner/admin"
+            )
         gate = runtime.gate or Gate(ctx.settings, budget=getattr(runtime, "budget", None))
         verdict = await gate.review(prompt, user_id=ctx.user_id)
         if not verdict.allowed:
@@ -7670,21 +7699,6 @@ class Toolbox:
             ratio = "1:1"
         if not ctx.channel_id:
             return _error("no channel or dm context to post the image to")
-        raw_refs = args.get("reference_images")
-        if raw_refs is None:
-            raw_refs = args.get("reference_image")
-        if raw_refs is None:
-            raw_refs = args.get("referenceImages")
-        if raw_refs is None:
-            raw_refs = []
-        elif isinstance(raw_refs, str):
-            raw_refs = [raw_refs]
-        if not isinstance(raw_refs, list):
-            return _error("reference_images must be a list of image references")
-        if len(raw_refs) > MAX_IMAGE_REFERENCES:
-            return _error(
-                f"up to {MAX_IMAGE_REFERENCES} reference images can be edited at once"
-            )
         reference_images: list[tuple[bytes, str]] = []
         for ref in raw_refs:
             try:
@@ -7697,10 +7711,13 @@ class Toolbox:
             image_bytes, mime = await _generate_image(
                 prompt, ratio, reference_images or None
             )
+        except ReferenceImageError as exc:
+            return _error(str(exc))
         except ImageError as exc:
-            if exc.status == 400:
-                return _error(str(exc))
-            return _error(f"image generation failed: {redact_error(str(exc), 160)}")
+            return _error(
+                f"image generation failed (`{exc.status}`). try a different "
+                "prompt or reference image."
+            )
         except Exception as exc:  # noqa: BLE001
             return _error(f"image generation failed: {redact_error(str(exc), 160)}")
         cfg = images.imagine_config(ctx.settings, ctx.db)
