@@ -25,6 +25,7 @@ from bot.features import control as control_channel
 from bot.runtime import runtime
 from bot.slack_api import (
     _download_capped,
+    _sniff_image_mime,
     error_code,
     is_private_host,
     post,
@@ -613,6 +614,12 @@ async def cmd_forget(ack, command, client) -> None:
 # ------------------------------------------------------------------ /imagine
 # inline-base64 image completions can be several MB; cap the buffered body
 MAX_IMAGE_RESPONSE_BYTES = 12_000_000
+# Editing takes existing images as input; match Gorkie's edit limits.
+MAX_IMAGE_REFERENCES = 4
+MAX_REFERENCE_IMAGE_BYTES = 8 * 1024 * 1024
+_REFERENCE_IMAGE_MIMES = frozenset(
+    {"image/png", "image/jpeg", "image/gif", "image/webp"}
+)
 
 
 class ImageError(Exception):
@@ -921,7 +928,65 @@ def _validate_generated_image(raw: bytes, mime: str) -> tuple[bytes, str]:
         raise ImageError(502, "the model returned something that is not a usable image") from exc
 
 
-async def _generate_image(prompt: str, ratio: str) -> tuple[bytes, str]:
+def _prepare_reference_image(
+    raw: bytes, label: str = "that reference image"
+) -> tuple[bytes, str]:
+    """Validate an input image for editing and return (bytes, sniffed mime)."""
+    if not raw:
+        raise ImageError(400, f"{label} is empty")
+    if len(raw) > MAX_REFERENCE_IMAGE_BYTES:
+        limit_mb = MAX_REFERENCE_IMAGE_BYTES // (1024 * 1024)
+        raise ImageError(400, f"{label} is too large to edit (max {limit_mb}MB)")
+    mime = _sniff_image_mime(raw)
+    if mime not in _REFERENCE_IMAGE_MIMES:
+        raise ImageError(400, f"{label} isn't a png, jpeg, gif or webp image")
+    try:
+        from PIL import Image
+
+        Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+        with Image.open(io.BytesIO(raw)) as image:
+            width, height = image.size
+            if width <= 0 or height <= 0 or width * height > MAX_IMAGE_PIXELS:
+                raise ImageError(400, f"{label} has unreasonable dimensions")
+            image.verify()
+    except ImageError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise ImageError(400, f"{label} isn't a readable image") from exc
+    return raw, mime
+
+
+def _image_request_content(
+    prompt: str, reference_images: list[tuple[bytes, str]] | None = None
+) -> Any:
+    """Build the model user content, attaching reference images when editing."""
+    if not reference_images:
+        return prompt
+    parts: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+    for raw, mime in reference_images:
+        encoded = base64.b64encode(raw).decode("ascii")
+        parts.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:{mime};base64,{encoded}"},
+            }
+        )
+    return parts
+
+
+async def _generate_image(
+    prompt: str,
+    ratio: str,
+    reference_images: list[tuple[bytes, str]] | None = None,
+) -> tuple[bytes, str]:
+    if len(reference_images or []) > MAX_IMAGE_REFERENCES:
+        raise ImageError(
+            400, f"up to {MAX_IMAGE_REFERENCES} reference images are supported"
+        )
+    prepared_refs = [
+        _prepare_reference_image(raw, f"reference image {index}")
+        for index, (raw, _mime) in enumerate(reference_images or [], start=1)
+    ]
     settings = runtime.settings
     cfg = image_settings.imagine_config(settings, runtime.db)
     models = [model for model in (cfg.model, cfg.fallback) if model]
@@ -931,7 +996,12 @@ async def _generate_image(prompt: str, ratio: str) -> tuple[bytes, str]:
     for model in models:
         payload: dict[str, Any] = {
             "model": model,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": [
+                {
+                    "role": "user",
+                    "content": _image_request_content(prompt, prepared_refs),
+                }
+            ],
             "modalities": ["image", "text"],
             "image_config": {"aspect_ratio": ratio},
             "stream": False,
