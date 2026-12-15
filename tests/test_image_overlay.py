@@ -100,15 +100,82 @@ def test_composite_validates_arguments():
         image_overlay.composite_images(base, overlay, x_percent=500)
 
 
+def test_composite_rejects_extreme_aspect_ratio_resize():
+    base = _png()
+    tall = io.BytesIO()
+    Image.new("RGBA", (1, 5000), (0, 0, 255, 255)).save(tall, format="PNG")
+    with pytest.raises(image_overlay.OverlayError, match="too large|extreme"):
+        image_overlay.composite_images(base, tall.getvalue(), width_percent=45)
+
+
+def test_composite_supports_rotation_clipping_and_zero_opacity():
+    base = _png(color=(255, 0, 0, 255))
+    overlay = _png(size=(20, 20), color=(0, 0, 255, 255))
+    clipped, _, _ = image_overlay.composite_images(
+        base, overlay, x_percent=-5, y_percent=-5, width_percent=20
+    )
+    assert _pixel(clipped, (0, 0))[2] > 200
+
+    invisible, _, _ = image_overlay.composite_images(
+        base, overlay, position="center", width_percent=20, opacity=0
+    )
+    assert _pixel(invisible, (49, 49))[0] > 200
+    assert _pixel(invisible, (49, 49))[2] < 50
+
+    rotated, width, height = image_overlay.composite_images(
+        base, overlay, position="center", width_percent=20, rotate_degrees=45
+    )
+    assert (width, height) == (100, 100)
+    assert rotated
+
+
+def test_composite_rejects_too_large_rotation(monkeypatch):
+    monkeypatch.setattr(image_overlay, "MAX_OVERLAY_SIDE", 50)
+    base = _png()
+    overlay = _png(size=(40, 40), color=(0, 0, 255, 255))
+    with pytest.raises(image_overlay.OverlayError, match="too large"):
+        image_overlay.composite_images(
+            base, overlay, width_percent=40, rotate_degrees=45
+        )
+
+
 def test_svg_detection_and_safety():
     assert image_overlay.looks_like_svg(b'<svg xmlns="http://www.w3.org/2000/svg"></svg>')
     assert image_overlay.looks_like_svg(b'<?xml version="1.0"?><svg></svg>')
+    assert image_overlay.looks_like_svg(
+        b"<?xml version='1.0'?><!-- " + b"x" * 3000 + b" --><svg></svg>"
+    )
     assert not image_overlay.looks_like_svg(_png())
     image_overlay.validate_svg(b"<svg></svg>")
     with pytest.raises(image_overlay.OverlayError, match="unsafe"):
         image_overlay.validate_svg(b"<svg><script>alert(1)</script></svg>")
     with pytest.raises(image_overlay.OverlayError, match="too large"):
         image_overlay.validate_svg(b"<svg>" + b"x" * image_overlay.MAX_OVERLAY_BYTES + b"</svg>")
+
+
+def test_svg_route_filter_only_allows_local_schemes():
+    assert image_overlay._svg_request_allowed("data:image/svg+xml;base64,abc")
+    assert image_overlay._svg_request_allowed("about:blank")
+    assert image_overlay._svg_request_allowed("blob:https://example.com/id")
+    for blocked in (
+        "http://example.com/x.png",
+        "https://example.com/x.png",
+        "file:///etc/passwd",
+        "ftp://example.com/x",
+        "ws://example.com/x",
+    ):
+        assert not image_overlay._svg_request_allowed(blocked)
+
+
+def test_emoji_target_detection_handles_keycaps_and_markup():
+    from bot.ai.tools import _looks_like_emoji_target
+
+    assert _looks_like_emoji_target(":santa:")
+    assert _looks_like_emoji_target("<:santa:12345>")
+    assert _looks_like_emoji_target("1️⃣")
+    assert _looks_like_emoji_target("🎅")
+    assert not _looks_like_emoji_target("me")
+    assert not _looks_like_emoji_target("@maaren")
 
 
 def test_overlay_image_tool_uses_an_emoji_without_the_image_model():

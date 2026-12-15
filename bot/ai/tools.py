@@ -992,7 +992,7 @@ _TOOL_ALIASES: dict[str, tuple[str, ...]] = {
     "settings": ("bot_config", "nugget_command"),
     "config": ("bot_config", "nugget_command"),
     "access": ("pending_access_requests", "image_access"),
-    "emoji": ("export_emoji", "add_emoji"),
+    "emoji": ("export_emoji", "add_emoji", "overlay_image"),
     "voice": ("speak",),
     "tts": ("speak",),
     "holiday": ("public_holidays",),
@@ -1030,9 +1030,14 @@ _TOOL_ALIASES: dict[str, tuple[str, ...]] = {
     "skill": ("skill_search", "skill_read"),
     "playbook": ("skill_search", "skill_read"),
     "procedure": ("skill_search", "skill_read"),
-    "pfp": ("fetch_user_avatar", "generate_image"),
-    "avatar": ("fetch_user_avatar", "generate_image"),
-    "profile picture": ("fetch_user_avatar", "lookup_user", "generate_image"),
+    "pfp": ("fetch_user_avatar", "generate_image", "overlay_image"),
+    "avatar": ("fetch_user_avatar", "generate_image", "overlay_image"),
+    "profile picture": (
+        "fetch_user_avatar",
+        "lookup_user",
+        "generate_image",
+        "overlay_image",
+    ),
 }
 
 _TOOL_STOP_WORDS = {
@@ -1176,10 +1181,15 @@ _EMOJI_TARGET_RE = re.compile(
 )
 
 
+_KEYCAP_RE = re.compile(r"(?:[#*0-9]\ufe0f?\u20e3)+")
+
+
 def _looks_like_emoji_target(value: str) -> bool:
     text = (value or "").strip()
     if not text:
         return False
+    if _KEYCAP_RE.fullmatch(text):
+        return True
     if _EMOJI_TARGET_RE.fullmatch(text):
         return True
     targets = emoji_export.emoji_targets_in_text(text)
@@ -2391,7 +2401,7 @@ class Toolbox:
             ),
             tool(
                 "overlay_image",
-                "Overlay one image on top of another locally with Pillow (no image generation model, no AI cost) and post the result to the channel or DM. Use for adding a transparent PNG/SVG sticker or an emoji onto a profile picture or screenshot. base accepts 'me'/'owner'/'@name'/a user id for a Slack profile picture (pfp), 'attached' for an image on this message or in the thread, a Slack file id or Slack file URL, or a public image URL. overlay accepts the same image references, an emoji shortcode like ':santa:' or a Unicode emoji, or an SVG/PNG/JPEG/WebP/GIF URL/file. Owner/admin only.",
+                "Overlay one image on top of another locally with Pillow (no image generation model, no AI cost) and post the result to the channel or DM. Owner/admin only. Use for adding a transparent PNG/SVG sticker or an emoji onto a profile picture or screenshot. base accepts 'me'/'owner'/'@name'/a user id for a Slack profile picture (pfp), 'attached' for an image on this message or in the thread, a Slack file id or Slack file URL, or a public image URL. overlay accepts the same image references, an emoji shortcode like ':santa:' or a Unicode emoji, or an SVG/PNG/JPEG/WebP/GIF URL/file.",
                 {
                     "base": {
                         "type": "string",
@@ -2428,7 +2438,7 @@ class Toolbox:
                     },
                     "rotate_degrees": {
                         "type": "number",
-                        "description": "Rotate the overlay clockwise in degrees (e.g. -15). Default 0.",
+                        "description": "Rotate the overlay in degrees; positive is clockwise and negative is counter-clockwise (e.g. 15 tilts right, -15 tilts left). Default 0.",
                     },
                     "opacity": {
                         "type": "number",

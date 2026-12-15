@@ -19,6 +19,8 @@ from bot.utils.text import redact_error
 logger = logging.getLogger(__name__)
 
 MAX_IMAGE_PIXELS = 40_000_000
+MAX_OVERLAY_PIXELS = 16_000_000
+MAX_OVERLAY_SIDE = 16_384
 MAX_OVERLAY_BYTES = 8 * 1024 * 1024
 MAX_OUTPUT_BYTES = 20 * 1024 * 1024
 MAX_SVG_RENDER_SIZE = 1024
@@ -43,16 +45,21 @@ def looks_like_svg(raw: bytes) -> bool:
     """True when ``raw`` looks like SVG XML rather than a raster image."""
     if not raw:
         return False
-    head = raw[:2048]
+    head = raw[:65_536]
     if head.startswith(b"\xef\xbb\xbf"):
         head = head[3:]
     head = head.lstrip()
     lower = head.lower()
     if lower.startswith(b"<svg"):
         return True
-    if lower.startswith((b"<?xml", b"<!--", b"<!doctype svg")):
+    if lower.startswith((b"<?xml", b"<!--", b"<!doctype")):
         return b"<svg" in lower
     return False
+
+
+def _svg_request_allowed(url: str) -> bool:
+    """Only local/data/blob documents may load while rendering an SVG."""
+    return str(url).startswith(("data:", "blob:", "about:"))
 
 
 def validate_svg(raw: bytes) -> None:
@@ -158,12 +165,31 @@ def composite_images(
 
     target_width = max(1, round(base.width * width_pct / 100.0))
     target_height = max(1, round(overlay.height * target_width / overlay.width))
+    if (
+        target_width > MAX_OVERLAY_SIDE
+        or target_height > MAX_OVERLAY_SIDE
+        or target_width * target_height > MAX_OVERLAY_PIXELS
+    ):
+        raise OverlayError(
+            "overlay is too large at that width; reduce width_percent or use "
+            "a less extreme aspect ratio"
+        )
     overlay = overlay.resize(
         (target_width, target_height), Image.Resampling.LANCZOS
     )
     if _bool(flip_horizontal):
         overlay = overlay.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
     if rotation:
+        radians = math.radians(rotation)
+        cos_a, sin_a = abs(math.cos(radians)), abs(math.sin(radians))
+        rotated_w = math.ceil(overlay.width * cos_a + overlay.height * sin_a)
+        rotated_h = math.ceil(overlay.width * sin_a + overlay.height * cos_a)
+        if (
+            rotated_w > MAX_OVERLAY_SIDE
+            or rotated_h > MAX_OVERLAY_SIDE
+            or rotated_w * rotated_h > MAX_OVERLAY_PIXELS
+        ):
+            raise OverlayError("the rotated overlay is too large to composite safely")
         overlay = overlay.rotate(
             -rotation,
             resample=Image.Resampling.BICUBIC,
@@ -254,10 +280,10 @@ async def rasterize_svg(
 
             async def _block_remote(route: Any) -> None:
                 url = str(route.request.url)
-                if url.startswith(("http://", "https://")):
-                    await route.abort()
-                else:
+                if _svg_request_allowed(url):
                     await route.continue_()
+                else:
+                    await route.abort()
 
             await context.route("**/*", _block_remote)
             page = await context.new_page()
@@ -314,6 +340,8 @@ __all__ = [
     "DEFAULT_WIDTH_PERCENT",
     "MAX_IMAGE_PIXELS",
     "MAX_OVERLAY_BYTES",
+    "MAX_OVERLAY_PIXELS",
+    "MAX_OVERLAY_SIDE",
     "OverlayError",
     "POSITIONS",
     "composite_images",

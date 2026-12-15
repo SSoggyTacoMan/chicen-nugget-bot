@@ -262,7 +262,7 @@ the cost field only affects the bot's internal `/nugget budget`, not the provide
 
 the `generate_image` tool can also edit existing images (owner/admin only). pass up to four `reference_images`: `me`/`owner`/`@name`/a user id for a Slack profile picture (pfp), `attached` for an image on the triggering message or in the thread, a Slack file id or Slack file URL, or a public image URL. for example, "add a santa hat to my pfp" edits the caller's actual Slack avatar with the configured image model and posts the result in the thread.
 
-for overlays that don't need an AI model, the `overlay_image` tool fetches an image/emoji/SVG sticker and composites it locally with Pillow (no image model cost). `base` and `overlay` accept the same image references, `overlay` can also be an emoji shortcode like `:santa:` or a Unicode emoji, and SVG overlays render through headless Chromium. optional placement/scale/rotation/opacity/flip parameters let you position the overlay (default `top`, 45% of the base width).
+for overlays that don't need an AI model, the `overlay_image` tool (owner/admin only) fetches an image/emoji/SVG sticker and composites it locally with Pillow (no image model cost). `base` and `overlay` accept the same image references, `overlay` can also be an emoji shortcode like `:santa:` or a Unicode emoji, and SVG overlays render through headless Chromium. optional placement/scale/rotation/opacity/flip parameters let you position the overlay (default `top`, 45% of the base width).
 
 ### emoji export
 

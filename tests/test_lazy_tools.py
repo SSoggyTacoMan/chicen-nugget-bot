@@ -90,9 +90,14 @@ def test_find_tools_finds_avatar_by_pfp():
         box = Toolbox(MagicMock())
         ctx = _ctx()
         result = json.loads(await box.execute("find_tools", {"query": "pfp"}, ctx))
-        assert result["loaded"] == ["fetch_user_avatar", "generate_image"]
+        assert result["loaded"] == [
+            "fetch_user_avatar",
+            "generate_image",
+            "overlay_image",
+        ]
         assert "fetch_user_avatar" in ctx.loaded_tools
         assert "generate_image" in ctx.loaded_tools
+        assert "overlay_image" in ctx.loaded_tools
 
     asyncio.run(main())
 
@@ -118,6 +123,21 @@ def test_find_tools_finds_local_image_overlay():
             await box.execute("find_tools", {"query": "overlay a sticker"}, ctx)
         )
         assert result["loaded"] == ["overlay_image"]
+        assert "overlay_image" in ctx.loaded_tools
+
+    asyncio.run(main())
+
+
+def test_find_tools_finds_overlay_for_emoji_on_pfp():
+    async def main():
+        box = Toolbox(MagicMock())
+        ctx = _ctx()
+        result = json.loads(
+            await box.execute(
+                "find_tools", {"query": "add an emoji to my pfp"}, ctx
+            )
+        )
+        assert "overlay_image" in result["loaded"]
         assert "overlay_image" in ctx.loaded_tools
 
     asyncio.run(main())
