@@ -301,15 +301,26 @@ _BROADCAST_RE = re.compile(
     r"!(channel|everyone|here|subteam\^[A-Z0-9]+)(?:\|[^>]*)?", re.IGNORECASE
 )
 _KEPT_SCHEMES = {"http", "https", "mailto"}
+# Real Slack user/channel mentions the model is allowed to emit in its replies.
+# Without this, `<@U123>` came out HTML-escaped (`&lt;@U123&gt;`) and Slack
+# rendered the literal text instead of a mention.
+_LIVE_MENTION_RE = re.compile(
+    r"^(?:@[UW][A-Z0-9]+(?:\|[^<>]*)?|#[CG][A-Z0-9]+(?:\|[^<>]*)?)$"
+)
 
 
-def _disarm_entities(text: str, *, keep_links: bool = True) -> str:
+def _disarm_entities(
+    text: str, *, keep_links: bool = True, allow_mentions: bool = False
+) -> str:
     """Neutralize Slack entities (mentions, broadcasts, odd-scheme links).
 
     Model output can contain `<@U...>` / `<#C...>` / `<!...>` or
     `<scheme:...>` pasted from a fetched page, and Slack would render those
-    as live mentions/links. Web links stay intact unless keep_links is off;
-    code spans are protected by the caller (they render literally).
+    as live mentions/links. With ``allow_mentions`` real user and channel
+    mentions are kept so the assistant can actually ping people it was asked
+    to mention; broadcasts and malformed entities are still disarmed. Web
+    links stay intact unless keep_links is off; code spans are protected by
+    the caller (they render literally).
     """
 
     def repl(match: re.Match[str]) -> str:
@@ -321,6 +332,8 @@ def _disarm_entities(text: str, *, keep_links: bool = True) -> str:
                 return "@" + broadcast.group(1)
             return "&lt;" + inner + "&gt;"
         if inner.startswith(("@", "#")):
+            if allow_mentions and _LIVE_MENTION_RE.match(inner):
+                return match.group(0)
             return "&lt;" + inner + "&gt;"
         scheme = _ENTITY_SCHEME_RE.match(inner)
         if scheme:
@@ -350,8 +363,9 @@ def format_mrkdwn(text: str) -> str:
     """Normalize common Markdown constructs (bold, links, headings, dashes) to Slack mrkdwn.
 
     Protects fenced code blocks and inline code spans from modification, strips
-    unsupported code block language tags, auto-closes dangling code fences, and
-    neutralizes mention/broadcast entities so pasted text cannot ping anyone.
+    unsupported code block language tags, auto-closes dangling code fences,
+    keeps real user/channel mentions so replies can ping people, and neutralizes
+    broadcast and odd-scheme entities so pasted text cannot ping everyone.
     """
     if not text:
         return ""
@@ -379,7 +393,7 @@ def format_mrkdwn(text: str) -> str:
         t = re.sub(r"~~(.+?)~~", r"~\1~", t)
         t = re.sub(r"\[([^\]\n]+)\]\((https?://[^\)\s]+)\)", r"<\2|\1>", t)
         t = re.sub(r"(?m)^#{1,6}[ \t]+([^\n]+)$", r"*\1*", t)
-        t = _disarm_entities(t)
+        t = _disarm_entities(t, allow_mentions=True)
         out.append(t)
     return "".join(out)
 
