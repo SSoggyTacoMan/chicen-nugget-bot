@@ -12,6 +12,7 @@ import re
 import secrets
 from typing import Any
 
+from bot.boi_delivery import post_as_boi
 from bot.features.welcomer import join_text, leave_text
 from bot.runtime import runtime
 from bot.slack_api import (
@@ -21,7 +22,7 @@ from bot.slack_api import (
     post_ephemeral,
     update,
 )
-from bot.utils.text import escape_mrkdwn
+from bot.utils.text import disarm_broadcasts, escape_mrkdwn, format_mrkdwn
 logger = logging.getLogger(__name__)
 
 GROUP_JOIN_ACTION = "spawn_group_join"
@@ -30,6 +31,7 @@ SIGNUP_JOIN_ACTION = "spawn_signup_join"
 SIGNUP_LEAVE_ACTION = "spawn_signup_leave"
 CHECKIN_ACTION = "spawn_checkin_toggle"
 LINK_ACTION = "spawn_link_open"
+INFO_ACTION = "spawn_info_open"
 
 
 def register(app) -> None:
@@ -39,6 +41,7 @@ def register(app) -> None:
     app.action(SIGNUP_LEAVE_ACTION)(on_signup_leave)
     app.action(CHECKIN_ACTION)(on_checkin_toggle)
     app.action(LINK_ACTION)(on_link_ack)
+    app.action(INFO_ACTION)(on_info_open)
 
 
 # ----------------------------------------------------------- group resolution
@@ -140,6 +143,80 @@ def link_button_blocks(label: str, url: str) -> list[dict[str, Any]]:
 
 async def on_link_ack(ack) -> None:
     await ack()
+
+
+# ----------------------------------------------------------------- info buttons
+def new_info_id(db) -> str:
+    for _ in range(10):
+        candidate = secrets.token_hex(4)
+        if db.info_button(candidate) is None:
+            return candidate
+    return secrets.token_hex(6)
+
+
+def create_info_button(
+    db,
+    *,
+    body: str = "",
+    snippet_name: str = "",
+    created_by: str = "",
+) -> str:
+    info_id = new_info_id(db)
+    db.create_info_button(info_id, body, snippet_name, created_by)
+    return info_id
+
+
+def info_button_blocks(info_id: str, label: str) -> list[dict[str, Any]]:
+    return [
+        {
+            "type": "actions",
+            "elements": [
+                {
+                    "type": "button",
+                    "text": {
+                        "type": "plain_text",
+                        "text": (label.strip() or "open info")[:75],
+                        "emoji": True,
+                    },
+                    "style": "primary",
+                    "action_id": INFO_ACTION,
+                    "value": info_id,
+                }
+            ],
+        }
+    ]
+
+
+async def on_info_open(ack, body, action, client, respond) -> None:
+    await ack()
+    user_id = (body.get("user") or {}).get("id")
+    channel = ((body.get("channel") or {}).get("id")) or ""
+    info_id = str(action.get("value") or "").strip()
+    if not user_id or not info_id or runtime.db is None:
+        return
+    row = runtime.db.info_button(info_id)
+    if row is None:
+        await _reply(body, respond, client, "that info button is no longer available.")
+        return
+    snippet_name = str(row.get("snippet_name") or "").strip()
+    raw_body = ""
+    if snippet_name:
+        snippet = runtime.db.snippet(snippet_name)
+        if snippet is not None:
+            raw_body = str(snippet.get("body") or "")
+    if not raw_body:
+        raw_body = str(row.get("body") or "")
+    if not raw_body.strip():
+        await _reply(body, respond, client, "nothing is attached to that button yet.")
+        return
+    text = raw_body.replace("{user}", f"<@{user_id}>")
+    if channel:
+        text = text.replace("{channel}", f"<#{channel}>")
+    text = disarm_broadcasts(format_mrkdwn(text))
+    if not await post_as_boi(client, user_id, text):
+        await _reply(body, respond, client, text)
+        return
+    await _reply(body, respond, client, "sent it to your DMs.")
 
 
 # --------------------------------------------------------------- group buttons
@@ -498,21 +575,26 @@ __all__ = [
     "CHECKIN_ACTION",
     "GROUP_JOIN_ACTION",
     "GROUP_LEAVE_ACTION",
+    "INFO_ACTION",
     "LINK_ACTION",
     "SIGNUP_JOIN_ACTION",
     "SIGNUP_LEAVE_ACTION",
     "checkin_message",
     "create_checkin",
+    "create_info_button",
     "create_signup",
     "group_button_blocks",
     "group_label",
+    "info_button_blocks",
     "link_button_blocks",
     "match_usergroup",
     "new_checkin_id",
+    "new_info_id",
     "new_signup_id",
     "on_checkin_toggle",
     "on_group_join",
     "on_group_leave",
+    "on_info_open",
     "on_link_ack",
     "on_signup_join",
     "on_signup_leave",

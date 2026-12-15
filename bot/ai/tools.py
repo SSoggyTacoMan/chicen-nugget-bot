@@ -1289,6 +1289,7 @@ class Toolbox:
             "spawn_poll",
             "spawn_signup",
             "spawn_link_button",
+            "spawn_info_button",
             "spawn_checkin",
             "manage_usergroups",
             "canvas_read",
@@ -2116,6 +2117,38 @@ class Toolbox:
                     },
                 },
                 ["title"],
+            ),
+            tool(
+                "spawn_info_button",
+                "Spawn a button that privately DMs the person who presses it a block of text or a saved snippet, e.g. 'spawn a button here that DMs people the rules'. Optional text above the button. Owner/admin only. This asks for approval.",
+                {
+                    "label": {"type": "string", "description": "Short button label, e.g. 'DM me the rules'."},
+                    "body": {
+                        "type": "string",
+                        "description": "Text to DM when pressed. Supports {user} and {channel} placeholders. Optional if snippet is given.",
+                    },
+                    "snippet": {
+                        "type": "string",
+                        "description": "Optional snippet name to send instead (uses its current body at click time).",
+                    },
+                    "text": {
+                        "type": "string",
+                        "description": "Optional message text shown above the button.",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Channel id, #name, or 'here' (default: this channel).",
+                    },
+                    "thread": {
+                        "type": "boolean",
+                        "description": "Reply in the current thread instead of posting at the channel root. Default false.",
+                    },
+                    "thread_ts": {
+                        "type": "string",
+                        "description": "Optional explicit parent message timestamp.",
+                    },
+                },
+                ["label"],
             ),
             tool(
                 "spawn_link_button",
@@ -5233,6 +5266,68 @@ class Toolbox:
         )
         cap = f", cap {capacity}" if capacity else ""
         return f"spawned signup `#{signup_id}` in {loc}{cap} (ts {result.get('ts')})."
+
+    async def _tool_spawn_info_button(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can spawn buttons")
+        label = str(args.get("label") or "").strip()
+        body = str(args.get("body") or "").strip()
+        snippet_name = ""
+        raw_snippet = str(args.get("snippet") or "").strip()
+        if raw_snippet:
+            from bot.features.snippets import normalize_name
+
+            snippet_name = normalize_name(raw_snippet)
+            if not snippet_name:
+                return _error(f"invalid snippet name {raw_snippet!r}")
+            if ctx.db.snippet(snippet_name) is None:
+                return _error(f"no snippet named `?{snippet_name}`")
+        if not label:
+            return _error("label is required")
+        if len(label) > 75:
+            return _error("button label must be 75 characters or fewer")
+        if not body and not snippet_name:
+            return _error("provide body text or a snippet to send")
+        if len(body) > 4000:
+            return _error("body text is too long (max 4000)")
+        channel_id, thread_ts, target_error = await self._spawn_target(args, ctx)
+        if target_error or not channel_id:
+            return _error(target_error or "could not resolve channel")
+        info_id = spawn.create_info_button(
+            ctx.db,
+            body=body,
+            snippet_name=snippet_name,
+            created_by=ctx.user_id,
+        )
+        raw_text = str(args.get("text") or "").strip()
+        blocks: list[dict[str, Any]] = []
+        if raw_text:
+            formatted = disarm_broadcasts(format_mrkdwn(raw_text))
+            blocks.append(
+                {"type": "section", "text": {"type": "mrkdwn", "text": formatted[:2900]}}
+            )
+            fallback = formatted
+        else:
+            fallback = escape_mrkdwn(label)
+        blocks.extend(spawn.info_button_blocks(info_id, label))
+        result = await self._post_spawn_message(
+            ctx, channel_id, fallback, blocks, thread_ts=thread_ts
+        )
+        if not result:
+            return _error(
+                "slack rejected the message. make sure the bot is in that channel."
+            )
+        loc = (
+            f"<#{channel_id}> (thread {thread_ts})"
+            if thread_ts
+            else f"<#{channel_id}>"
+        )
+        return (
+            f"spawned an info button {escape_mrkdwn(label)!r} in {loc} "
+            f"(ts {result.get('ts')})."
+        )
 
     async def _tool_spawn_link_button(
         self, args: dict[str, Any], ctx: ToolContext

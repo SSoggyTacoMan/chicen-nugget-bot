@@ -611,3 +611,59 @@ def test_spawn_link_button_validates_url_and_posts(tmp_path):
         )
     finally:
         db.close()
+
+
+def test_spawn_info_button_posts_and_dms_presser(tmp_path):
+    db = _db(tmp_path)
+    db.add_snippet("rules", "be nice, {user}")
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "10.1"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_info_button",
+                    {"label": "DM me the rules", "snippet": "?rules"},
+                    ctx,
+                )
+            assert "spawned an info button" in result
+            blocks = send.call_args.kwargs["blocks"]
+            element = blocks[0]["elements"][0]
+            assert element["action_id"] == spawn.INFO_ACTION
+            info_id = element["value"]
+            assert db.info_button(info_id)["snippet_name"] == "rules"
+            assert db.info_button(info_id)["body"] == ""
+
+            respond = AsyncMock()
+            ack = AsyncMock()
+            body = {"user": {"id": "U1"}, "channel": {"id": "C1"}}
+            old_db = runtime.db
+            runtime.db = db
+            try:
+                with patch(
+                    "bot.features.spawn.post_as_boi",
+                    AsyncMock(return_value={"ts": "10.2"}),
+                ) as dm:
+                    await spawn.on_info_open(
+                        ack, body, {"value": info_id}, AsyncMock(), respond
+                    )
+                assert dm.call_args.args[1] == "U1"
+                assert dm.call_args.args[2] == "be nice, <@U1>"
+                assert "sent it to your DMs" in respond.call_args.kwargs["text"]
+            finally:
+                runtime.db = old_db
+
+            out = await box.execute(
+                "spawn_info_button", {"label": "bad"}, ctx
+            )
+            assert "provide body text or a snippet" in out
+
+        asyncio.run(run())
+        assert (
+            approvals.approval_reason("spawn_info_button", {"label": "rules"})
+            == "spawn an info button message"
+        )
+    finally:
+        db.close()

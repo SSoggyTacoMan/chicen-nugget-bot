@@ -169,6 +169,14 @@ CREATE TABLE IF NOT EXISTS spawn_checkin_users (
     PRIMARY KEY (checkin_id, user_id)
 );
 
+CREATE TABLE IF NOT EXISTS spawn_info_buttons (
+    id TEXT PRIMARY KEY,
+    body TEXT NOT NULL DEFAULT '',
+    snippet_name TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS bot_threads (
     channel_id TEXT NOT NULL,
     thread_ts TEXT NOT NULL,
@@ -1833,6 +1841,29 @@ class Database:
             )
             conn.commit()
             return "added"
+
+    # ----------------------------------------------------- spawned info buttons
+    def create_info_button(
+        self,
+        info_id: str,
+        body: str,
+        snippet_name: str = "",
+        created_by: str = "",
+    ) -> None:
+        self._write(
+            "INSERT INTO spawn_info_buttons (id, body, snippet_name, created_by, created_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (
+                info_id,
+                body[:4000],
+                snippet_name[:100],
+                (created_by or "")[:100],
+                iso(),
+            ),
+        )
+
+    def info_button(self, info_id: str) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM spawn_info_buttons WHERE id = ?", (info_id,))
 
     # ---------------------------------------------------------------- ai usage
     def record_ai_usage(
