@@ -1290,6 +1290,7 @@ class Toolbox:
             "spawn_signup",
             "spawn_link_button",
             "spawn_info_button",
+            "spawn_access_button",
             "spawn_checkin",
             "manage_usergroups",
             "canvas_read",
@@ -2117,6 +2118,29 @@ class Toolbox:
                     },
                 },
                 ["title"],
+            ),
+            tool(
+                "spawn_access_button",
+                "Spawn a tier-2 access request button/panel in a channel (root/top-level by default). Pressing it opens the access request modal. e.g. 'spawn a button here to request tier 2 access'. Owner/admin only; requires tier 2 access to be configured. This asks for approval.",
+                {
+                    "text": {
+                        "type": "string",
+                        "description": "Optional message text above the request button.",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Channel id, #name, or 'here' (default: this channel).",
+                    },
+                    "thread": {
+                        "type": "boolean",
+                        "description": "Reply in the current thread instead of posting at the channel root. Default false.",
+                    },
+                    "thread_ts": {
+                        "type": "string",
+                        "description": "Optional explicit parent message timestamp.",
+                    },
+                },
+                [],
             ),
             tool(
                 "spawn_info_button",
@@ -5266,6 +5290,41 @@ class Toolbox:
         )
         cap = f", cap {capacity}" if capacity else ""
         return f"spawned signup `#{signup_id}` in {loc}{cap} (ts {result.get('ts')})."
+
+    async def _tool_spawn_access_button(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can spawn access buttons")
+        from bot.features import access
+
+        if not access.access_enabled():
+            return _error(
+                "tier 2 access isn't set up yet; configure an access channel first "
+                "(/nugget setup channels or ACCESS_CHANNEL_ID)."
+            )
+        channel_id, thread_ts, target_error = await self._spawn_target(args, ctx)
+        if target_error or not channel_id:
+            return _error(target_error or "could not resolve channel")
+        raw_text = str(args.get("text") or "").strip()
+        intro = (
+            disarm_broadcasts(format_mrkdwn(raw_text)) if raw_text else None
+        )
+        blocks = access.panel_blocks(intro)
+        fallback = intro or "tier 2 access: hit the button to request it"
+        result = await self._post_spawn_message(
+            ctx, channel_id, fallback, blocks, thread_ts=thread_ts
+        )
+        if not result:
+            return _error(
+                "slack rejected the message. make sure the bot is in that channel."
+            )
+        loc = (
+            f"<#{channel_id}> (thread {thread_ts})"
+            if thread_ts
+            else f"<#{channel_id}>"
+        )
+        return f"spawned an access-request button in {loc} (ts {result.get('ts')})."
 
     async def _tool_spawn_info_button(
         self, args: dict[str, Any], ctx: ToolContext

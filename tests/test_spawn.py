@@ -667,3 +667,48 @@ def test_spawn_info_button_posts_and_dms_presser(tmp_path):
         )
     finally:
         db.close()
+
+
+def test_spawn_access_button_requires_access_setup_and_posts(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old_db = runtime.db
+    old_settings = runtime.settings
+    runtime.db = db
+    runtime.settings = SimpleNamespace(
+        access_channel_id="C_ACCESS",
+        access_panel_text="need access? hit the button",
+        owner_user_id="U_OWNER",
+    )
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "11.1"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_access_button",
+                    {"text": "want in? <!channel>"},
+                    ctx,
+                )
+            assert "spawned an access-request button" in result
+            blocks = send.call_args.kwargs["blocks"]
+            assert "want in? @channel" in blocks[0]["text"]["text"]
+            element = blocks[1]["elements"][0]
+            assert element["action_id"] == "access_request"
+            assert element["value"] == "panel"
+            assert "<@U_OWNER>" in blocks[2]["elements"][0]["text"]
+
+            runtime.db.kv_set("config:tier2", "false")
+            out = await box.execute("spawn_access_button", {}, ctx)
+            assert "isn't set up" in out
+
+        asyncio.run(run())
+        assert (
+            approvals.approval_reason("spawn_access_button", {})
+            == "spawn an access-request button message"
+        )
+    finally:
+        runtime.db = old_db
+        runtime.settings = old_settings
+        db.close()
