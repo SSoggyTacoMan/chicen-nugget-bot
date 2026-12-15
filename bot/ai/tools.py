@@ -1293,6 +1293,7 @@ class Toolbox:
             "spawn_access_button",
             "spawn_invite_button",
             "manage_bookmarks",
+            "manage_snippet",
             "spawn_checkin",
             "manage_usergroups",
             "canvas_read",
@@ -2120,6 +2121,30 @@ class Toolbox:
                     },
                 },
                 ["title"],
+            ),
+            tool(
+                "manage_snippet",
+                "Manage workspace snippets (canned `?name` replies): list, add or update one, or remove one. e.g. 'add a snippet called rules that replies ...'. Body supports the user and channel placeholders. Owner/admin only; changes ask for approval.",
+                {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "add", "remove"],
+                        "description": "Action to perform.",
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "Snippet name without the question mark, e.g. rules.",
+                    },
+                    "body": {
+                        "type": "string",
+                        "description": "Reply body for add. Max 3000 chars; supports {user} and {channel} placeholders.",
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "Optional filter for list on name/body.",
+                    },
+                },
+                ["action"],
             ),
             tool(
                 "manage_bookmarks",
@@ -5349,6 +5374,57 @@ class Toolbox:
         )
         cap = f", cap {capacity}" if capacity else ""
         return f"spawned signup `#{signup_id}` in {loc}{cap} (ts {result.get('ts')})."
+
+    async def _tool_manage_snippet(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can manage snippets")
+        from bot.features.snippets import MAX_BODY, normalize_name
+
+        action = str(args.get("action") or "list").strip().lower()
+        if action not in {"list", "add", "remove"}:
+            return _error("action must be list, add, or remove")
+        if action == "list":
+            rows = ctx.db.list_snippets(200)
+            query = str(args.get("query") or "").strip().lower()
+            if query:
+                rows = [
+                    row
+                    for row in rows
+                    if query in str(row.get("name") or "").lower()
+                    or query in str(row.get("body") or "").lower()
+                ]
+            return _json(
+                [
+                    {
+                        "name": row.get("name"),
+                        "body": row.get("body"),
+                        "uses": row.get("uses", 0),
+                        "updated_at": row.get("updated_at") or row.get("created_at"),
+                    }
+                    for row in rows
+                ]
+            )
+        raw_name = str(args.get("name") or "").strip()
+        name = normalize_name(raw_name)
+        if not name:
+            return _error(
+                "snippet name must be letters, numbers, - or _ (max 40), no leading ?"
+            )
+        if action == "remove":
+            if ctx.db.delete_snippet(name):
+                return f"removed snippet `?{name}`."
+            return _error(f"no snippet named `?{name}`")
+        body = str(args.get("body") or "").strip()
+        if not body:
+            return _error("body is required to add a snippet")
+        if len(body) > MAX_BODY:
+            return _error(f"snippet body is too long (max {MAX_BODY} chars)")
+        existing = ctx.db.snippet(name)
+        ctx.db.add_snippet(name, body, created_by=ctx.user_id)
+        verb = "updated" if existing else "added"
+        return f"{verb} snippet `?{name}` (trigger it with `?{name}` in a thread)."
 
     async def _list_bookmarks(
         self, client, channel_id: str

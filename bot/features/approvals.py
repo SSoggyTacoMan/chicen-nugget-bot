@@ -145,6 +145,10 @@ def approval_reason(
         if action in {"add", "remove"}:
             return f"change channel bookmarks ({action})"
         return None
+    if name == "manage_snippet":
+        if action in {"add", "remove"}:
+            return f"change workspace snippets ({action})"
+        return None
     if name == "mac_control":
         if action in {"run", "applescript", "open", "notify", "lock", "sleep", "say"}:
             return f"control the Mac ({action})"
@@ -360,6 +364,11 @@ def _summary(name: str, args: dict[str, Any]) -> str:
         return (
             f"{args.get('action') or 'manage'} bookmark "
             f"{args.get('title') or args.get('bookmark_id') or ''}"
+        ).strip()
+    if name == "manage_snippet":
+        return (
+            f"{args.get('action') or 'manage'} snippet "
+            f"{args.get('name') or ''}"
         ).strip()
     return name
 

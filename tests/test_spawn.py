@@ -860,3 +860,52 @@ def test_manage_bookmarks_list_add_remove(tmp_path):
         )
     finally:
         db.close()
+
+
+def test_manage_snippet_add_list_remove(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    try:
+        async def run():
+            added = await box.execute(
+                "manage_snippet",
+                {"action": "add", "name": "?Rules", "body": "be kind, {user}"},
+                ctx,
+            )
+            assert "added snippet `?rules`" in added
+            assert db.snippet("rules")["body"] == "be kind, {user}"
+
+            listed = await box.execute(
+                "manage_snippet", {"action": "list", "query": "kind"}, ctx
+            )
+            assert "rules" in listed and "be kind" in listed
+
+            too_long = await box.execute(
+                "manage_snippet",
+                {"action": "add", "name": "big", "body": "x" * 3001},
+                ctx,
+            )
+            assert "too long" in too_long
+
+            removed = await box.execute(
+                "manage_snippet", {"action": "remove", "name": "rules"}, ctx
+            )
+            assert "removed snippet `?rules`" in removed
+            missing = await box.execute(
+                "manage_snippet", {"action": "remove", "name": "rules"}, ctx
+            )
+            assert "no snippet" in missing
+
+        asyncio.run(run())
+        assert (
+            approvals.approval_reason("manage_snippet", {"action": "list"}) is None
+        )
+        assert (
+            approvals.approval_reason(
+                "manage_snippet", {"action": "add", "name": "rules"}
+            )
+            == "change workspace snippets (add)"
+        )
+    finally:
+        db.close()
