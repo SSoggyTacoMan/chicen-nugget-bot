@@ -110,6 +110,7 @@ from bot.slack_api import (
 from bot.utils import dice
 from bot.utils.proc import communicate_capped, make_child_limits
 from bot.utils.text import (
+    check_http_url,
     disarm_broadcasts,
     escape_mrkdwn,
     extract_id,
@@ -1287,6 +1288,7 @@ class Toolbox:
             "spawn_group_button",
             "spawn_poll",
             "spawn_signup",
+            "spawn_link_button",
             "spawn_checkin",
             "manage_usergroups",
             "canvas_read",
@@ -2114,6 +2116,34 @@ class Toolbox:
                     },
                 },
                 ["title"],
+            ),
+            tool(
+                "spawn_link_button",
+                "Spawn a message with a link button that opens an https URL, e.g. 'spawn a button here that opens the handbook'. Optionally includes text above the button. Owner/admin only. This asks for approval.",
+                {
+                    "url": {"type": "string", "description": "https URL the button opens."},
+                    "label": {
+                        "type": "string",
+                        "description": "Short button label, e.g. 'open the handbook'.",
+                    },
+                    "text": {
+                        "type": "string",
+                        "description": "Optional message text shown above the button.",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Channel id, #name, or 'here' (default: this channel).",
+                    },
+                    "thread": {
+                        "type": "boolean",
+                        "description": "Reply in the current thread instead of posting at the channel root. Default false.",
+                    },
+                    "thread_ts": {
+                        "type": "string",
+                        "description": "Optional explicit parent message timestamp.",
+                    },
+                },
+                ["url", "label"],
             ),
             tool(
                 "spawn_checkin",
@@ -5203,6 +5233,55 @@ class Toolbox:
         )
         cap = f", cap {capacity}" if capacity else ""
         return f"spawned signup `#{signup_id}` in {loc}{cap} (ts {result.get('ts')})."
+
+    async def _tool_spawn_link_button(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can spawn buttons")
+        url = str(args.get("url") or "").strip()
+        label = str(args.get("label") or "").strip()
+        if not url:
+            return _error("url is required")
+        if len(url) > 2000:
+            return _error("that url is too long")
+        url_error = check_http_url(url, https_only=True)
+        if url_error:
+            return _error(f"invalid button url: {url_error}")
+        if not label:
+            return _error("label is required")
+        if len(label) > 75:
+            return _error("button label must be 75 characters or fewer")
+        channel_id, thread_ts, target_error = await self._spawn_target(args, ctx)
+        if target_error or not channel_id:
+            return _error(target_error or "could not resolve channel")
+        raw_text = str(args.get("text") or "").strip()
+        blocks: list[dict[str, Any]] = []
+        if raw_text:
+            formatted = disarm_broadcasts(format_mrkdwn(raw_text))
+            blocks.append(
+                {"type": "section", "text": {"type": "mrkdwn", "text": formatted[:2900]}}
+            )
+            fallback = formatted
+        else:
+            fallback = escape_mrkdwn(label)
+        blocks.extend(spawn.link_button_blocks(label, url))
+        result = await self._post_spawn_message(
+            ctx, channel_id, fallback, blocks, thread_ts=thread_ts
+        )
+        if not result:
+            return _error(
+                "slack rejected the message. make sure the bot is in that channel."
+            )
+        loc = (
+            f"<#{channel_id}> (thread {thread_ts})"
+            if thread_ts
+            else f"<#{channel_id}>"
+        )
+        return (
+            f"spawned a link button {escape_mrkdwn(label)!r} -> {escape_mrkdwn(url)} "
+            f"in {loc} (ts {result.get('ts')})."
+        )
 
     async def _tool_spawn_checkin(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_owner(ctx):

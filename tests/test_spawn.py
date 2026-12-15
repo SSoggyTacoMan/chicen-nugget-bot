@@ -569,3 +569,45 @@ def test_checkin_toggle_updates_roster(tmp_path):
     finally:
         runtime.db = old
         db.close()
+
+
+def test_spawn_link_button_validates_url_and_posts(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    try:
+        async def run():
+            for bad in ("http://example.com", "javascript:alert(1)", "not a url"):
+                out = await box.execute(
+                    "spawn_link_button",
+                    {"url": bad, "label": "open"},
+                    ctx,
+                )
+                assert "invalid button url" in out, (bad, out)
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "9.1"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_link_button",
+                    {
+                        "url": "https://example.com/handbook",
+                        "label": "open the handbook",
+                        "text": "start here",
+                    },
+                    ctx,
+                )
+            assert "spawned a link button" in result
+            blocks = send.call_args.kwargs["blocks"]
+            assert blocks[0]["text"]["text"] == "start here"
+            element = blocks[1]["elements"][0]
+            assert element["url"] == "https://example.com/handbook"
+            assert element["text"]["text"] == "open the handbook"
+            assert element["action_id"] == spawn.LINK_ACTION
+
+        asyncio.run(run())
+        assert (
+            approvals.approval_reason("spawn_link_button", {"label": "open"})
+            == "spawn a link button message"
+        )
+    finally:
+        db.close()

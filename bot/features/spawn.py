@@ -29,6 +29,7 @@ GROUP_LEAVE_ACTION = "spawn_group_leave"
 SIGNUP_JOIN_ACTION = "spawn_signup_join"
 SIGNUP_LEAVE_ACTION = "spawn_signup_leave"
 CHECKIN_ACTION = "spawn_checkin_toggle"
+LINK_ACTION = "spawn_link_open"
 
 
 def register(app) -> None:
@@ -37,6 +38,7 @@ def register(app) -> None:
     app.action(SIGNUP_JOIN_ACTION)(on_signup_join)
     app.action(SIGNUP_LEAVE_ACTION)(on_signup_leave)
     app.action(CHECKIN_ACTION)(on_checkin_toggle)
+    app.action(LINK_ACTION)(on_link_ack)
 
 
 # ----------------------------------------------------------- group resolution
@@ -113,6 +115,31 @@ def group_label(group: dict[str, Any]) -> str:
     if handle:
         return "@" + handle.lstrip("@")
     return str(group.get("name") or group.get("id") or "ping group")
+
+
+# ----------------------------------------------------------------- link buttons
+def link_button_blocks(label: str, url: str) -> list[dict[str, Any]]:
+    return [
+        {
+            "type": "actions",
+            "elements": [
+                {
+                    "type": "button",
+                    "text": {
+                        "type": "plain_text",
+                        "text": (label.strip() or "open link")[:75],
+                        "emoji": True,
+                    },
+                    "url": url,
+                    "action_id": LINK_ACTION,
+                }
+            ],
+        }
+    ]
+
+
+async def on_link_ack(ack) -> None:
+    await ack()
 
 
 # --------------------------------------------------------------- group buttons
@@ -471,6 +498,7 @@ __all__ = [
     "CHECKIN_ACTION",
     "GROUP_JOIN_ACTION",
     "GROUP_LEAVE_ACTION",
+    "LINK_ACTION",
     "SIGNUP_JOIN_ACTION",
     "SIGNUP_LEAVE_ACTION",
     "checkin_message",
@@ -478,12 +506,14 @@ __all__ = [
     "create_signup",
     "group_button_blocks",
     "group_label",
+    "link_button_blocks",
     "match_usergroup",
     "new_checkin_id",
     "new_signup_id",
     "on_checkin_toggle",
     "on_group_join",
     "on_group_leave",
+    "on_link_ack",
     "on_signup_join",
     "on_signup_leave",
     "register",
