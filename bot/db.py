@@ -1595,6 +1595,12 @@ class Database:
     def set_poll_message(self, poll_id: str, ts: str) -> None:
         self._write("UPDATE polls SET message_ts = ? WHERE id = ?", (ts, poll_id))
 
+    def bind_poll_message(self, poll_id: str, channel_id: str, ts: str) -> None:
+        self._write(
+            "UPDATE polls SET channel_id = ?, message_ts = ? WHERE id = ?",
+            (channel_id, ts, poll_id),
+        )
+
     def poll(self, poll_id: str) -> dict[str, Any] | None:
         row = self._one("SELECT * FROM polls WHERE id = ?", (poll_id,))
         if row:

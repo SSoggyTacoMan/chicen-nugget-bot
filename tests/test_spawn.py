@@ -212,3 +212,72 @@ def test_spawn_group_button_is_approval_gated():
         approvals.approval_reason("spawn_group_button", {"group": "events"})
         == "spawn a ping-group button message"
     )
+
+
+def test_spawn_poll_posts_vote_buttons_and_binds_message(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db, thread_ts="9.9")
+    box = Toolbox(ctx.settings, db)
+    old_db = runtime.db
+    runtime.db = db
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "5.5"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_poll",
+                    {
+                        "question": "pizza or <@U1>?",
+                        "options": ["pizza", "tacos"],
+                    },
+                    ctx,
+                )
+            assert "spawned poll" in result
+            assert "5.5" in result
+            kwargs = send.call_args.kwargs
+            assert kwargs["thread_ts"] is None
+            blocks = kwargs["blocks"]
+            assert "&lt;@U1&gt;" in blocks[0]["text"]["text"]
+            assert "pizza" in blocks[1]["text"]["text"]
+            buttons = blocks[2]["elements"]
+            assert [item["action_id"] for item in buttons] == [
+                "poll_vote_0",
+                "poll_vote_1",
+            ]
+            assert buttons[0]["value"].endswith(":0")
+            poll_id = buttons[0]["value"].split(":", 1)[0]
+            row = db.poll(poll_id)
+            assert row["channel_id"] == "C_HERE"
+            assert row["message_ts"] == "5.5"
+            assert row["options"] == ["pizza", "tacos"]
+
+        asyncio.run(run())
+    finally:
+        runtime.db = old_db
+        db.close()
+
+
+def test_spawn_poll_validates_options(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    try:
+        out = asyncio.run(
+            box.execute("spawn_poll", {"question": "q", "options": ["only"]}, ctx)
+        )
+        assert "at least 2 options" in out
+        out = asyncio.run(
+            box.execute(
+                "spawn_poll",
+                {"question": "q", "options": [str(i) for i in range(11)]},
+                ctx,
+            )
+        )
+        assert "at most 10 options" in out
+    finally:
+        db.close()
+    assert (
+        approvals.approval_reason("spawn_poll", {"question": "q"})
+        == "spawn a poll message"
+    )

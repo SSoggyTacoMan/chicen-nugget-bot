@@ -123,6 +123,8 @@ def approval_reason(
         return "post a message as the bot/owner"
     if name == "spawn_group_button":
         return "spawn a ping-group button message"
+    if name == "spawn_poll":
+        return "spawn a poll message"
     if name == "mac_control":
         if action in {"run", "applescript", "open", "notify", "lock", "sleep", "say"}:
             return f"control the Mac ({action})"
@@ -315,6 +317,8 @@ def _summary(name: str, args: dict[str, Any]) -> str:
             f"spawn a {args.get('mode') or 'join'} button for "
             f"{args.get('group') or 'ping group'}"
         ).strip()
+    if name == "spawn_poll":
+        return f"spawn poll {args.get('question') or ''}".strip()
     return name
 
 
