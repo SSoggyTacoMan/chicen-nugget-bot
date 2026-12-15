@@ -52,7 +52,7 @@ from bot import (
     message_stats,
     slack_canvas,
 )
-from bot.ai import images, tts
+from bot.ai import image_overlay, images, tts
 from bot.ai.browser import BrowserError, BrowserManager
 from bot.ai.gate import IMAGE_CHECK_DOWN, Gate
 from bot.ai.sandbox import SandboxError, SandboxManager, safe_env, safe_name
@@ -905,6 +905,13 @@ _TOOL_ALIASES: dict[str, tuple[str, ...]] = {
     "edit": ("generate_image",),
     "picture": ("generate_image",),
     "photo": ("generate_image",),
+    "overlay": ("overlay_image",),
+    "composite": ("overlay_image",),
+    "sticker": ("overlay_image",),
+    "watermark": ("overlay_image",),
+    "hat": ("overlay_image",),
+    "badge": ("overlay_image",),
+    "layer": ("overlay_image",),
     "chart": ("make_chart",),
     "graph": ("make_chart",),
     "plot": ("make_chart",),
@@ -1164,6 +1171,19 @@ _ATTACHED_IMAGE_REFS = frozenset(
         "current image",
     }
 )
+_EMOJI_TARGET_RE = re.compile(
+    r":([A-Za-z0-9_+\-'.]+):|<a?:([A-Za-z0-9_+\-'.]+):[A-Za-z0-9]+>"
+)
+
+
+def _looks_like_emoji_target(value: str) -> bool:
+    text = (value or "").strip()
+    if not text:
+        return False
+    if _EMOJI_TARGET_RE.fullmatch(text):
+        return True
+    targets = emoji_export.emoji_targets_in_text(text)
+    return bool(targets) and not re.search(r"[A-Za-z0-9@]", text)
 
 
 def _profile_avatar(profile: dict[str, Any] | None, *, size: int = 512) -> str:
@@ -1323,6 +1343,7 @@ class Toolbox:
             "pending_access_requests",
             "get_stats",
             "generate_image",
+            "overlay_image",
             "fetch_user_avatar",
             "speak",
             "make_chart",
@@ -2367,6 +2388,58 @@ class Toolbox:
                     },
                 },
                 ["prompt"],
+            ),
+            tool(
+                "overlay_image",
+                "Overlay one image on top of another locally with Pillow (no image generation model, no AI cost) and post the result to the channel or DM. Use for adding a transparent PNG/SVG sticker or an emoji onto a profile picture or screenshot. base accepts 'me'/'owner'/'@name'/a user id for a Slack profile picture (pfp), 'attached' for an image on this message or in the thread, a Slack file id or Slack file URL, or a public image URL. overlay accepts the same image references, an emoji shortcode like ':santa:' or a Unicode emoji, or an SVG/PNG/JPEG/WebP/GIF URL/file. Owner/admin only.",
+                {
+                    "base": {
+                        "type": "string",
+                        "description": "Base image: 'me' / 'owner' / '@name' / a user id for a Slack profile picture, 'attached' for an image on this message or thread, a Slack file id or URL, or a public image URL.",
+                    },
+                    "overlay": {
+                        "type": "string",
+                        "description": "Image to put on top: an emoji shortcode like ':santa:' (workspace or standard emoji), a Unicode emoji, 'attached', a Slack file id/URL, or a public PNG/JPEG/WebP/GIF/SVG image URL. SVG overlays need Chromium.",
+                    },
+                    "position": {
+                        "type": "string",
+                        "enum": [
+                            "top",
+                            "top-left",
+                            "top-right",
+                            "center",
+                            "bottom",
+                            "bottom-left",
+                            "bottom-right",
+                        ],
+                        "description": "Where to place the overlay when x_percent/y_percent are omitted. Default 'top' (centered at the top, good for hats on pfps).",
+                    },
+                    "x_percent": {
+                        "type": "number",
+                        "description": "Optional overlay top-left x as a percent of the base width (0=left, 50=center; negative allowed).",
+                    },
+                    "y_percent": {
+                        "type": "number",
+                        "description": "Optional overlay top-left y as a percent of the base height (0=top, 50=middle; negative allowed).",
+                    },
+                    "width_percent": {
+                        "type": "number",
+                        "description": "Overlay width as a percent of the base width, 1-100. Default 45.",
+                    },
+                    "rotate_degrees": {
+                        "type": "number",
+                        "description": "Rotate the overlay clockwise in degrees (e.g. -15). Default 0.",
+                    },
+                    "opacity": {
+                        "type": "number",
+                        "description": "Overlay opacity from 0 to 1. Default 1.",
+                    },
+                    "flip_horizontal": {
+                        "type": "boolean",
+                        "description": "Mirror the overlay horizontally. Default false.",
+                    },
+                },
+                ["base", "overlay"],
             ),
             tool(
                 "speak",
@@ -4189,7 +4262,9 @@ class Toolbox:
         return str(candidates[0].get("id") or ""), ""
 
     @staticmethod
-    def _image_files_on_message(message: Any) -> list[dict[str, Any]]:
+    def _image_files_on_message(
+        message: Any, *, allow_svg: bool = False
+    ) -> list[dict[str, Any]]:
         if not isinstance(message, dict):
             return []
         return [
@@ -4197,11 +4272,11 @@ class Toolbox:
             for file in message.get("files") or []
             if isinstance(file, dict)
             and str(file.get("mimetype") or "").startswith("image/")
-            and "svg" not in str(file.get("mimetype") or "")
+            and (allow_svg or "svg" not in str(file.get("mimetype") or ""))
         ]
 
     async def _download_reference_slack_file(
-        self, file: dict[str, Any], ctx: ToolContext
+        self, file: dict[str, Any], ctx: ToolContext, *, allow_svg: bool = False
     ) -> tuple[bytes, str]:
         from bot.features import ai_commands
 
@@ -4241,15 +4316,23 @@ class Toolbox:
                     continue
                 label = str(file.get("name") or "that Slack image")
                 mime = _sniff_image_mime(content)
+                if mime is None and allow_svg and image_overlay.looks_like_svg(content):
+                    try:
+                        image_overlay.validate_svg(content)
+                    except image_overlay.OverlayError as exc:
+                        raise ValueError(str(exc)) from exc
+                    return content, "image/svg+xml"
                 if mime is None:
                     raise ValueError(
-                        f"{label} isn't a png, jpeg, gif or webp image"
+                        f"{label} isn't a png, jpeg, gif, webp"
+                        + (" or svg" if allow_svg else "")
+                        + " image"
                     )
                 return content, mime
         raise ValueError("couldn't download that Slack image")
 
     async def _reference_from_slack_file(
-        self, file_id: str, ctx: ToolContext
+        self, file_id: str, ctx: ToolContext, *, allow_svg: bool = False
     ) -> tuple[bytes, str]:
         client = ctx.bot_client or ctx.client
         try:
@@ -4274,10 +4357,12 @@ class Toolbox:
         mimetype = str(file.get("mimetype") or "")
         if mimetype and not mimetype.startswith("image/"):
             raise ValueError("that Slack file isn't an image")
-        return await self._download_reference_slack_file(file, ctx)
+        return await self._download_reference_slack_file(
+            file, ctx, allow_svg=allow_svg
+        )
 
     async def _reference_from_avatar(
-        self, query: str, ctx: ToolContext
+        self, query: str, ctx: ToolContext, *, allow_svg: bool = False
     ) -> tuple[bytes, str]:
         from bot.features import ai_commands
 
@@ -4312,14 +4397,22 @@ class Toolbox:
                 f"couldn't download <@{user_id}>'s profile picture (HTTP {status})"
             )
         mime = _sniff_image_mime(content)
+        if mime is None and allow_svg and image_overlay.looks_like_svg(content):
+            try:
+                image_overlay.validate_svg(content)
+            except image_overlay.OverlayError as exc:
+                raise ValueError(str(exc)) from exc
+            return content, "image/svg+xml"
         if mime is None:
             raise ValueError(
-                f"<@{user_id}>'s profile picture isn't a png, jpeg, gif or webp image"
+                f"<@{user_id}>'s profile picture isn't a png, jpeg, gif, webp"
+                + (" or svg" if allow_svg else "")
+                + " image"
             )
         return content, mime
 
     async def _reference_from_attached(
-        self, ctx: ToolContext
+        self, ctx: ToolContext, *, allow_svg: bool = False
     ) -> tuple[bytes, str]:
         channel = ctx.channel_id
         if not channel:
@@ -4331,6 +4424,47 @@ class Toolbox:
         files = await emoji_upload.find_source_files(
             clients, channel, ctx.message_ts, ctx.thread_ts
         )
+        if not files and allow_svg:
+            # find_source_files skips SVG; check the triggering message/root too.
+            for ts in dict.fromkeys(
+                ts for ts in (ctx.message_ts, ctx.thread_ts) if ts
+            ):
+                for client in clients:
+                    try:
+                        result = await client.conversations_history(
+                            channel=channel,
+                            latest=ts,
+                            oldest=ts,
+                            inclusive=True,
+                            limit=1,
+                        )
+                    except Exception:  # noqa: BLE001
+                        continue
+                    raw_messages = (
+                        result.get("messages") if hasattr(result, "get") else []
+                    )
+                    messages = (
+                        [
+                            message
+                            for message in raw_messages
+                            if isinstance(message, dict)
+                        ]
+                        if isinstance(raw_messages, list)
+                        else []
+                    )
+                    for message in messages:
+                        if str(message.get("ts")) != str(ts):
+                            continue
+                        found = self._image_files_on_message(
+                            message, allow_svg=True
+                        )
+                        if found:
+                            files = found
+                            break
+                    if files:
+                        break
+                if files:
+                    break
         if not files and ctx.thread_ts:
             for client in clients:
                 try:
@@ -4348,7 +4482,9 @@ class Toolbox:
                     else []
                 )
                 for message in reversed(messages):
-                    found = self._image_files_on_message(message)
+                    found = self._image_files_on_message(
+                        message, allow_svg=allow_svg
+                    )
                     if found:
                         files = found
                         break
@@ -4359,7 +4495,9 @@ class Toolbox:
                 "no image is attached to this message or thread; pass 'me' or "
                 "'@name' for a profile picture, a Slack file id, or an image URL"
             )
-        return await self._download_reference_slack_file(dict(files[0]), ctx)
+        return await self._download_reference_slack_file(
+            dict(files[0]), ctx, allow_svg=allow_svg
+        )
 
     @staticmethod
     def _slack_file_id_from_url(url: str) -> str:
@@ -4370,7 +4508,7 @@ class Toolbox:
         return match.group(1) if match else ""
 
     async def _reference_from_url(
-        self, url: str, ctx: ToolContext
+        self, url: str, ctx: ToolContext, *, allow_svg: bool = False
     ) -> tuple[bytes, str]:
         from bot.features import ai_commands
 
@@ -4391,37 +4529,89 @@ class Toolbox:
         if status != 200 or not content:
             raise ValueError(f"couldn't download that image (HTTP {status})")
         mime = _sniff_image_mime(content)
+        if mime is None and allow_svg and image_overlay.looks_like_svg(content):
+            try:
+                image_overlay.validate_svg(content)
+            except image_overlay.OverlayError as exc:
+                raise ValueError(str(exc)) from exc
+            return content, "image/svg+xml"
         if mime is None:
-            raise ValueError("that image isn't a png, jpeg, gif or webp image")
+            raise ValueError(
+                "that image isn't a png, jpeg, gif, webp"
+                + (" or svg" if allow_svg else "")
+                + " image"
+            )
         return content, mime
 
     async def _resolve_reference_image(
-        self, raw: Any, ctx: ToolContext
+        self,
+        raw: Any,
+        ctx: ToolContext,
+        *,
+        allow_svg: bool = False,
+        field: str = "reference_images",
     ) -> tuple[bytes, str]:
         if not isinstance(raw, str):
-            raise ValueError("reference_images entries must be strings")
+            raise ValueError(f"{field} entries must be strings")
         entry = raw.strip()
         if not entry:
-            raise ValueError("reference_images entries can't be empty")
+            raise ValueError(f"{field} entries can't be empty")
         if len(entry) > 2000:
             raise ValueError("that reference image value is too long")
         low = entry.lower()
         if low in _ATTACHED_IMAGE_REFS:
-            return await self._reference_from_attached(ctx)
+            return await self._reference_from_attached(ctx, allow_svg=allow_svg)
         if low in {"pfp", "avatar"}:
-            return await self._reference_from_avatar("me", ctx)
+            return await self._reference_from_avatar(
+                "me", ctx, allow_svg=allow_svg
+            )
         if low.startswith(("pfp:", "avatar:")):
             query = entry.split(":", 1)[1].strip() or "me"
-            return await self._reference_from_avatar(query, ctx)
+            return await self._reference_from_avatar(
+                query, ctx, allow_svg=allow_svg
+            )
         if re.fullmatch(r"[Ff][A-Z0-9]{6,}", entry):
-            return await self._reference_from_slack_file(entry.upper(), ctx)
+            return await self._reference_from_slack_file(
+                entry.upper(), ctx, allow_svg=allow_svg
+            )
         if entry.startswith(("http://", "https://")):
             file_id = self._slack_file_id_from_url(entry)
             if file_id:
-                return await self._reference_from_slack_file(file_id, ctx)
-            return await self._reference_from_url(entry, ctx)
+                return await self._reference_from_slack_file(
+                    file_id, ctx, allow_svg=allow_svg
+                )
+            return await self._reference_from_url(
+                entry, ctx, allow_svg=allow_svg
+            )
         # @mention, me/owner, a user id, or a name all mean "their pfp".
-        return await self._reference_from_avatar(entry, ctx)
+        return await self._reference_from_avatar(
+            entry, ctx, allow_svg=allow_svg
+        )
+
+    async def _resolve_overlay_source(
+        self, raw: str, ctx: ToolContext
+    ) -> tuple[bytes, str, str]:
+        entry = raw.strip()
+        if _looks_like_emoji_target(entry):
+            clients = [
+                client
+                for client in (ctx.client, ctx.bot_client, ctx.user_client)
+                if client is not None
+            ]
+            try:
+                artifact = await emoji_export.export_emoji(
+                    entry,
+                    clients,
+                    size=512,
+                    team_id=runtime.team_id,
+                )
+            except emoji_export.EmojiExportError as exc:
+                raise ValueError(str(exc)) from exc
+            return artifact.png, "image/png", f":{artifact.name}:"
+        content, mime = await self._resolve_reference_image(
+            entry, ctx, allow_svg=True, field="overlay"
+        )
+        return content, mime, "image"
 
     async def _tool_fetch_user_avatar(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_owner(ctx):
@@ -7655,6 +7845,78 @@ class Toolbox:
                 return _json({"query": query, "answer": content})
         except Exception as exc:  # noqa: BLE001
             return _error(f"web search failed: {redact_error(str(exc), 160)}")
+
+    async def _tool_overlay_image(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can use overlay_image")
+        base_ref = args.get("base")
+        overlay_ref = args.get("overlay")
+        if not isinstance(base_ref, str) or not base_ref.strip():
+            return _error(
+                "base is required: pass 'me' for your pfp, 'attached', a Slack "
+                "file id/URL, or an image URL"
+            )
+        if not isinstance(overlay_ref, str) or not overlay_ref.strip():
+            return _error(
+                "overlay is required: pass ':santa:', a Unicode emoji, an image "
+                "reference, or an SVG/PNG URL"
+            )
+        if not ctx.channel_id:
+            return _error("no channel or dm context to post the image to")
+        try:
+            base_bytes, _base_mime = await self._resolve_reference_image(
+                base_ref, ctx, field="base"
+            )
+        except ValueError as exc:
+            return _error(str(exc))
+        try:
+            overlay_bytes, overlay_mime, overlay_label = (
+                await self._resolve_overlay_source(overlay_ref, ctx)
+            )
+        except ValueError as exc:
+            return _error(str(exc))
+        if overlay_mime == "image/svg+xml":
+            try:
+                overlay_bytes = await image_overlay.rasterize_svg(overlay_bytes)
+            except image_overlay.OverlayError as exc:
+                return _error(str(exc))
+        try:
+            output, width, height = await asyncio.to_thread(
+                image_overlay.composite_images,
+                base_bytes,
+                overlay_bytes,
+                position=args.get("position") or "top",
+                x_percent=args.get("x_percent"),
+                y_percent=args.get("y_percent"),
+                width_percent=args.get(
+                    "width_percent", image_overlay.DEFAULT_WIDTH_PERCENT
+                ),
+                rotate_degrees=args.get("rotate_degrees", 0),
+                opacity=args.get("opacity", 1),
+                flip_horizontal=args.get("flip_horizontal", False),
+            )
+        except image_overlay.OverlayError as exc:
+            return _error(str(exc))
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("local image overlay failed")
+            return _error(
+                f"couldn't overlay the image: {redact_error(str(exc), 160)}"
+            )
+        try:
+            await ctx.client.files_upload_v2(
+                channel=ctx.channel_id,
+                thread_ts=ctx.thread_ts,
+                file=output,
+                filename=f"nugget-overlay-{int(time.time())}.png",
+                initial_comment=f":art: overlaid {escape_mrkdwn(overlay_label)}",
+            )
+            return (
+                f"image successfully overlaid locally with {overlay_label} "
+                f"(no image model used) and uploaded: {width}x{height} png. "
+                "do not claim details you didn't verify."
+            )
+        except Exception as exc:  # noqa: BLE001
+            return _error(f"failed to upload image: {redact_error(str(exc), 160)}")
 
     async def _tool_generate_image(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not image_access.can_generate(ctx.settings, ctx.db, ctx.user_id):

@@ -110,6 +110,19 @@ def test_find_tools_finds_image_editing():
     asyncio.run(main())
 
 
+def test_find_tools_finds_local_image_overlay():
+    async def main():
+        box = Toolbox(MagicMock())
+        ctx = _ctx()
+        result = json.loads(
+            await box.execute("find_tools", {"query": "overlay a sticker"}, ctx)
+        )
+        assert result["loaded"] == ["overlay_image"]
+        assert "overlay_image" in ctx.loaded_tools
+
+    asyncio.run(main())
+
+
 def test_find_tools_miss_lists_deferred_names_and_loads_nothing():
     async def main():
         box = Toolbox(MagicMock())
