@@ -1286,6 +1286,7 @@ class Toolbox:
             "manage_channel",
             "spawn_group_button",
             "spawn_poll",
+            "spawn_signup",
             "manage_usergroups",
             "canvas_read",
             "canvas_create",
@@ -2084,6 +2085,34 @@ class Toolbox:
                     },
                 },
                 [],
+            ),
+            tool(
+                "spawn_signup",
+                "Spawn a sign-up / RSVP button message in a channel (root/top-level by default): people click to join, the message updates live with who signed up, optional capacity caps spots, and anyone can leave. e.g. 'spawn a button here to sign up for game night'. Owner/admin only. This asks for approval.",
+                {
+                    "title": {"type": "string", "description": "What people are signing up for."},
+                    "description": {
+                        "type": "string",
+                        "description": "Optional extra details shown under the title.",
+                    },
+                    "capacity": {
+                        "type": "integer",
+                        "description": "Optional max number of signups (1-1000).",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Channel id, #name, or 'here' (default: this channel).",
+                    },
+                    "thread": {
+                        "type": "boolean",
+                        "description": "Reply in the current thread instead of posting at the channel root. Default false.",
+                    },
+                    "thread_ts": {
+                        "type": "string",
+                        "description": "Optional explicit parent message timestamp.",
+                    },
+                },
+                ["title"],
             ),
             tool(
                 "manage_usergroups",
@@ -5097,6 +5126,58 @@ class Toolbox:
                 client, channel_id, text, blocks=blocks, thread_ts=thread_ts
             )
         return result
+
+    async def _tool_spawn_signup(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can spawn signups")
+        title = str(args.get("title") or "").strip()
+        if not title:
+            return _error("title is required")
+        description = str(args.get("description") or "").strip()
+        capacity: int | None = None
+        raw_capacity = args.get("capacity")
+        if raw_capacity is not None and str(raw_capacity).strip() != "":
+            try:
+                capacity = int(raw_capacity)
+            except (TypeError, ValueError):
+                return _error("capacity must be a whole number")
+            if capacity < 1 or capacity > 1000:
+                return _error("capacity must be between 1 and 1000")
+        channel_id, thread_ts, target_error = await self._spawn_target(args, ctx)
+        if target_error or not channel_id:
+            return _error(target_error or "could not resolve channel")
+        db = runtime.db or ctx.db
+        if db is None:
+            return _error("the database isn't ready")
+        signup_id = spawn.create_signup(
+            db,
+            channel_id=channel_id,
+            title=title,
+            description=description,
+            capacity=capacity,
+            created_by=ctx.user_id,
+        )
+        payload = spawn.signup_message(db, signup_id)
+        if payload is None:
+            db.delete_signup(signup_id)
+            return _error("could not create the signup")
+        text, blocks = payload
+        result = await self._post_spawn_message(
+            ctx, channel_id, text, blocks, thread_ts=thread_ts
+        )
+        if not result:
+            db.delete_signup(signup_id)
+            return _error(
+                "slack rejected the signup. make sure the bot is in that channel."
+            )
+        db.set_signup_message(signup_id, channel_id, str(result.get("ts") or ""))
+        loc = (
+            f"<#{channel_id}> (thread {thread_ts})"
+            if thread_ts
+            else f"<#{channel_id}>"
+        )
+        cap = f", cap {capacity}" if capacity else ""
+        return f"spawned signup `#{signup_id}` in {loc}{cap} (ts {result.get('ts')})."
 
     async def _tool_manage_usergroups(
         self, args: dict[str, Any], ctx: ToolContext

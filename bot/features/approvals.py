@@ -125,6 +125,8 @@ def approval_reason(
         return "spawn a ping-group button message"
     if name == "spawn_poll":
         return "spawn a poll message"
+    if name == "spawn_signup":
+        return "spawn a signup button message"
     if name == "manage_usergroups":
         if action in {"create", "update", "add_member", "remove_member", "delete"}:
             return f"manage Slack ping groups ({action})"
@@ -323,6 +325,8 @@ def _summary(name: str, args: dict[str, Any]) -> str:
         ).strip()
     if name == "spawn_poll":
         return f"spawn poll {args.get('question') or ''}".strip()
+    if name == "spawn_signup":
+        return f"spawn signup {args.get('title') or ''}".strip()
     if name == "manage_usergroups":
         return (
             f"{args.get('action') or 'manage'} ping group "

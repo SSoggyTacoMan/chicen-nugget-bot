@@ -134,6 +134,24 @@ CREATE TABLE IF NOT EXISTS poll_votes (
     PRIMARY KEY (poll_id, user_id)
 );
 
+CREATE TABLE IF NOT EXISTS spawn_signups (
+    id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL,
+    message_ts TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    capacity INTEGER,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS spawn_signup_members (
+    signup_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (signup_id, user_id)
+);
+
 CREATE TABLE IF NOT EXISTS bot_threads (
     channel_id TEXT NOT NULL,
     thread_ts TEXT NOT NULL,
@@ -1636,6 +1654,93 @@ class Database:
             if 0 <= idx < len(counts):
                 counts[idx] = row["n"]
         return counts, sum(counts)
+
+    # ---------------------------------------------------------- spawned signups
+    def create_signup(
+        self,
+        signup_id: str,
+        channel_id: str,
+        title: str,
+        description: str,
+        capacity: int | None,
+        created_by: str,
+    ) -> None:
+        self._write(
+            "INSERT INTO spawn_signups (id, channel_id, title, description, "
+            "capacity, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                signup_id,
+                channel_id,
+                title[:200],
+                description[:1000],
+                capacity,
+                (created_by or "")[:100],
+                iso(),
+            ),
+        )
+
+    def set_signup_message(self, signup_id: str, channel_id: str, ts: str) -> None:
+        self._write(
+            "UPDATE spawn_signups SET channel_id = ?, message_ts = ? WHERE id = ?",
+            (channel_id, ts, signup_id),
+        )
+
+    def signup(self, signup_id: str) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM spawn_signups WHERE id = ?", (signup_id,))
+
+    def delete_signup(self, signup_id: str) -> None:
+        self._execute_many(
+            [
+                ("DELETE FROM spawn_signup_members WHERE signup_id = ?", (signup_id,)),
+                ("DELETE FROM spawn_signups WHERE id = ?", (signup_id,)),
+            ]
+        )
+
+    def signup_members(self, signup_id: str) -> list[str]:
+        rows = self._all(
+            "SELECT user_id FROM spawn_signup_members WHERE signup_id = ? "
+            "ORDER BY created_at, rowid",
+            (signup_id,),
+        )
+        return [str(row["user_id"]) for row in rows]
+
+    def join_signup(self, signup_id: str, user_id: str) -> str:
+        """Add a user under the write lock; returns added/already/full/missing."""
+        with self._write_lock:
+            conn = self._connect()
+            row = conn.execute(
+                "SELECT capacity FROM spawn_signups WHERE id = ?", (signup_id,)
+            ).fetchone()
+            if row is None:
+                return "missing"
+            existing = conn.execute(
+                "SELECT 1 FROM spawn_signup_members WHERE signup_id = ? AND user_id = ?",
+                (signup_id, user_id),
+            ).fetchone()
+            if existing is not None:
+                return "already"
+            capacity = row["capacity"]
+            if capacity is not None:
+                count = conn.execute(
+                    "SELECT COUNT(*) AS n FROM spawn_signup_members WHERE signup_id = ?",
+                    (signup_id,),
+                ).fetchone()["n"]
+                if int(count) >= int(capacity):
+                    return "full"
+            conn.execute(
+                "INSERT INTO spawn_signup_members (signup_id, user_id, created_at) "
+                "VALUES (?, ?, ?)",
+                (signup_id, user_id, iso()),
+            )
+            conn.commit()
+            return "added"
+
+    def leave_signup(self, signup_id: str, user_id: str) -> str:
+        removed = self._execute(
+            "DELETE FROM spawn_signup_members WHERE signup_id = ? AND user_id = ?",
+            (signup_id, user_id),
+        )
+        return "removed" if removed else "not_member"
 
     # ---------------------------------------------------------------- ai usage
     def record_ai_usage(

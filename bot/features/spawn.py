@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import re
+import secrets
 from typing import Any
 
 from bot.features.welcomer import join_text, leave_text
@@ -18,16 +19,22 @@ from bot.slack_api import (
     ensure_usergroup_member,
     ensure_usergroup_not_member,
     post_ephemeral,
+    update,
 )
+from bot.utils.text import escape_mrkdwn
 logger = logging.getLogger(__name__)
 
 GROUP_JOIN_ACTION = "spawn_group_join"
 GROUP_LEAVE_ACTION = "spawn_group_leave"
+SIGNUP_JOIN_ACTION = "spawn_signup_join"
+SIGNUP_LEAVE_ACTION = "spawn_signup_leave"
 
 
 def register(app) -> None:
     app.action(GROUP_JOIN_ACTION)(on_group_join)
     app.action(GROUP_LEAVE_ACTION)(on_group_leave)
+    app.action(SIGNUP_JOIN_ACTION)(on_signup_join)
+    app.action(SIGNUP_LEAVE_ACTION)(on_signup_leave)
 
 
 # ----------------------------------------------------------- group resolution
@@ -204,14 +211,166 @@ async def on_group_leave(ack, body, action, client, respond) -> None:
     await _reply(body, respond, client, leave_text(result))
 
 
+# --------------------------------------------------------------- signup boards
+def new_signup_id(db) -> str:
+    for _ in range(10):
+        candidate = secrets.token_hex(3)
+        if db.signup(candidate) is None:
+            return candidate
+    return secrets.token_hex(5)
+
+
+def create_signup(
+    db,
+    *,
+    channel_id: str,
+    title: str,
+    description: str = "",
+    capacity: int | None = None,
+    created_by: str = "",
+) -> str:
+    signup_id = new_signup_id(db)
+    db.create_signup(
+        signup_id, channel_id, title, description, capacity, created_by
+    )
+    return signup_id
+
+
+def _signup_blocks(row: dict[str, Any], members: list[str]) -> list[dict[str, Any]]:
+    title = escape_mrkdwn(str(row.get("title") or "sign up"))
+    description = escape_mrkdwn(str(row.get("description") or "")).strip()
+    head = f"*{title}*"
+    if description:
+        head += f"\n{description}"
+    capacity = row.get("capacity")
+    capacity_text = f"/{capacity}" if capacity else ""
+    if members:
+        shown = ", ".join(f"<@{user_id}>" for user_id in members[:40])
+        if len(members) > 40:
+            shown += f" and {len(members) - 40} more"
+        roster = f"*{len(members)}{capacity_text} signed up*\n{shown}"
+    else:
+        roster = (
+            f"*0{capacity_text} signed up*\nno one yet - be first!"
+            if capacity
+            else "*0 signed up*\nno one yet - be first!"
+        )
+    buttons: list[dict[str, Any]] = []
+    if capacity is None or len(members) < int(capacity):
+        buttons.append(
+            {
+                "type": "button",
+                "text": {"type": "plain_text", "text": "sign me up", "emoji": True},
+                "style": "primary",
+                "action_id": SIGNUP_JOIN_ACTION,
+                "value": str(row["id"]),
+            }
+        )
+    if members:
+        buttons.append(
+            {
+                "type": "button",
+                "text": {"type": "plain_text", "text": "leave", "emoji": True},
+                "action_id": SIGNUP_LEAVE_ACTION,
+                "value": str(row["id"]),
+            }
+        )
+    blocks: list[dict[str, Any]] = [
+        {"type": "section", "text": {"type": "mrkdwn", "text": head[:2900]}},
+        {"type": "section", "text": {"type": "mrkdwn", "text": roster[:2900]}},
+    ]
+    if buttons:
+        blocks.append({"type": "actions", "elements": buttons})
+    return blocks
+
+
+def signup_message(
+    db, signup_id: str
+) -> tuple[str, list[dict[str, Any]]] | None:
+    row = db.signup(signup_id)
+    if row is None:
+        return None
+    text = f"signup: {escape_mrkdwn(str(row.get('title') or signup_id))}"
+    return text, _signup_blocks(row, db.signup_members(signup_id))
+
+
+async def _refresh_signup_for(client, body, signup_id: str) -> None:
+    db = runtime.db
+    if db is None:
+        return
+    row = db.signup(signup_id)
+    if row is None:
+        return
+    payload = signup_message(db, signup_id)
+    if payload is None:
+        return
+    channel = (
+        (body or {}).get("channel") or {}
+    ).get("id") or row.get("channel_id")
+    ts = ((body or {}).get("message") or {}).get("ts") or row.get("message_ts")
+    if client is not None and channel and ts:
+        await update(
+            client, str(channel), str(ts), payload[0], blocks=payload[1]
+        )
+
+
+async def on_signup_join(ack, body, action, client, respond) -> None:
+    await ack()
+    user_id = (body.get("user") or {}).get("id")
+    signup_id = str(action.get("value") or "").strip()
+    if not user_id or not signup_id or runtime.db is None:
+        return
+    row = runtime.db.signup(signup_id)
+    if row is None:
+        await _reply(body, respond, client, "that signup is no longer available.")
+        return
+    result = runtime.db.join_signup(signup_id, user_id)
+    title = escape_mrkdwn(str(row.get("title") or "the signup"))
+    if result == "added":
+        await _refresh_signup_for(client, body, signup_id)
+        await _reply(body, respond, client, f"you're signed up for *{title}*.")
+    elif result == "already":
+        await _reply(body, respond, client, f"you're already signed up for *{title}*.")
+    elif result == "full":
+        await _reply(body, respond, client, f"*{title}* is full right now.")
+    else:
+        await _reply(body, respond, client, "that signup is no longer available.")
+
+
+async def on_signup_leave(ack, body, action, client, respond) -> None:
+    await ack()
+    user_id = (body.get("user") or {}).get("id")
+    signup_id = str(action.get("value") or "").strip()
+    if not user_id or not signup_id or runtime.db is None:
+        return
+    row = runtime.db.signup(signup_id)
+    if row is None:
+        await _reply(body, respond, client, "that signup is no longer available.")
+        return
+    result = runtime.db.leave_signup(signup_id, user_id)
+    title = escape_mrkdwn(str(row.get("title") or "the signup"))
+    if result == "removed":
+        await _refresh_signup_for(client, body, signup_id)
+        await _reply(body, respond, client, f"removed you from *{title}*.")
+    else:
+        await _reply(body, respond, client, f"you weren't signed up for *{title}*.")
+
+
 __all__ = [
     "GROUP_JOIN_ACTION",
     "GROUP_LEAVE_ACTION",
+    "SIGNUP_JOIN_ACTION",
+    "SIGNUP_LEAVE_ACTION",
+    "create_signup",
     "group_button_blocks",
     "group_label",
     "match_usergroup",
+    "new_signup_id",
     "on_group_join",
     "on_group_leave",
+    "on_signup_join",
+    "on_signup_leave",
     "register",
     "resolve_ping_group",
+    "signup_message",
 ]

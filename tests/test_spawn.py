@@ -385,3 +385,109 @@ def test_manage_usergroups_approval_gate():
     assert (
         approvals.approval_reason("manage_usergroups", {"action": "list"}) is None
     )
+
+
+def test_spawn_signup_posts_board_and_binds_message(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db, thread_ts="9.9")
+    box = Toolbox(ctx.settings, db)
+    old_db = runtime.db
+    runtime.db = db
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "7.7"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_signup",
+                    {
+                        "title": "Game night <@U1>",
+                        "description": "bring snacks",
+                        "capacity": 2,
+                    },
+                    ctx,
+                )
+            assert "spawned signup" in result
+            assert "cap 2" in result
+            kwargs = send.call_args.kwargs
+            assert kwargs["thread_ts"] is None
+            blocks = kwargs["blocks"]
+            assert "Game night &lt;@U1&gt;" in blocks[0]["text"]["text"]
+            assert "bring snacks" in blocks[0]["text"]["text"]
+            assert "0/2 signed up" in blocks[1]["text"]["text"]
+            buttons = blocks[2]["elements"]
+            assert buttons[0]["action_id"] == spawn.SIGNUP_JOIN_ACTION
+            signup_id = buttons[0]["value"]
+            row = db.signup(signup_id)
+            assert row["channel_id"] == "C_HERE"
+            assert row["message_ts"] == "7.7"
+            assert row["capacity"] == 2
+
+        asyncio.run(run())
+    finally:
+        runtime.db = old_db
+        db.close()
+
+
+def test_signup_clicks_update_roster_and_respect_capacity(tmp_path):
+    db = _db(tmp_path)
+    signup_id = spawn.create_signup(
+        db,
+        channel_id="C1",
+        title="Game night",
+        capacity=1,
+        created_by="U_OWNER",
+    )
+    db.set_signup_message(signup_id, "C1", "7.7")
+    old = runtime.db
+    runtime.db = db
+    try:
+        respond = AsyncMock()
+        ack = AsyncMock()
+        body = {"user": {"id": "U1"}, "channel": {"id": "C1"}, "message": {"ts": "7.7"}}
+        with patch("bot.features.spawn.update", AsyncMock(return_value=True)) as edit:
+            asyncio.run(
+                spawn.on_signup_join(
+                    ack, body, {"value": signup_id}, AsyncMock(), respond
+                )
+            )
+            assert "signed up for *Game night*" in respond.call_args.kwargs["text"]
+            updated_blocks = edit.call_args.kwargs["blocks"]
+            assert "<@U1>" in updated_blocks[1]["text"]["text"]
+            assert "1/1 signed up" in updated_blocks[1]["text"]["text"]
+
+            # full: second person is refused, roster unchanged
+            body2 = {"user": {"id": "U2"}, "channel": {"id": "C1"}, "message": {"ts": "7.7"}}
+            asyncio.run(
+                spawn.on_signup_join(
+                    ack, body2, {"value": signup_id}, AsyncMock(), respond
+                )
+            )
+            assert "is full right now" in respond.call_args.kwargs["text"]
+            assert db.signup_members(signup_id) == ["U1"]
+
+            # same person again
+            asyncio.run(
+                spawn.on_signup_join(
+                    ack, body, {"value": signup_id}, AsyncMock(), respond
+                )
+            )
+            assert "already signed up" in respond.call_args.kwargs["text"]
+
+            # leave updates the roster and frees the spot
+            asyncio.run(
+                spawn.on_signup_leave(
+                    ack, body, {"value": signup_id}, AsyncMock(), respond
+                )
+            )
+            assert "removed you from *Game night*" in respond.call_args.kwargs["text"]
+            assert db.signup_members(signup_id) == []
+            assert db.join_signup(signup_id, "U2") == "added"
+
+        assert (
+            approvals.approval_reason("spawn_signup", {"title": "Game night"})
+            == "spawn a signup button message"
+        )
+    finally:
+        runtime.db = old
+        db.close()
