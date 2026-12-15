@@ -152,6 +152,23 @@ CREATE TABLE IF NOT EXISTS spawn_signup_members (
     PRIMARY KEY (signup_id, user_id)
 );
 
+CREATE TABLE IF NOT EXISTS spawn_checkins (
+    id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL,
+    message_ts TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS spawn_checkin_users (
+    checkin_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (checkin_id, user_id)
+);
+
 CREATE TABLE IF NOT EXISTS bot_threads (
     channel_id TEXT NOT NULL,
     thread_ts TEXT NOT NULL,
@@ -1741,6 +1758,81 @@ class Database:
             (signup_id, user_id),
         )
         return "removed" if removed else "not_member"
+
+    # ----------------------------------------------------------- spawned checkins
+    def create_checkin(
+        self,
+        checkin_id: str,
+        channel_id: str,
+        title: str,
+        description: str,
+        created_by: str,
+    ) -> None:
+        self._write(
+            "INSERT INTO spawn_checkins (id, channel_id, title, description, "
+            "created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                checkin_id,
+                channel_id,
+                title[:200],
+                description[:1000],
+                (created_by or "")[:100],
+                iso(),
+            ),
+        )
+
+    def set_checkin_message(self, checkin_id: str, channel_id: str, ts: str) -> None:
+        self._write(
+            "UPDATE spawn_checkins SET channel_id = ?, message_ts = ? WHERE id = ?",
+            (channel_id, ts, checkin_id),
+        )
+
+    def checkin(self, checkin_id: str) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM spawn_checkins WHERE id = ?", (checkin_id,))
+
+    def delete_checkin(self, checkin_id: str) -> None:
+        self._execute_many(
+            [
+                ("DELETE FROM spawn_checkin_users WHERE checkin_id = ?", (checkin_id,)),
+                ("DELETE FROM spawn_checkins WHERE id = ?", (checkin_id,)),
+            ]
+        )
+
+    def checkin_members(self, checkin_id: str) -> list[str]:
+        rows = self._all(
+            "SELECT user_id FROM spawn_checkin_users WHERE checkin_id = ? "
+            "ORDER BY created_at, rowid",
+            (checkin_id,),
+        )
+        return [str(row["user_id"]) for row in rows]
+
+    def toggle_checkin(self, checkin_id: str, user_id: str) -> str:
+        """Toggle one user's check-in under the write lock."""
+        with self._write_lock:
+            conn = self._connect()
+            row = conn.execute(
+                "SELECT 1 FROM spawn_checkins WHERE id = ?", (checkin_id,)
+            ).fetchone()
+            if row is None:
+                return "missing"
+            existing = conn.execute(
+                "SELECT 1 FROM spawn_checkin_users WHERE checkin_id = ? AND user_id = ?",
+                (checkin_id, user_id),
+            ).fetchone()
+            if existing is not None:
+                conn.execute(
+                    "DELETE FROM spawn_checkin_users WHERE checkin_id = ? AND user_id = ?",
+                    (checkin_id, user_id),
+                )
+                conn.commit()
+                return "removed"
+            conn.execute(
+                "INSERT INTO spawn_checkin_users (checkin_id, user_id, created_at) "
+                "VALUES (?, ?, ?)",
+                (checkin_id, user_id, iso()),
+            )
+            conn.commit()
+            return "added"
 
     # ---------------------------------------------------------------- ai usage
     def record_ai_usage(

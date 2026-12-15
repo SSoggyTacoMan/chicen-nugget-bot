@@ -28,6 +28,7 @@ GROUP_JOIN_ACTION = "spawn_group_join"
 GROUP_LEAVE_ACTION = "spawn_group_leave"
 SIGNUP_JOIN_ACTION = "spawn_signup_join"
 SIGNUP_LEAVE_ACTION = "spawn_signup_leave"
+CHECKIN_ACTION = "spawn_checkin_toggle"
 
 
 def register(app) -> None:
@@ -35,6 +36,7 @@ def register(app) -> None:
     app.action(GROUP_LEAVE_ACTION)(on_group_leave)
     app.action(SIGNUP_JOIN_ACTION)(on_signup_join)
     app.action(SIGNUP_LEAVE_ACTION)(on_signup_leave)
+    app.action(CHECKIN_ACTION)(on_checkin_toggle)
 
 
 # ----------------------------------------------------------- group resolution
@@ -356,16 +358,130 @@ async def on_signup_leave(ack, body, action, client, respond) -> None:
         await _reply(body, respond, client, f"you weren't signed up for *{title}*.")
 
 
+# --------------------------------------------------------------- check-in boards
+def new_checkin_id(db) -> str:
+    for _ in range(10):
+        candidate = secrets.token_hex(3)
+        if db.checkin(candidate) is None:
+            return candidate
+    return secrets.token_hex(5)
+
+
+def create_checkin(
+    db,
+    *,
+    channel_id: str,
+    title: str,
+    description: str = "",
+    created_by: str = "",
+) -> str:
+    checkin_id = new_checkin_id(db)
+    db.create_checkin(
+        checkin_id, channel_id, title, description, created_by
+    )
+    return checkin_id
+
+
+def _checkin_blocks(row: dict[str, Any], members: list[str]) -> list[dict[str, Any]]:
+    title = escape_mrkdwn(str(row.get("title") or "check in"))
+    description = escape_mrkdwn(str(row.get("description") or "")).strip()
+    head = f"*{title}*"
+    if description:
+        head += f"\n{description}"
+    if members:
+        shown = ", ".join(f"<@{user_id}>" for user_id in members[:60])
+        if len(members) > 60:
+            shown += f" and {len(members) - 60} more"
+        roster = f"*{len(members)} checked in*\n{shown}"
+    else:
+        roster = "*0 checked in*\nnobody yet - press below."
+    return [
+        {"type": "section", "text": {"type": "mrkdwn", "text": head[:2900]}},
+        {"type": "section", "text": {"type": "mrkdwn", "text": roster[:2900]}},
+        {
+            "type": "actions",
+            "elements": [
+                {
+                    "type": "button",
+                    "text": {
+                        "type": "plain_text",
+                        "text": ":white_check_mark: check in / undo",
+                        "emoji": True,
+                    },
+                    "style": "primary",
+                    "action_id": CHECKIN_ACTION,
+                    "value": str(row["id"]),
+                }
+            ],
+        },
+    ]
+
+
+def checkin_message(
+    db, checkin_id: str
+) -> tuple[str, list[dict[str, Any]]] | None:
+    row = db.checkin(checkin_id)
+    if row is None:
+        return None
+    text = f"check-in: {escape_mrkdwn(str(row.get('title') or checkin_id))}"
+    return text, _checkin_blocks(row, db.checkin_members(checkin_id))
+
+
+async def _refresh_checkin_for(client, body, checkin_id: str) -> None:
+    db = runtime.db
+    if db is None:
+        return
+    row = db.checkin(checkin_id)
+    if row is None:
+        return
+    payload = checkin_message(db, checkin_id)
+    if payload is None:
+        return
+    channel = ((body or {}).get("channel") or {}).get("id") or row.get("channel_id")
+    ts = ((body or {}).get("message") or {}).get("ts") or row.get("message_ts")
+    if client is not None and channel and ts:
+        await update(
+            client, str(channel), str(ts), payload[0], blocks=payload[1]
+        )
+
+
+async def on_checkin_toggle(ack, body, action, client, respond) -> None:
+    await ack()
+    user_id = (body.get("user") or {}).get("id")
+    checkin_id = str(action.get("value") or "").strip()
+    if not user_id or not checkin_id or runtime.db is None:
+        return
+    row = runtime.db.checkin(checkin_id)
+    if row is None:
+        await _reply(body, respond, client, "that check-in is no longer available.")
+        return
+    result = runtime.db.toggle_checkin(checkin_id, user_id)
+    title = escape_mrkdwn(str(row.get("title") or "the check-in"))
+    if result == "added":
+        await _refresh_checkin_for(client, body, checkin_id)
+        await _reply(body, respond, client, f"checked in for *{title}*.")
+    elif result == "removed":
+        await _refresh_checkin_for(client, body, checkin_id)
+        await _reply(body, respond, client, f"removed your check-in for *{title}*.")
+    else:
+        await _reply(body, respond, client, "that check-in is no longer available.")
+
+
 __all__ = [
+    "CHECKIN_ACTION",
     "GROUP_JOIN_ACTION",
     "GROUP_LEAVE_ACTION",
     "SIGNUP_JOIN_ACTION",
     "SIGNUP_LEAVE_ACTION",
+    "checkin_message",
+    "create_checkin",
     "create_signup",
     "group_button_blocks",
     "group_label",
     "match_usergroup",
+    "new_checkin_id",
     "new_signup_id",
+    "on_checkin_toggle",
     "on_group_join",
     "on_group_leave",
     "on_signup_join",

@@ -1287,6 +1287,7 @@ class Toolbox:
             "spawn_group_button",
             "spawn_poll",
             "spawn_signup",
+            "spawn_checkin",
             "manage_usergroups",
             "canvas_read",
             "canvas_create",
@@ -2098,6 +2099,30 @@ class Toolbox:
                     "capacity": {
                         "type": "integer",
                         "description": "Optional max number of signups (1-1000).",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Channel id, #name, or 'here' (default: this channel).",
+                    },
+                    "thread": {
+                        "type": "boolean",
+                        "description": "Reply in the current thread instead of posting at the channel root. Default false.",
+                    },
+                    "thread_ts": {
+                        "type": "string",
+                        "description": "Optional explicit parent message timestamp.",
+                    },
+                },
+                ["title"],
+            ),
+            tool(
+                "spawn_checkin",
+                "Spawn an acknowledgement / check-in button message in a channel (root/top-level by default): people press it to mark themselves present or done, pressing again undoes it, and the message updates live with who checked in. e.g. 'spawn a button here for everyone to check in when they finish'. Owner/admin only. This asks for approval.",
+                {
+                    "title": {"type": "string", "description": "What people are checking in for."},
+                    "description": {
+                        "type": "string",
+                        "description": "Optional extra details shown under the title.",
                     },
                     "channel": {
                         "type": "string",
@@ -5178,6 +5203,47 @@ class Toolbox:
         )
         cap = f", cap {capacity}" if capacity else ""
         return f"spawned signup `#{signup_id}` in {loc}{cap} (ts {result.get('ts')})."
+
+    async def _tool_spawn_checkin(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can spawn check-ins")
+        title = str(args.get("title") or "").strip()
+        if not title:
+            return _error("title is required")
+        description = str(args.get("description") or "").strip()
+        channel_id, thread_ts, target_error = await self._spawn_target(args, ctx)
+        if target_error or not channel_id:
+            return _error(target_error or "could not resolve channel")
+        db = runtime.db or ctx.db
+        if db is None:
+            return _error("the database isn't ready")
+        checkin_id = spawn.create_checkin(
+            db,
+            channel_id=channel_id,
+            title=title,
+            description=description,
+            created_by=ctx.user_id,
+        )
+        payload = spawn.checkin_message(db, checkin_id)
+        if payload is None:
+            db.delete_checkin(checkin_id)
+            return _error("could not create the check-in")
+        text, blocks = payload
+        result = await self._post_spawn_message(
+            ctx, channel_id, text, blocks, thread_ts=thread_ts
+        )
+        if not result:
+            db.delete_checkin(checkin_id)
+            return _error(
+                "slack rejected the check-in. make sure the bot is in that channel."
+            )
+        db.set_checkin_message(checkin_id, channel_id, str(result.get("ts") or ""))
+        loc = (
+            f"<#{channel_id}> (thread {thread_ts})"
+            if thread_ts
+            else f"<#{channel_id}>"
+        )
+        return f"spawned check-in `#{checkin_id}` in {loc} (ts {result.get('ts')})."
 
     async def _tool_manage_usergroups(
         self, args: dict[str, Any], ctx: ToolContext

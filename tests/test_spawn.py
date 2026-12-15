@@ -491,3 +491,81 @@ def test_signup_clicks_update_roster_and_respect_capacity(tmp_path):
     finally:
         runtime.db = old
         db.close()
+
+
+def test_spawn_checkin_posts_button(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old = runtime.db
+    runtime.db = db
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "8.8"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_checkin",
+                    {"title": "Read the handbook", "description": "then press"},
+                    ctx,
+                )
+            assert "spawned check-in" in result
+            blocks = send.call_args.kwargs["blocks"]
+            assert "Read the handbook" in blocks[0]["text"]["text"]
+            assert "0 checked in" in blocks[1]["text"]["text"]
+            assert blocks[2]["elements"][0]["action_id"] == spawn.CHECKIN_ACTION
+            checkin_id = blocks[2]["elements"][0]["value"]
+            row = db.checkin(checkin_id)
+            assert row["channel_id"] == "C_HERE"
+            assert row["message_ts"] == "8.8"
+
+        asyncio.run(run())
+    finally:
+        runtime.db = old
+        db.close()
+
+
+def test_checkin_toggle_updates_roster(tmp_path):
+    db = _db(tmp_path)
+    checkin_id = spawn.create_checkin(
+        db, channel_id="C1", title="Standup", created_by="U_OWNER"
+    )
+    db.set_checkin_message(checkin_id, "C1", "8.8")
+    old = runtime.db
+    runtime.db = db
+    try:
+        ack = AsyncMock()
+        respond = AsyncMock()
+        body = {
+            "user": {"id": "U1"},
+            "channel": {"id": "C1"},
+            "message": {"ts": "8.8"},
+        }
+        with patch("bot.features.spawn.update", AsyncMock(return_value=True)) as edit:
+            asyncio.run(
+                spawn.on_checkin_toggle(
+                    ack, body, {"value": checkin_id}, AsyncMock(), respond
+                )
+            )
+            assert "checked in for *Standup*" in respond.call_args.kwargs["text"]
+            roster = edit.call_args.kwargs["blocks"][1]["text"]["text"]
+            assert "<@U1>" in roster and "1 checked in" in roster
+            assert db.checkin_members(checkin_id) == ["U1"]
+
+            asyncio.run(
+                spawn.on_checkin_toggle(
+                    ack, body, {"value": checkin_id}, AsyncMock(), respond
+                )
+            )
+            assert "removed your check-in" in respond.call_args.kwargs["text"]
+            assert db.checkin_members(checkin_id) == []
+            roster = edit.call_args.kwargs["blocks"][1]["text"]["text"]
+            assert "0 checked in" in roster
+
+        assert (
+            approvals.approval_reason("spawn_checkin", {"title": "Standup"})
+            == "spawn a check-in button message"
+        )
+    finally:
+        runtime.db = old
+        db.close()

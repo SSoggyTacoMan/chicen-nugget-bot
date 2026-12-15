@@ -46,7 +46,7 @@ if something feels off, `/nugget doctor` is the first stop. it checks scopes, to
 - images, charts, powerpoint decks, recaps and polls
 - custom workspace and standard emoji export: `/nugget emoji export :peak:` or `:bald_man:` sends a downloadable png, privately in channels and as a normal file in DMs
 - custom welcome messages with per-channel overrides, thread replies and ping-group join/leave buttons
-- spawned interactive buttons: ask in chat to spawn a ping-group join/leave button in the current channel (at its root by default), resolving the Slack usergroup by @handle, name, mention or id; clicks reply privately to the clicker. You can also ask it to spawn a live button poll or a sign-up/RSVP list (with an optional capacity and live roster) in the current channel, or to create/rename/delete ping groups and add/remove members through `manage_usergroups`
+- spawned interactive buttons: ask in chat to spawn a ping-group join/leave button in the current channel (at its root by default), resolving the Slack usergroup by @handle, name, mention or id; clicks reply privately to the clicker. You can also ask it to spawn a live button poll, a sign-up/RSVP list (with an optional capacity and live roster), or an acknowledgement/check-in button in the current channel, or to create/rename/delete ping groups and add/remove members through `manage_usergroups`
 - timers, alarms, reminders, tasks and durable notes for boi and the bot
 - post-huddle summaries from slack ai notes
 - ordered fallback models on any OpenAI- or Anthropic-compatible endpoint when the main provider is unavailable, with per-model tool calling
