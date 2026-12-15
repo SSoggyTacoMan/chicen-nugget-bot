@@ -4240,9 +4240,12 @@ class Toolbox:
                 if status != 200 or not content:
                     continue
                 label = str(file.get("name") or "that Slack image")
-                return await asyncio.to_thread(
-                    ai_commands._prepare_reference_image, content, label
-                )
+                mime = _sniff_image_mime(content)
+                if mime is None:
+                    raise ValueError(
+                        f"{label} isn't a png, jpeg, gif or webp image"
+                    )
+                return content, mime
         raise ValueError("couldn't download that Slack image")
 
     async def _reference_from_slack_file(
@@ -4308,11 +4311,12 @@ class Toolbox:
             raise ValueError(
                 f"couldn't download <@{user_id}>'s profile picture (HTTP {status})"
             )
-        return await asyncio.to_thread(
-            ai_commands._prepare_reference_image,
-            content,
-            f"<@{user_id}>'s profile picture",
-        )
+        mime = _sniff_image_mime(content)
+        if mime is None:
+            raise ValueError(
+                f"<@{user_id}>'s profile picture isn't a png, jpeg, gif or webp image"
+            )
+        return content, mime
 
     async def _reference_from_attached(
         self, ctx: ToolContext
@@ -4386,9 +4390,10 @@ class Toolbox:
             raise ValueError("that image is too large to edit (max 8MB)")
         if status != 200 or not content:
             raise ValueError(f"couldn't download that image (HTTP {status})")
-        return await asyncio.to_thread(
-            ai_commands._prepare_reference_image, content, "that image"
-        )
+        mime = _sniff_image_mime(content)
+        if mime is None:
+            raise ValueError("that image isn't a png, jpeg, gif or webp image")
+        return content, mime
 
     async def _resolve_reference_image(
         self, raw: Any, ctx: ToolContext
@@ -7662,6 +7667,7 @@ class Toolbox:
             ImageError,
             ReferenceImageError,
             _generate_image,
+            _image_error,
         )
 
         raw_refs = args.get("reference_images")
@@ -7714,10 +7720,7 @@ class Toolbox:
         except ReferenceImageError as exc:
             return _error(str(exc))
         except ImageError as exc:
-            return _error(
-                f"image generation failed (`{exc.status}`). try a different "
-                "prompt or reference image."
-            )
+            return _error(_image_error(exc))
         except Exception as exc:  # noqa: BLE001
             return _error(f"image generation failed: {redact_error(str(exc), 160)}")
         cfg = images.imagine_config(ctx.settings, ctx.db)

@@ -992,14 +992,13 @@ async def _generate_image(
         raise ReferenceImageError(
             400, f"up to {MAX_IMAGE_REFERENCES} reference images are supported"
         )
-    prepared_refs = await asyncio.gather(
-        *(
-            asyncio.to_thread(
+    prepared_refs: list[tuple[bytes, str]] = []
+    for index, (raw, _mime) in enumerate(raw_refs, start=1):
+        prepared_refs.append(
+            await asyncio.to_thread(
                 _prepare_reference_image, raw, f"reference image {index}"
             )
-            for index, (raw, _mime) in enumerate(raw_refs, start=1)
         )
-    )
     content = await asyncio.to_thread(_image_request_content, prompt, prepared_refs)
     settings = runtime.settings
     cfg = image_settings.imagine_config(settings, runtime.db)
