@@ -709,6 +709,19 @@ async def all_users(client: AsyncWebClient) -> list[dict[str, Any]]:
     return users
 
 
+async def all_usergroups(client: AsyncWebClient) -> list[dict[str, Any]] | None:
+    """List workspace user groups (ping groups), or None when it fails."""
+    try:
+        response = await client.usergroups_list(include_disabled=False, include_count=True)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("usergroups_list failed: %s", error_code(exc))
+        return None
+    groups = response.get("usergroups") if hasattr(response, "get") else None
+    if not isinstance(groups, list):
+        return []
+    return [group for group in groups if isinstance(group, dict)]
+
+
 async def usergroup_members(client: AsyncWebClient, group_id: str) -> list[str] | None:
     try:
         response = await client.usergroups_users_list(usergroup=group_id)

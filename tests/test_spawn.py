@@ -1,0 +1,214 @@
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from bot.ai.tools import ToolContext, Toolbox
+from bot.features import approvals, spawn
+from bot.runtime import runtime
+
+
+def _db(tmp_path):
+    from bot.db import Database
+
+    db = Database(str(tmp_path / "spawn.db"))
+    db.init()
+    return db
+
+
+def _ctx(db, **overrides):
+    client = AsyncMock()
+    client.token = "xoxb-test"
+    values = dict(
+        db=db,
+        settings=SimpleNamespace(
+            owner_user_id="U_OWNER",
+            usergroup_id=None,
+            ai_allow_admins=False,
+            admin_private_access=False,
+            boi_name="Chicen Nugget Boi",
+        ),
+        client=client,
+        user_client=None,
+        bot_client=client,
+        bot_user_id="U_BOT",
+        user_id="U_OWNER",
+        channel_id="C_HERE",
+        thread_ts=None,
+        is_dm=False,
+        is_owner=True,
+        is_admin=False,
+        approval_token="test",
+    )
+    values.update(overrides)
+    return ToolContext(**values)
+
+
+GROUPS = [
+    {"id": "S111", "handle": "slack-ping-group", "name": "Slack Ping Group"},
+    {"id": "S222", "handle": "events", "name": "Events"},
+]
+
+
+def test_resolve_ping_group_by_handle_name_id_and_mention():
+    async def run():
+        client = AsyncMock()
+        client.usergroups_list.return_value = {"usergroups": GROUPS}
+        for query in (
+            "@slack-ping-group",
+            "slack-ping-group",
+            "Slack Ping Group",
+            "S111",
+            "<!subteam^S111|@slack-ping-group>",
+        ):
+            group, error = await spawn.resolve_ping_group(client, query)
+            assert error == "", (query, error)
+            assert group and group["id"] == "S111"
+        group, error = await spawn.resolve_ping_group(client, "nope")
+        assert group is None and "could not find" in error
+        group, error = await spawn.resolve_ping_group(client, "")
+        assert group is None and "which ping group" in error
+
+    asyncio.run(run())
+
+
+def test_resolve_ping_group_reports_missing_scope():
+    async def run():
+        client = AsyncMock()
+        client.usergroups_list.side_effect = RuntimeError("missing_scope")
+        group, error = await spawn.resolve_ping_group(client, "@events")
+        assert group is None
+        assert "usergroups:read" in error
+
+    asyncio.run(run())
+
+
+def test_spawn_group_button_posts_root_message_and_buttons(tmp_path):
+    db = _db(tmp_path)
+    group_client = AsyncMock()
+    group_client.usergroups_list.return_value = {"usergroups": GROUPS}
+    ctx = _ctx(db, user_client=group_client, thread_ts="9.9")
+    box = Toolbox(ctx.settings, db)
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "1.2"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_group_button",
+                    {"group": "@slack-ping-group", "text": "want pings?"},
+                    ctx,
+                )
+            assert "spawned a join button" in result
+            assert "ts 1.2" in result
+            kwargs = send.call_args.kwargs
+            # asked in a thread, but default target is the channel root
+            assert kwargs["thread_ts"] is None
+            assert send.call_args.args[1] == "C_HERE"
+            blocks = kwargs["blocks"]
+            assert blocks[0]["text"]["text"] == "want pings?"
+            elements = blocks[1]["elements"]
+            assert len(elements) == 1
+            assert elements[0]["action_id"] == spawn.GROUP_JOIN_ACTION
+            assert elements[0]["value"] == "S111"
+
+        asyncio.run(run())
+    finally:
+        db.close()
+
+
+def test_spawn_group_button_panel_mode_and_thread(tmp_path):
+    db = _db(tmp_path)
+    group_client = AsyncMock()
+    group_client.usergroups_list.return_value = {"usergroups": GROUPS}
+    ctx = _ctx(db, user_client=group_client, thread_ts="9.9")
+    box = Toolbox(ctx.settings, db)
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "1.2"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_group_button",
+                    {"group": "events", "mode": "panel", "thread": True},
+                    ctx,
+                )
+            assert "spawned a panel button for @events" in result
+            kwargs = send.call_args.kwargs
+            assert kwargs["thread_ts"] == "9.9"
+            elements = kwargs["blocks"][1]["elements"]
+            assert [item["action_id"] for item in elements] == [
+                spawn.GROUP_JOIN_ACTION,
+                spawn.GROUP_LEAVE_ACTION,
+            ]
+            assert all(item["value"] == "S222" for item in elements)
+
+        asyncio.run(run())
+    finally:
+        db.close()
+
+
+def test_spawn_group_button_needs_user_token(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db, user_client=None, client=AsyncMock())
+    ctx.bot_client = ctx.client
+    box = Toolbox(ctx.settings, db)
+    old = runtime.user_client
+    runtime.user_client = None
+    try:
+        result = asyncio.run(
+            box.execute("spawn_group_button", {"group": "events"}, ctx)
+        )
+        assert "user token" in result
+    finally:
+        runtime.user_client = old
+        db.close()
+
+
+def test_group_button_click_adds_and_removes_privately():
+    old = runtime.user_client
+    runtime.user_client = AsyncMock()
+    try:
+        respond = AsyncMock()
+        with patch(
+            "bot.features.spawn.ensure_usergroup_member",
+            AsyncMock(return_value="added"),
+        ) as add, patch(
+            "bot.features.spawn.ensure_usergroup_not_member",
+            AsyncMock(return_value="removed"),
+        ) as remove:
+            ack = AsyncMock()
+            asyncio.run(
+                spawn.on_group_join(
+                    ack,
+                    {"user": {"id": "U1"}, "channel": {"id": "C1"}},
+                    {"value": "S111"},
+                    AsyncMock(),
+                    respond,
+                )
+            )
+            assert "you're in the ping group" in respond.call_args.kwargs["text"]
+            assert respond.call_args.kwargs["replace_original"] is False
+            add.assert_awaited_once_with(runtime.user_client, "S111", "U1")
+
+            asyncio.run(
+                spawn.on_group_leave(
+                    ack,
+                    {"user": {"id": "U1"}, "channel": {"id": "C1"}},
+                    {"value": "S111"},
+                    AsyncMock(),
+                    respond,
+                )
+            )
+            assert "removed you from the ping group" in respond.call_args.kwargs["text"]
+            remove.assert_awaited_once_with(runtime.user_client, "S111", "U1")
+    finally:
+        runtime.user_client = old
+
+
+def test_spawn_group_button_is_approval_gated():
+    assert (
+        approvals.approval_reason("spawn_group_button", {"group": "events"})
+        == "spawn a ping-group button message"
+    )

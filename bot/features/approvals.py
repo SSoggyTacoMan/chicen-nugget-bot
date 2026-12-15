@@ -121,6 +121,8 @@ def approval_reason(
         return "run code on the host" if getattr(ctx, "is_dm", False) else None
     if name in {"post_message", "send_dm"}:
         return "post a message as the bot/owner"
+    if name == "spawn_group_button":
+        return "spawn a ping-group button message"
     if name == "mac_control":
         if action in {"run", "applescript", "open", "notify", "lock", "sleep", "say"}:
             return f"control the Mac ({action})"
@@ -308,6 +310,11 @@ def _summary(name: str, args: dict[str, Any]) -> str:
         return f"{args.get('action') or 'change'} {args.get('user') or ''}".strip()
     if name == "manage_channel":
         return f"{args.get('action') or 'change'} {args.get('channel') or ''}".strip()
+    if name == "spawn_group_button":
+        return (
+            f"spawn a {args.get('mode') or 'join'} button for "
+            f"{args.get('group') or 'ping group'}"
+        ).strip()
     return name
 
 

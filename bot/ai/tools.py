@@ -72,7 +72,7 @@ from bot.api_keys import (
 from bot.boi_delivery import boi_customization
 from bot.config import Settings
 from bot.db import Database
-from bot.features import ai_tasks
+from bot.features import ai_tasks, spawn
 from bot.features.nuggets import EIGHT_BALL_ANSWERS, random_fact
 from bot.features.stats import (
     collect_system_diagnostics,
@@ -1280,6 +1280,7 @@ class Toolbox:
     DEFERRED_TOOLS: frozenset[str] = frozenset(
         {
             "manage_channel",
+            "spawn_group_button",
             "canvas_read",
             "canvas_create",
             "canvas_edit",
@@ -2045,6 +2046,38 @@ class Toolbox:
                     },
                 },
                 ["channel", "text"],
+            ),
+            tool(
+                "spawn_group_button",
+                "Spawn a button message in a channel (root/top-level by default) that adds or removes the person who clicks it from a Slack ping group (usergroup), e.g. 'spawn a button here to join @slack-ping-group'. Keep the original message usable by everyone; clicks reply privately. Owner/admin only. This asks for approval.",
+                {
+                    "group": {
+                        "type": "string",
+                        "description": "Ping group name, @handle, mention, or S id. Omit to use the configured ping group (or the only one).",
+                    },
+                    "text": {
+                        "type": "string",
+                        "description": "Optional message text shown above the buttons.",
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["join", "leave", "panel"],
+                        "description": "join (default), leave, or panel (both join and leave buttons).",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Channel id, #name, or 'here' (default: this channel).",
+                    },
+                    "thread": {
+                        "type": "boolean",
+                        "description": "Reply in the current thread instead of posting at the channel root. Default false.",
+                    },
+                    "thread_ts": {
+                        "type": "string",
+                        "description": "Optional explicit parent message timestamp.",
+                    },
+                },
+                [],
             ),
             tool(
                 "slack_status",
@@ -4949,6 +4982,118 @@ class Toolbox:
         return (
             f"forgot: {', '.join(deleted_items)}.{suffix} "
             "do not repeat the forgotten text or topic in your reply."
+        )
+
+    async def _spawn_target(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> tuple[str | None, str | None, str | None]:
+        """Resolve where a spawned interactive message should land.
+
+        Default is the current channel at its root (top-level), even when the
+        request itself happened inside a thread. Pass ``thread=true`` to keep
+        the widget in the current thread, or an explicit ``thread_ts``.
+        """
+        raw_channel = str(args.get("channel") or "here").strip()
+        channel_id = await self._resolve_channel(ctx, raw_channel)
+        if not channel_id:
+            return None, None, f"could not resolve channel {raw_channel!r}"
+        thread_ts = str(args.get("thread_ts") or "").strip() or None
+        if thread_ts is None and bool(args.get("thread")):
+            thread_ts = ctx.thread_ts
+        return channel_id, thread_ts, None
+
+    async def _post_spawn_message(
+        self,
+        ctx: ToolContext,
+        channel_id: str,
+        text: str,
+        blocks: list[dict[str, Any]],
+        *,
+        thread_ts: str | None = None,
+    ) -> dict[str, Any] | None:
+        client = ctx.bot_client or ctx.client
+        if client is None:
+            return None
+        display = await boi_customization(client)
+        result = await post(
+            client,
+            channel_id,
+            text,
+            blocks=blocks,
+            thread_ts=thread_ts,
+            username=display.get("username"),
+            icon_url=display.get("icon_url"),
+        )
+        if result is None and display:
+            result = await post(
+                client, channel_id, text, blocks=blocks, thread_ts=thread_ts
+            )
+        return result
+
+    async def _tool_spawn_group_button(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can spawn buttons")
+        mode = str(args.get("mode") or "join").strip().lower()
+        if mode not in {"join", "leave", "panel"}:
+            return _error("mode must be join, leave, or panel")
+        channel_id, thread_ts, target_error = await self._spawn_target(args, ctx)
+        if target_error or not channel_id:
+            return _error(target_error or "could not resolve channel")
+        group_client = ctx.user_client or runtime.user_client
+        if group_client is None:
+            return _error(
+                "managing ping groups needs a user token with "
+                "`usergroups:read` and `usergroups:write`"
+            )
+        default_id = None
+        if runtime.db is not None:
+            default_id = runtime.db.kv_get("config:usergroup_id")
+        if not default_id:
+            default_id = getattr(ctx.settings, "usergroup_id", None)
+        if not isinstance(default_id, str) or not default_id.strip():
+            default_id = None
+        group, group_error = await spawn.resolve_ping_group(
+            group_client,
+            str(args.get("group") or "").strip(),
+            default_id=default_id,
+        )
+        if group is None:
+            return _error(group_error or "could not resolve ping group")
+        group_id = str(group.get("id") or "").strip()
+        if not group_id:
+            return _error("that ping group has no id")
+        label = spawn.group_label(group)
+        if mode == "panel":
+            action_text = "join or leave the ping group"
+        elif mode == "leave":
+            action_text = "leave the ping group"
+        else:
+            action_text = "join the ping group"
+        raw_text = str(args.get("text") or "").strip()
+        display_text = raw_text or (
+            f"*{escape_mrkdwn(label)}* :bell:\npress below to {action_text}."
+        )
+        formatted = disarm_broadcasts(format_mrkdwn(display_text))
+        blocks = [
+            {"type": "section", "text": {"type": "mrkdwn", "text": formatted[:2900]}}
+        ] + spawn.group_button_blocks(group_id, mode=mode, label=label)
+        result = await self._post_spawn_message(
+            ctx, channel_id, formatted, blocks, thread_ts=thread_ts
+        )
+        if not result:
+            return _error(
+                "slack rejected the message. make sure the bot is in that channel."
+            )
+        loc = (
+            f"<#{channel_id}> (thread {thread_ts})"
+            if thread_ts
+            else f"<#{channel_id}>"
+        )
+        return (
+            f"spawned a {mode} button for {escape_mrkdwn(label)} in {loc} "
+            f"(ts {result.get('ts')})."
         )
 
     async def _tool_post_message(self, args: dict[str, Any], ctx: ToolContext) -> str:

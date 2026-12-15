@@ -18,6 +18,7 @@ from bot.features import (
     setup,
     shortcuts,
     snippets,
+    spawn,
     threads,
     welcomer,
 )
@@ -62,6 +63,7 @@ def register(app) -> None:
     app.event("reaction_removed")(agent.on_reaction_removed)
 
     welcomer.register(app)
+    spawn.register(app)
     access.register(app)
     anchors.register(app)
     approvals.register(app)
