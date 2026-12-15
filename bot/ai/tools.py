@@ -87,6 +87,7 @@ from bot.runtime import runtime
 from bot.slack_api import (
     _download_capped,
     _looks_like_html,
+    _slack_file_auth,
     _sniff_image_mime,
     all_channels,
     all_users,
@@ -901,7 +902,9 @@ _TOOL_ALIASES: dict[str, tuple[str, ...]] = {
     "image": ("generate_image", "make_chart", "export_emoji"),
     "gif": ("add_emoji",),
     "draw": ("generate_image",),
+    "edit": ("generate_image",),
     "picture": ("generate_image",),
+    "photo": ("generate_image",),
     "chart": ("make_chart",),
     "graph": ("make_chart",),
     "plot": ("make_chart",),
@@ -1142,6 +1145,25 @@ def _tool_json(value: str) -> Any:
 
 
 _AVATAR_SIZES = (1024, 512, 230, 192, 132, 102, 88, 72, 48, 32, 24)
+_ATTACHED_IMAGE_REFS = frozenset(
+    {
+        "attached",
+        "attachment",
+        "attachments",
+        "attached image",
+        "this",
+        "this image",
+        "this picture",
+        "that",
+        "that image",
+        "the image",
+        "image above",
+        "above",
+        "message",
+        "thread",
+        "current image",
+    }
+)
 
 
 def _profile_avatar(profile: dict[str, Any] | None, *, size: int = 512) -> str:
@@ -1838,13 +1860,13 @@ class Toolbox:
             ),
             tool(
                 "lookup_user",
-                "Find a Slack user by id, name, display name or email. Returns real ids for mentions and their profile picture (pfp/avatar) link. Use fetch_user_avatar to post the picture itself.",
+                "Find a Slack user by id, name, display name or email. Returns real ids for mentions and their profile picture (pfp/avatar) link. Use fetch_user_avatar to post the picture itself, or generate_image with reference_images to edit a pfp.",
                 {"query": {"type": "string", "description": "User id, name, display name or email."}},
                 ["query"],
             ),
             tool(
                 "fetch_user_avatar",
-                "Fetch a Slack user's profile picture (pfp/avatar), post it in this conversation, and mark the request with a checkmark. Accepts a user id, @mention, name, display name, or 'me'/'owner'. Owner/admin only.",
+                "Fetch a Slack user's profile picture (pfp/avatar), post it in this conversation, and mark the request with a checkmark. Accepts a user id, @mention, name, display name, or 'me'/'owner'. To edit or add something to a profile picture, use generate_image with reference_images instead. Owner/admin only.",
                 {
                     "query": {
                         "type": "string",
@@ -2328,12 +2350,20 @@ class Toolbox:
             ),
             tool(
                 "generate_image",
-                "Generate an AI image from a text prompt and post it to the channel or DM. Owner/admin only.",
+                "Generate or edit an AI image from a prompt and post it to the channel or DM. Without reference_images it creates a new image. With reference_images it edits or combines existing images, including adding something to a Slack profile picture (pfp): pass 'me', 'owner', '@name' or a user id for a pfp; 'attached' for an image on the triggering message or elsewhere in this thread; a Slack file id (like F0123ABCD) or permalink; or a public http(s) image URL. Up to 4 images. Owner/admin or anyone on the image allowlist.",
                 {
-                    "prompt": {"type": "string", "description": "Visual prompt describing the image to generate."},
+                    "prompt": {
+                        "type": "string",
+                        "description": "Visual prompt describing the image to generate, or how to edit the reference images.",
+                    },
                     "ratio": {
                         "type": "string",
                         "description": "Aspect ratio: '1:1', '16:9', '9:16', '4:3', '3:4'. Default '1:1'.",
+                    },
+                    "reference_images": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Existing images to edit or combine (up to 4): 'me' / 'owner' / '@name' / a user id for a Slack profile picture (pfp), 'attached' for an image on this message or thread, a Slack file id or permalink, or a public image URL. Omit to generate from scratch.",
                     },
                 },
                 ["prompt"],
@@ -4136,6 +4166,249 @@ class Toolbox:
             return "no users matched that."
         return _json(matches[:8])
 
+    async def _resolve_single_user(
+        self, query: str, ctx: ToolContext
+    ) -> tuple[str, str]:
+        """Resolve one user query to (user_id, error)."""
+        # Reuse the normal lookup so ids, @mentions, emails and names all mean
+        # the same thing here as they do in lookup_user.
+        payload = _tool_json(await self._tool_lookup_user({"query": query}, ctx))
+        if isinstance(payload, dict):
+            if payload.get("error"):
+                return "", str(payload["error"])
+            candidates = [payload]
+        elif isinstance(payload, list):
+            candidates = [item for item in payload if isinstance(item, dict)]
+        else:
+            return "", "that user lookup failed"
+        if not candidates:
+            return "", "no users matched that."
+        if len(candidates) > 1:
+            options = ", ".join(str(item.get("id")) for item in candidates[:5])
+            return "", f"multiple users matched ({options}); use an id or @mention"
+        return str(candidates[0].get("id") or ""), ""
+
+    @staticmethod
+    def _image_files_on_message(message: Any) -> list[dict[str, Any]]:
+        if not isinstance(message, dict):
+            return []
+        return [
+            file
+            for file in message.get("files") or []
+            if isinstance(file, dict)
+            and str(file.get("mimetype") or "").startswith("image/")
+            and "svg" not in str(file.get("mimetype") or "")
+        ]
+
+    async def _download_reference_slack_file(
+        self, file: dict[str, Any], ctx: ToolContext
+    ) -> tuple[bytes, str]:
+        from bot.features import ai_commands
+
+        url = str(file.get("url_private_download") or file.get("url_private") or "")
+        if not url or not is_slack_file_url(url):
+            raise ValueError("that Slack file has no downloadable image link")
+        limit = ai_commands.MAX_REFERENCE_IMAGE_BYTES
+        try:
+            declared = int(file.get("size") or 0)
+        except (TypeError, ValueError):
+            declared = 0
+        if declared > limit:
+            raise ValueError("that image is too large to edit (max 8MB)")
+        token = str(getattr(ctx.settings, "slack_bot_token", "") or "")
+        if not token:
+            token = str(getattr(ctx.client, "token", "") or "")
+        cookie = getattr(ctx.settings, "slack_user_cookie", None)
+        async with httpx.AsyncClient(
+            timeout=20,
+            follow_redirects=True,
+            event_hooks={"request": [slack_host_filter]},
+        ) as http:
+            for headers in _slack_file_auth(token, cookie):
+                try:
+                    status, content, _ = await _download_capped(
+                        http, url, limit, headers=headers
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "reference image download failed: %s",
+                        redact_error(str(exc), 160),
+                    )
+                    continue
+                if status == 200 and content is None:
+                    raise ValueError("that image is too large to edit (max 8MB)")
+                if status != 200 or not content:
+                    continue
+                label = str(file.get("name") or "that Slack image")
+                return ai_commands._prepare_reference_image(content, label)
+        raise ValueError("couldn't download that Slack image")
+
+    async def _reference_from_slack_file(
+        self, file_id: str, ctx: ToolContext
+    ) -> tuple[bytes, str]:
+        client = ctx.bot_client or ctx.client
+        try:
+            response = await client.files_info(file=file_id)
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(
+                f"couldn't look up Slack file {file_id}: {redact_error(str(exc), 160)}"
+            ) from exc
+        file = response.get("file") if hasattr(response, "get") else None
+        if not isinstance(file, dict):
+            raise ValueError(f"couldn't find Slack file {file_id}")
+        channels: set[str] = set()
+        for key in ("channels", "groups", "ims", "mpims"):
+            channels.update(
+                item for item in (file.get(key) or []) if isinstance(item, str)
+            )
+        if ctx.channel_id and channels and ctx.channel_id not in channels:
+            raise ValueError("that Slack file isn't shared in this conversation")
+        mimetype = str(file.get("mimetype") or "")
+        if mimetype and not mimetype.startswith("image/"):
+            raise ValueError("that Slack file isn't an image")
+        return await self._download_reference_slack_file(file, ctx)
+
+    async def _reference_from_avatar(
+        self, query: str, ctx: ToolContext
+    ) -> tuple[bytes, str]:
+        from bot.features import ai_commands
+
+        user_id, lookup_error = await self._resolve_single_user(query, ctx)
+        if lookup_error:
+            raise ValueError(lookup_error)
+        client = ctx.bot_client or ctx.client
+        user = await user_info(client, user_id)
+        if not user:
+            raise ValueError(f"couldn't find <@{user_id}>'s Slack profile")
+        profile = user.get("profile") or {}
+        url = _profile_avatar(profile, size=512)
+        if not url:
+            raise ValueError(f"<@{user_id}> has no profile picture set")
+        parsed = urlparse(url)
+        if parsed.scheme != "https" or not parsed.hostname:
+            raise ValueError("slack returned an invalid profile picture url")
+        try:
+            async with public_http(timeout=15, follow_redirects=True) as http:
+                status, content, _ = await _download_capped(
+                    http, url, ai_commands.MAX_REFERENCE_IMAGE_BYTES
+                )
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(
+                f"couldn't download <@{user_id}>'s profile picture: "
+                f"{redact_error(str(exc), 160)}"
+            ) from exc
+        if status == 200 and content is None:
+            raise ValueError("that profile picture is too large to edit (max 8MB)")
+        if status != 200 or not content:
+            raise ValueError(
+                f"couldn't download <@{user_id}>'s profile picture (HTTP {status})"
+            )
+        return ai_commands._prepare_reference_image(
+            content, f"<@{user_id}>'s profile picture"
+        )
+
+    async def _reference_from_attached(
+        self, ctx: ToolContext
+    ) -> tuple[bytes, str]:
+        channel = ctx.channel_id
+        if not channel:
+            raise ValueError("no channel or dm context to find an attached image in")
+        clients: list[Any] = []
+        for candidate in (ctx.bot_client, ctx.client, ctx.user_client):
+            if candidate is not None and candidate not in clients:
+                clients.append(candidate)
+        files = await emoji_upload.find_source_files(
+            clients, channel, ctx.message_ts, ctx.thread_ts
+        )
+        if not files and ctx.thread_ts:
+            for client in clients:
+                try:
+                    result = await client.conversations_replies(
+                        channel=channel, ts=ctx.thread_ts, limit=200
+                    )
+                except Exception:  # noqa: BLE001
+                    continue
+                raw_messages = (
+                    result.get("messages") if hasattr(result, "get") else []
+                )
+                messages = (
+                    [message for message in raw_messages if isinstance(message, dict)]
+                    if isinstance(raw_messages, list)
+                    else []
+                )
+                for message in reversed(messages):
+                    found = self._image_files_on_message(message)
+                    if found:
+                        files = found
+                        break
+                if files or messages:
+                    break
+        if not files:
+            raise ValueError(
+                "no image is attached to this message or thread; pass 'me' or "
+                "'@name' for a profile picture, a Slack file id, or an image URL"
+            )
+        return await self._download_reference_slack_file(dict(files[0]), ctx)
+
+    @staticmethod
+    def _slack_file_id_from_url(url: str) -> str:
+        host = (urlparse(url).hostname or "").lower()
+        if host != "slack.com" and not host.endswith(".slack.com"):
+            return ""
+        match = re.search(r"\b(F[A-Z0-9]{6,})\b", url)
+        return match.group(1) if match else ""
+
+    async def _reference_from_url(
+        self, url: str, ctx: ToolContext
+    ) -> tuple[bytes, str]:
+        from bot.features import ai_commands
+
+        parsed = urlparse(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            raise ValueError("that image link isn't a valid http(s) URL")
+        try:
+            async with public_http(timeout=20, follow_redirects=True) as http:
+                status, content, _ = await _download_capped(
+                    http, url, ai_commands.MAX_REFERENCE_IMAGE_BYTES
+                )
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(
+                f"couldn't download that image: {redact_error(str(exc), 160)}"
+            ) from exc
+        if status == 200 and content is None:
+            raise ValueError("that image is too large to edit (max 8MB)")
+        if status != 200 or not content:
+            raise ValueError(f"couldn't download that image (HTTP {status})")
+        return ai_commands._prepare_reference_image(content, "that image")
+
+    async def _resolve_reference_image(
+        self, raw: Any, ctx: ToolContext
+    ) -> tuple[bytes, str]:
+        if not isinstance(raw, str):
+            raise ValueError("reference_images entries must be strings")
+        entry = raw.strip()
+        if not entry:
+            raise ValueError("reference_images entries can't be empty")
+        if len(entry) > 2000:
+            raise ValueError("that reference image value is too long")
+        low = entry.lower()
+        if low in _ATTACHED_IMAGE_REFS:
+            return await self._reference_from_attached(ctx)
+        if low in {"pfp", "avatar"}:
+            return await self._reference_from_avatar("me", ctx)
+        if low.startswith(("pfp:", "avatar:")):
+            query = entry.split(":", 1)[1].strip() or "me"
+            return await self._reference_from_avatar(query, ctx)
+        if re.fullmatch(r"[Ff][A-Z0-9]{6,}", entry):
+            return await self._reference_from_slack_file(entry.upper(), ctx)
+        if entry.startswith(("http://", "https://")):
+            file_id = self._slack_file_id_from_url(entry)
+            if file_id:
+                return await self._reference_from_slack_file(file_id, ctx)
+            return await self._reference_from_url(entry, ctx)
+        # @mention, me/owner, a user id, or a name all mean "their pfp".
+        return await self._reference_from_avatar(entry, ctx)
+
     async def _tool_fetch_user_avatar(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_owner(ctx):
             return _error("only the owner/admin can fetch profile pictures")
@@ -4143,24 +4416,9 @@ class Toolbox:
         if not query:
             return _error("query is required")
 
-        # Reuse the normal lookup so ids, @mentions, emails and names all mean
-        # the same thing here as they do in lookup_user.
-        payload = _tool_json(await self._tool_lookup_user({"query": query}, ctx))
-        if isinstance(payload, dict):
-            if payload.get("error"):
-                return _json(payload)
-            candidates = [payload]
-        elif isinstance(payload, list):
-            candidates = [item for item in payload if isinstance(item, dict)]
-        else:
-            return _error("that user lookup failed")
-        if not candidates:
-            return _error("no users matched that.")
-        if len(candidates) > 1:
-            options = ", ".join(str(item.get("id")) for item in candidates[:5])
-            return _error(f"multiple users matched ({options}); use an id or @mention")
-
-        user_id = str(candidates[0].get("id") or "")
+        user_id, lookup_error = await self._resolve_single_user(query, ctx)
+        if lookup_error:
+            return _error(lookup_error)
         client = ctx.bot_client or ctx.client
         user = await user_info(client, user_id)
         if not user:
@@ -7390,6 +7648,12 @@ class Toolbox:
         prompt = str(args.get("prompt") or "").strip()
         if not prompt:
             return _error("prompt is required")
+        from bot.features.ai_commands import (
+            MAX_IMAGE_REFERENCES,
+            ImageError,
+            _generate_image,
+        )
+
         gate = runtime.gate or Gate(ctx.settings, budget=getattr(runtime, "budget", None))
         verdict = await gate.review(prompt, user_id=ctx.user_id)
         if not verdict.allowed:
@@ -7406,9 +7670,37 @@ class Toolbox:
             ratio = "1:1"
         if not ctx.channel_id:
             return _error("no channel or dm context to post the image to")
-        from bot.features.ai_commands import _generate_image
+        raw_refs = args.get("reference_images")
+        if raw_refs is None:
+            raw_refs = args.get("reference_image")
+        if raw_refs is None:
+            raw_refs = args.get("referenceImages")
+        if raw_refs is None:
+            raw_refs = []
+        elif isinstance(raw_refs, str):
+            raw_refs = [raw_refs]
+        if not isinstance(raw_refs, list):
+            return _error("reference_images must be a list of image references")
+        if len(raw_refs) > MAX_IMAGE_REFERENCES:
+            return _error(
+                f"up to {MAX_IMAGE_REFERENCES} reference images can be edited at once"
+            )
+        reference_images: list[tuple[bytes, str]] = []
+        for ref in raw_refs:
+            try:
+                reference_images.append(
+                    await self._resolve_reference_image(ref, ctx)
+                )
+            except (ValueError, ImageError) as exc:
+                return _error(str(exc))
         try:
-            image_bytes, mime = await _generate_image(prompt, ratio)
+            image_bytes, mime = await _generate_image(
+                prompt, ratio, reference_images or None
+            )
+        except ImageError as exc:
+            if exc.status == 400:
+                return _error(str(exc))
+            return _error(f"image generation failed: {redact_error(str(exc), 160)}")
         except Exception as exc:  # noqa: BLE001
             return _error(f"image generation failed: {redact_error(str(exc), 160)}")
         cfg = images.imagine_config(ctx.settings, ctx.db)
@@ -7422,15 +7714,16 @@ class Toolbox:
         ext = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif"}.get(
             mime, "png"
         )
+        action = "edited" if reference_images else "generated"
         try:
             await ctx.client.files_upload_v2(
                 channel=ctx.channel_id,
                 thread_ts=ctx.thread_ts,
                 file=image_bytes,
                 filename=f"nugget-{int(time.time())}.{ext}",
-                initial_comment=f":art: generated: *{disarm_broadcasts(escape_mrkdwn(prompt))}*",
+                initial_comment=f":art: {action}: *{disarm_broadcasts(escape_mrkdwn(prompt))}*",
             )
-            return f"image successfully generated and uploaded to conversation for: {prompt}"
+            return f"image successfully {action} and uploaded to conversation for: {prompt}"
         except Exception as exc:  # noqa: BLE001
             return _error(f"failed to upload image: {redact_error(str(exc), 160)}")
 

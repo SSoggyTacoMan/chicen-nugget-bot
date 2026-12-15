@@ -96,6 +96,19 @@ def test_find_tools_finds_avatar_by_pfp():
     asyncio.run(main())
 
 
+def test_find_tools_finds_image_editing():
+    async def main():
+        box = Toolbox(MagicMock())
+        ctx = _ctx()
+        result = json.loads(
+            await box.execute("find_tools", {"query": "edit my pfp"}, ctx)
+        )
+        assert "generate_image" in result["loaded"]
+        assert "generate_image" in ctx.loaded_tools
+
+    asyncio.run(main())
+
+
 def test_find_tools_miss_lists_deferred_names_and_loads_nothing():
     async def main():
         box = Toolbox(MagicMock())
