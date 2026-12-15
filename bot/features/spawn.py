@@ -13,11 +13,12 @@ import secrets
 from typing import Any
 
 from bot.boi_delivery import post_as_boi
-from bot.features.welcomer import join_text, leave_text
+from bot.features.bans import is_banned
 from bot.reminders import confirmation_text, create_reminder, dm_target
 from bot.runtime import runtime
 from bot.slack_api import (
     all_usergroups,
+    ensure_public_member,
     ensure_usergroup_member,
     ensure_usergroup_not_member,
     invite_to_channel,
@@ -25,9 +26,15 @@ from bot.slack_api import (
     post_ephemeral,
     update,
 )
-from bot.utils.text import disarm_broadcasts, escape_mrkdwn, format_mrkdwn
+from bot.utils.text import (
+    disarm_broadcasts,
+    disarm_mentions,
+    escape_mrkdwn,
+    format_mrkdwn,
+)
 from bot.utils.timeparse import parse_when
 from bot.utils.tz import tzinfo
+
 logger = logging.getLogger(__name__)
 
 GROUP_JOIN_ACTION = "spawn_group_join"
@@ -199,29 +206,30 @@ def info_button_blocks(info_id: str, label: str) -> list[dict[str, Any]]:
 async def on_info_open(ack, body, action, client, respond) -> None:
     await ack()
     user_id = (body.get("user") or {}).get("id")
-    channel = ((body.get("channel") or {}).get("id")) or ""
+    channel = (
+        (body.get("container") or {}).get("channel_id")
+        or (body.get("channel") or {}).get("id")
+        or ""
+    )
     info_id = str(action.get("value") or "").strip()
     if not user_id or not info_id or runtime.db is None:
+        return
+    if is_banned(user_id):
         return
     row = runtime.db.info_button(info_id)
     if row is None:
         await _reply(body, respond, client, "that info button is no longer available.")
         return
-    snippet_name = str(row.get("snippet_name") or "").strip()
-    raw_body = ""
-    if snippet_name:
-        snippet = runtime.db.snippet(snippet_name)
-        if snippet is not None:
-            raw_body = str(snippet.get("body") or "")
-    if not raw_body:
-        raw_body = str(row.get("body") or "")
+    raw_body = str(row.get("body") or "")
     if not raw_body.strip():
         await _reply(body, respond, client, "nothing is attached to that button yet.")
         return
-    text = raw_body.replace("{user}", f"<@{user_id}>")
+    # Neutralize mentions in stored text like snippet replies do, then expand
+    # the intentional user/channel placeholders.
+    text = disarm_mentions(disarm_broadcasts(format_mrkdwn(raw_body)))
+    text = text.replace("{user}", f"<@{user_id}>")
     if channel:
         text = text.replace("{channel}", f"<#{channel}>")
-    text = disarm_broadcasts(format_mrkdwn(text))
     if not await post_as_boi(client, user_id, text):
         await _reply(body, respond, client, text)
         return
@@ -277,6 +285,8 @@ async def on_reminder_set(ack, body, action, client, respond) -> None:
     user_id = (body.get("user") or {}).get("id")
     button_id = str(action.get("value") or "").strip()
     if not user_id or not button_id or runtime.db is None:
+        return
+    if is_banned(user_id):
         return
     row = runtime.db.reminder_button(button_id)
     if row is None:
@@ -342,35 +352,58 @@ async def on_invite_join(ack, body, action, client, respond) -> None:
     channel_id = str(action.get("value") or "").strip()
     if not user_id or not channel_id:
         return
+    if is_banned(user_id):
+        return
     if user_id in {runtime.bot_user_id, runtime.user_id}:
         return
-    inviter = runtime.user_client or client
-    if inviter is None:
+    actors = []
+    for actor in (runtime.user_client, runtime.client, client):
+        if actor is not None and actor not in actors:
+            actors.append(actor)
+    if not actors:
         await _reply(
             body, respond, client, "i can't add people to channels right now."
         )
         return
-    already = await is_channel_member(inviter, channel_id, user_id)
-    if already is True:
-        await _reply(
-            body, respond, client, f"you're already in <#{channel_id}>."
-        )
-        return
-    ok, err = await invite_to_channel(inviter, channel_id, user_id)
-    if ok:
-        await _reply(body, respond, client, f"added you to <#{channel_id}>.")
-        return
-    if err == "missing_scope":
+    last_error: str | None = None
+    saw_missing_scope = False
+    for actor in actors:
+        already = await is_channel_member(actor, channel_id, user_id)
+        if already is True:
+            await _reply(
+                body, respond, client, f"you're already in <#{channel_id}>."
+            )
+            return
+        ok, err = await invite_to_channel(actor, channel_id, user_id)
+        if not ok and err == "not_in_channel":
+            token = getattr(actor, "token", "")
+            if isinstance(token, str) and token.startswith("xoxb-"):
+                status = await ensure_public_member(actor, channel_id)
+                if status in {"joined", "member"}:
+                    ok, err = await invite_to_channel(actor, channel_id, user_id)
+        if ok:
+            await _reply(body, respond, client, f"added you to <#{channel_id}>.")
+            return
+        last_error = err
+        if err == "missing_scope":
+            saw_missing_scope = True
+        # The user session might not be in the channel (or can't invite
+        # itself); try the next available identity before giving up.
+        continue
+    if last_error in {"not_in_channel", "channel_not_found"}:
+        text = f"couldn't add you to <#{channel_id}>: i can't access that channel."
+    elif last_error == "missing_scope" or saw_missing_scope:
         text = (
             f"couldn't add you to <#{channel_id}>: the account needs the "
             "`channels:write.invites`/`groups:write.invites` scope."
         )
-    elif err in {"not_in_channel", "channel_not_found"}:
-        text = f"couldn't add you to <#{channel_id}>: i can't access that channel."
-    elif err in {"cant_invite_self", "user_is_restricted"}:
+    elif last_error in {"cant_invite_self", "user_is_restricted"}:
         text = f"couldn't add you to <#{channel_id}>: slack won't let me invite you."
     else:
-        text = f"couldn't add you to <#{channel_id}>: {escape_mrkdwn(str(err or 'unknown error'))}."
+        text = (
+            f"couldn't add you to <#{channel_id}>: "
+            f"{escape_mrkdwn(str(last_error or 'unknown error'))}."
+        )
     await _reply(body, respond, client, text)
 
 
@@ -436,22 +469,41 @@ async def _reply(
         await post_ephemeral(client, channel, user_id, text)
 
 
+def group_join_text(result: str) -> str:
+    if result == "added":
+        return ":bell: you're in the ping group."
+    if result == "already":
+        return ":bell: you're already in the ping group."
+    return (
+        "couldn't add you to the ping group: my user token may be missing the "
+        "`usergroups:write` scope."
+    )
+
+
+def group_leave_text(result: str) -> str:
+    if result == "removed":
+        return ":wave: removed you from the ping group."
+    if result == "not_member":
+        return "you weren't in the ping group anyway."
+    return (
+        "couldn't remove you from the ping group: check my `usergroups:write` "
+        "scope, or Slack refused to leave the group empty."
+    )
+
+
 async def on_group_join(ack, body, action, client, respond) -> None:
     await ack()
     user_id = (body.get("user") or {}).get("id")
     group = str(action.get("value") or "").strip()
     if not user_id or not group:
         return
+    if is_banned(user_id):
+        return
     if runtime.user_client is None:
-        await _reply(
-            body,
-            respond,
-            client,
-            join_text("failed"),
-        )
+        await _reply(body, respond, client, group_join_text("failed"))
         return
     result = await ensure_usergroup_member(runtime.user_client, group, user_id)
-    await _reply(body, respond, client, join_text(result))
+    await _reply(body, respond, client, group_join_text(result))
 
 
 async def on_group_leave(ack, body, action, client, respond) -> None:
@@ -460,16 +512,13 @@ async def on_group_leave(ack, body, action, client, respond) -> None:
     group = str(action.get("value") or "").strip()
     if not user_id or not group:
         return
+    if is_banned(user_id):
+        return
     if runtime.user_client is None:
-        await _reply(
-            body,
-            respond,
-            client,
-            leave_text("failed"),
-        )
+        await _reply(body, respond, client, group_leave_text("failed"))
         return
     result = await ensure_usergroup_not_member(runtime.user_client, group, user_id)
-    await _reply(body, respond, client, leave_text(result))
+    await _reply(body, respond, client, group_leave_text(result))
 
 
 # --------------------------------------------------------------- signup boards
@@ -581,6 +630,8 @@ async def on_signup_join(ack, body, action, client, respond) -> None:
     signup_id = str(action.get("value") or "").strip()
     if not user_id or not signup_id or runtime.db is None:
         return
+    if is_banned(user_id):
+        return
     row = runtime.db.signup(signup_id)
     if row is None:
         await _reply(body, respond, client, "that signup is no longer available.")
@@ -603,6 +654,8 @@ async def on_signup_leave(ack, body, action, client, respond) -> None:
     user_id = (body.get("user") or {}).get("id")
     signup_id = str(action.get("value") or "").strip()
     if not user_id or not signup_id or runtime.db is None:
+        return
+    if is_banned(user_id):
         return
     row = runtime.db.signup(signup_id)
     if row is None:
@@ -710,6 +763,8 @@ async def on_checkin_toggle(ack, body, action, client, respond) -> None:
     checkin_id = str(action.get("value") or "").strip()
     if not user_id or not checkin_id or runtime.db is None:
         return
+    if is_banned(user_id):
+        return
     row = runtime.db.checkin(checkin_id)
     if row is None:
         await _reply(body, respond, client, "that check-in is no longer available.")
@@ -742,7 +797,9 @@ __all__ = [
     "create_reminder_button",
     "create_signup",
     "group_button_blocks",
+    "group_join_text",
     "group_label",
+    "group_leave_text",
     "info_button_blocks",
     "invite_button_blocks",
     "link_button_blocks",

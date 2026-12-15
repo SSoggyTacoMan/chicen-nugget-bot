@@ -14,7 +14,7 @@ from bot.utils.text import escape_mrkdwn, inline_code
 
 logger = logging.getLogger(__name__)
 
-MAX_OPTIONS = 5
+MAX_OPTIONS = 10
 
 __all__ = [
     "bind_poll_channel",
@@ -163,7 +163,7 @@ async def cmd_poll(ack, command, client) -> None:
             client,
             channel_id,
             user_id,
-            'usage: `/poll "question" "option one" "option two"` (2-5 options). '
+            'usage: `/poll "question" "option one" "option two"` (2-10 options). '
             'you can also separate options with `|`.',
         )
         return

@@ -2264,16 +2264,12 @@ class Toolbox:
             ),
             tool(
                 "spawn_info_button",
-                "Spawn a button that privately DMs the person who presses it a block of text or a saved snippet, e.g. 'spawn a button here that DMs people the rules'. Optional text above the button. Owner/admin only. This asks for approval.",
+                "Spawn a button that privately DMs the person who presses it a block of text, e.g. 'spawn a button here that DMs people the rules'. If the info lives in a snippet, read it first with get_snippet and pass its body here so the exact text is approved. Optional text above the button. Owner/admin only. This asks for approval.",
                 {
                     "label": {"type": "string", "description": "Short button label, e.g. 'DM me the rules'."},
                     "body": {
                         "type": "string",
-                        "description": "Text to DM when pressed. Supports {user} and {channel} placeholders. Optional if snippet is given.",
-                    },
-                    "snippet": {
-                        "type": "string",
-                        "description": "Optional snippet name to send instead (uses its current body at click time).",
+                        "description": "Exact text to DM when pressed (max 4000 chars). Supports the user and channel placeholders.",
                     },
                     "text": {
                         "type": "string",
@@ -2292,7 +2288,7 @@ class Toolbox:
                         "description": "Optional explicit parent message timestamp.",
                     },
                 },
-                ["label"],
+                ["label", "body"],
             ),
             tool(
                 "spawn_link_button",
@@ -5459,6 +5455,7 @@ class Toolbox:
             ctx, channel_id, fallback, blocks, thread_ts=thread_ts
         )
         if not result:
+            db.delete_reminder_button(button_id)
             return _error(
                 "slack rejected the message. make sure the bot is in that channel."
             )
@@ -5586,6 +5583,8 @@ class Toolbox:
                 return _error("bookmark title is too long (max 100)")
             if not link:
                 return _error("link is required")
+            if len(link) > 2000:
+                return _error("bookmark link is too long (max 2000)")
             url_error = check_http_url(link)
             if url_error:
                 return _error(f"invalid bookmark link: {url_error}")
@@ -5593,7 +5592,7 @@ class Toolbox:
                 "channel_id": channel_id,
                 "title": title,
                 "type": "link",
-                "link": link[:2000],
+                "link": link,
             }
             emoji = str(args.get("emoji") or "").strip()
             if emoji:
@@ -5624,14 +5623,15 @@ class Toolbox:
         if not raw_bookmark:
             return _error("bookmark_id (or exact title) is required")
         bookmark_id = raw_bookmark
-        bookmarks, _list_error = await self._list_bookmarks(client, channel_id)
-        if bookmarks is not None:
-            for item in bookmarks:
-                if str(item.get("id") or "") == raw_bookmark or str(
-                    item.get("title") or ""
-                ).strip().lower() == raw_bookmark.lower():
-                    bookmark_id = str(item.get("id") or raw_bookmark)
-                    break
+        bookmarks, list_error = await self._list_bookmarks(client, channel_id)
+        if list_error:
+            return _error(list_error)
+        for item in bookmarks or []:
+            if str(item.get("id") or "") == raw_bookmark or str(
+                item.get("title") or ""
+            ).strip().lower() == raw_bookmark.lower():
+                bookmark_id = str(item.get("id") or raw_bookmark)
+                break
         try:
             await client.bookmarks_remove(
                 channel_id=channel_id, bookmark_id=bookmark_id
@@ -5669,6 +5669,8 @@ class Toolbox:
         info = await channel_info(
             ctx.user_client or ctx.bot_client or ctx.client, target_id
         )
+        if not info:
+            info = await channel_info(ctx.bot_client or ctx.client, target_id)
         target_name = str((info or {}).get("name") or "").strip()
         label = str(args.get("label") or "").strip()
         if not label:
@@ -5745,31 +5747,21 @@ class Toolbox:
             return _error("only the owner/admin can spawn buttons")
         label = str(args.get("label") or "").strip()
         body = str(args.get("body") or "").strip()
-        snippet_name = ""
-        raw_snippet = str(args.get("snippet") or "").strip()
-        if raw_snippet:
-            from bot.features.snippets import normalize_name
-
-            snippet_name = normalize_name(raw_snippet)
-            if not snippet_name:
-                return _error(f"invalid snippet name {raw_snippet!r}")
-            if ctx.db.snippet(snippet_name) is None:
-                return _error(f"no snippet named `?{snippet_name}`")
         if not label:
             return _error("label is required")
         if len(label) > 75:
             return _error("button label must be 75 characters or fewer")
-        if not body and not snippet_name:
-            return _error("provide body text or a snippet to send")
+        if not body:
+            return _error("body text is required")
         if len(body) > 4000:
             return _error("body text is too long (max 4000)")
         channel_id, thread_ts, target_error = await self._spawn_target(args, ctx)
         if target_error or not channel_id:
             return _error(target_error or "could not resolve channel")
+        db = runtime.db or ctx.db
         info_id = spawn.create_info_button(
-            ctx.db,
+            db,
             body=body,
-            snippet_name=snippet_name,
             created_by=ctx.user_id,
         )
         raw_text = str(args.get("text") or "").strip()
@@ -5787,6 +5779,7 @@ class Toolbox:
             ctx, channel_id, fallback, blocks, thread_ts=thread_ts
         )
         if not result:
+            db.delete_info_button(info_id)
             return _error(
                 "slack rejected the message. make sure the bot is in that channel."
             )

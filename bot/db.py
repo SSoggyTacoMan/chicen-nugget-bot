@@ -1235,6 +1235,7 @@ class Database:
                 "closed_polls": 0,
                 "emoji_uploads": 0,
                 "notes": 0,
+                "spawn_widgets": 0,
             }
         stats_days = max(days, 30)
         events_cutoff = iso(utcnow() - timedelta(days=stats_days))
@@ -1264,6 +1265,22 @@ class Database:
         notes = self._execute(
             "DELETE FROM notes WHERE created_at < ?", (threads_cutoff,)
         )
+        spawn_widgets = 0
+        for parent, child, column in (
+            ("spawn_signups", "spawn_signup_members", "signup_id"),
+            ("spawn_checkins", "spawn_checkin_users", "checkin_id"),
+        ):
+            spawn_widgets += self._execute(
+                f"DELETE FROM {parent} WHERE created_at < ?", (threads_cutoff,)
+            )
+            self._execute(
+                f"DELETE FROM {child} WHERE {column} NOT IN "
+                f"(SELECT id FROM {parent})"
+            )
+        for table in ("spawn_info_buttons", "spawn_reminder_buttons"):
+            spawn_widgets += self._execute(
+                f"DELETE FROM {table} WHERE created_at < ?", (threads_cutoff,)
+            )
         return {
             "member_events": member_events,
             "message_counts": message_counts,
@@ -1271,6 +1288,7 @@ class Database:
             "closed_polls": closed_polls,
             "emoji_uploads": emoji_uploads,
             "notes": notes,
+            "spawn_widgets": spawn_widgets,
         }
 
     def prune_ephemeral_kv(self, days: int) -> int:
@@ -1875,6 +1893,11 @@ class Database:
             "SELECT * FROM spawn_reminder_buttons WHERE id = ?", (button_id,)
         )
 
+    def delete_reminder_button(self, button_id: str) -> None:
+        self._execute(
+            "DELETE FROM spawn_reminder_buttons WHERE id = ?", (button_id,)
+        )
+
     # ----------------------------------------------------- spawned info buttons
     def create_info_button(
         self,
@@ -1897,6 +1920,9 @@ class Database:
 
     def info_button(self, info_id: str) -> dict[str, Any] | None:
         return self._one("SELECT * FROM spawn_info_buttons WHERE id = ?", (info_id,))
+
+    def delete_info_button(self, info_id: str) -> None:
+        self._execute("DELETE FROM spawn_info_buttons WHERE id = ?", (info_id,))
 
     # ---------------------------------------------------------------- ai usage
     def record_ai_usage(

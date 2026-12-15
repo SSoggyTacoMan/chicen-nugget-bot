@@ -615,9 +615,10 @@ def test_spawn_link_button_validates_url_and_posts(tmp_path):
 
 def test_spawn_info_button_posts_and_dms_presser(tmp_path):
     db = _db(tmp_path)
-    db.add_snippet("rules", "be nice, {user}")
     ctx = _ctx(db)
     box = Toolbox(ctx.settings, db)
+    old_db = runtime.db
+    runtime.db = db
     try:
         async def run():
             with patch(
@@ -625,7 +626,10 @@ def test_spawn_info_button_posts_and_dms_presser(tmp_path):
             ) as send:
                 result = await box.execute(
                     "spawn_info_button",
-                    {"label": "DM me the rules", "snippet": "?rules"},
+                    {
+                        "label": "DM me the rules",
+                        "body": "be nice {user}, in {channel}. <@U2> <!channel>",
+                    },
                     ctx,
                 )
             assert "spawned an info button" in result
@@ -633,32 +637,43 @@ def test_spawn_info_button_posts_and_dms_presser(tmp_path):
             element = blocks[0]["elements"][0]
             assert element["action_id"] == spawn.INFO_ACTION
             info_id = element["value"]
-            assert db.info_button(info_id)["snippet_name"] == "rules"
-            assert db.info_button(info_id)["body"] == ""
+            assert db.info_button(info_id)["body"].startswith("be nice {user}")
 
             respond = AsyncMock()
             ack = AsyncMock()
-            body = {"user": {"id": "U1"}, "channel": {"id": "C1"}}
-            old_db = runtime.db
-            runtime.db = db
-            try:
-                with patch(
-                    "bot.features.spawn.post_as_boi",
-                    AsyncMock(return_value={"ts": "10.2"}),
-                ) as dm:
-                    await spawn.on_info_open(
-                        ack, body, {"value": info_id}, AsyncMock(), respond
-                    )
-                assert dm.call_args.args[1] == "U1"
-                assert dm.call_args.args[2] == "be nice, <@U1>"
-                assert "sent it to your DMs" in respond.call_args.kwargs["text"]
-            finally:
-                runtime.db = old_db
+            # channel only arrives in container for some interaction payloads
+            body = {"user": {"id": "U1"}, "container": {"channel_id": "C9"}}
+            with patch(
+                "bot.features.spawn.post_as_boi",
+                AsyncMock(return_value={"ts": "10.2"}),
+            ) as dm:
+                await spawn.on_info_open(
+                    ack, body, {"value": info_id}, AsyncMock(), respond
+                )
+            sent = dm.call_args.args[2]
+            assert dm.call_args.args[1] == "U1"
+            assert "<@U1>" in sent and "<#C9>" in sent
+            assert "&lt;@U2&gt;" in sent  # body mentions stay inert
+            assert "@channel" in sent  # broadcasts stay disarmed
+            assert "sent it to your DMs" in respond.call_args.kwargs["text"]
+
+            # a failed post cleans up the stored payload
+            before = len(
+                db._all("SELECT * FROM spawn_info_buttons")
+            )
+            with patch("bot.ai.tools.post", AsyncMock(return_value=None)):
+                out = await box.execute(
+                    "spawn_info_button",
+                    {"label": "x", "body": "y"},
+                    ctx,
+                )
+            assert "slack rejected" in out
+            assert len(db._all("SELECT * FROM spawn_info_buttons")) == before
 
             out = await box.execute(
                 "spawn_info_button", {"label": "bad"}, ctx
             )
-            assert "provide body text or a snippet" in out
+            assert "body text is required" in out
 
         asyncio.run(run())
         assert (
@@ -666,6 +681,7 @@ def test_spawn_info_button_posts_and_dms_presser(tmp_path):
             == "spawn an info button message"
         )
     finally:
+        runtime.db = old_db
         db.close()
 
 
@@ -792,6 +808,39 @@ def test_spawn_invite_button_posts_and_handler_invites(tmp_path):
         )
     finally:
         db.close()
+
+
+def test_invite_button_falls_back_to_bot_client():
+    old = (runtime.user_client, runtime.client)
+    user_client = AsyncMock()
+    user_client.token = "xoxc-user"
+    bot_client = AsyncMock()
+    bot_client.token = "xoxb-bot"
+    runtime.user_client = user_client
+    runtime.client = bot_client
+    try:
+        respond = AsyncMock()
+        ack = AsyncMock()
+        body = {"user": {"id": "U1"}, "channel": {"id": "C1"}}
+        with patch(
+            "bot.features.spawn.is_channel_member",
+            AsyncMock(return_value=False),
+        ), patch(
+            "bot.features.spawn.invite_to_channel",
+            AsyncMock(side_effect=[(False, "not_in_channel"), (True, None)]),
+        ) as invite, patch(
+            "bot.features.spawn.ensure_public_member",
+            AsyncMock(return_value="joined"),
+        ):
+            asyncio.run(
+                spawn.on_invite_join(
+                    ack, body, {"value": "C_TARGET"}, bot_client, respond
+                )
+            )
+        assert "added you to <#C_TARGET>" in respond.call_args.kwargs["text"]
+        assert invite.await_count == 2
+    finally:
+        runtime.user_client, runtime.client = old
 
 
 def test_manage_bookmarks_list_add_remove(tmp_path):
@@ -963,6 +1012,16 @@ def test_spawn_reminder_button_posts_and_sets_reminder(tmp_path):
             assert rows[0]["text"] == "submit the form"
             assert rows[0]["target"] == "dm:U1"
 
+            before = len(db._all("SELECT * FROM spawn_reminder_buttons"))
+            with patch("bot.ai.tools.post", AsyncMock(return_value=None)):
+                out = await box.execute(
+                    "spawn_reminder_button",
+                    {"reminder": "x", "when": "in 1h"},
+                    ctx,
+                )
+            assert "slack rejected" in out
+            assert len(db._all("SELECT * FROM spawn_reminder_buttons")) == before
+
         asyncio.run(run())
         assert (
             approvals.approval_reason(
@@ -973,4 +1032,122 @@ def test_spawn_reminder_button_posts_and_sets_reminder(tmp_path):
     finally:
         runtime.db = old_db
         runtime.settings = old_settings
+        db.close()
+
+
+def test_spawned_handlers_reject_banned_users(tmp_path):
+    db = _db(tmp_path)
+    db.add_ban("U_BANNED")
+    signup_id = spawn.create_signup(
+        db, channel_id="C1", title="Game night", created_by="U_OWNER"
+    )
+    checkin_id = spawn.create_checkin(
+        db, channel_id="C1", title="Standup", created_by="U_OWNER"
+    )
+    info_id = spawn.create_info_button(db, body="hello")
+    old_db, old_client = runtime.db, runtime.user_client
+    runtime.db = db
+    runtime.user_client = AsyncMock()
+    try:
+        ack = AsyncMock()
+        respond = AsyncMock()
+        body = {"user": {"id": "U_BANNED"}, "channel": {"id": "C1"}}
+        with patch(
+            "bot.features.spawn.ensure_usergroup_member", AsyncMock()
+        ) as group_add, patch(
+            "bot.features.spawn.invite_to_channel", AsyncMock()
+        ) as invite, patch(
+            "bot.features.spawn.post_as_boi", AsyncMock()
+        ) as dm:
+            asyncio.run(spawn.on_group_join(ack, body, {"value": "S111"}, AsyncMock(), respond))
+            asyncio.run(spawn.on_signup_join(ack, body, {"value": signup_id}, AsyncMock(), respond))
+            asyncio.run(spawn.on_checkin_toggle(ack, body, {"value": checkin_id}, AsyncMock(), respond))
+            asyncio.run(spawn.on_info_open(ack, body, {"value": info_id}, AsyncMock(), respond))
+            asyncio.run(spawn.on_invite_join(ack, body, {"value": "C1"}, AsyncMock(), respond))
+        group_add.assert_not_awaited()
+        invite.assert_not_awaited()
+        dm.assert_not_awaited()
+        assert db.signup_members(signup_id) == []
+        assert db.checkin_members(checkin_id) == []
+        respond.assert_not_awaited()
+    finally:
+        runtime.db, runtime.user_client = old_db, old_client
+        db.close()
+
+
+def test_manage_bookmarks_reports_read_scope_failure_on_remove(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    ctx.bot_client.bookmarks_list.side_effect = RuntimeError("missing_scope")
+    box = Toolbox(ctx.settings, db)
+    try:
+        out = asyncio.run(
+            box.execute(
+                "manage_bookmarks",
+                {"action": "remove", "bookmark_id": "Handbook"},
+                ctx,
+            )
+        )
+        assert "bookmarks:read" in out
+    finally:
+        db.close()
+
+
+def test_new_spawn_tools_return_pending_approval_without_token(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db, approval_token="")
+    box = Toolbox(ctx.settings, db)
+    old_client = runtime.client
+    runtime.client = ctx.client
+    try:
+        ctx.client.chat_postMessage.return_value = SimpleNamespace(data={"ts": "1.1"})
+        with patch(
+            "bot.features.approvals.post",
+            AsyncMock(return_value={"ts": "1.1"}),
+        ):
+            result = asyncio.run(
+                box.execute("spawn_signup", {"title": "Game night"}, ctx)
+            )
+        import json as _json
+
+        data = _json.loads(result)
+        assert data["pending_approval"] is True
+        action = db.pending_action(data["id"])
+        assert action["tool_name"] == "spawn_signup"
+        assert action["status"] == "pending"
+    finally:
+        runtime.client = old_client
+        db.close()
+
+
+def test_spawn_poll_supports_ten_options(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old_db = runtime.db
+    runtime.db = db
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "5.9"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_poll",
+                    {"question": "pick", "options": [f"opt {i}" for i in range(10)]},
+                    ctx,
+                )
+            assert "spawned poll" in result
+            blocks = send.call_args.kwargs["blocks"]
+            action_blocks = [b for b in blocks if b["type"] == "actions"]
+            assert len(action_blocks) == 2  # 5 buttons per row
+            ids = [
+                e["action_id"]
+                for block in action_blocks
+                for e in block["elements"]
+            ]
+            assert ids == [f"poll_vote_{i}" for i in range(10)]
+
+        asyncio.run(run())
+    finally:
+        runtime.db = old_db
         db.close()
