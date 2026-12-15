@@ -909,3 +909,68 @@ def test_manage_snippet_add_list_remove(tmp_path):
         )
     finally:
         db.close()
+
+
+def test_spawn_reminder_button_posts_and_sets_reminder(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old_db = runtime.db
+    old_settings = runtime.settings
+    runtime.db = db
+    runtime.settings = SimpleNamespace(
+        max_reminders=100,
+        max_reminders_per_user=25,
+        owner_user_id="U_OWNER",
+    )
+    try:
+        async def run():
+            bad = await box.execute(
+                "spawn_reminder_button",
+                {"reminder": "submit", "when": "someday maybe"},
+                ctx,
+            )
+            assert "could not understand" in bad
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "13.1"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_reminder_button",
+                    {
+                        "reminder": "submit the form",
+                        "when": "in 24h",
+                        "label": "remind me",
+                    },
+                    ctx,
+                )
+            assert "spawned a reminder button" in result
+            blocks = send.call_args.kwargs["blocks"]
+            element = blocks[0]["elements"][0]
+            assert element["action_id"] == spawn.REMINDER_ACTION
+            button_id = element["value"]
+            assert db.reminder_button(button_id)["when_text"] == "in 24h"
+
+            respond = AsyncMock()
+            ack = AsyncMock()
+            body = {"user": {"id": "U1"}, "channel": {"id": "C1"}}
+            await spawn.on_reminder_set(
+                ack, body, {"value": button_id}, AsyncMock(), respond
+            )
+            reply = respond.call_args.kwargs["text"]
+            assert "reminder" in reply and "your DMs" in reply
+            rows = db.list_reminders("U1")
+            assert len(rows) == 1
+            assert rows[0]["text"] == "submit the form"
+            assert rows[0]["target"] == "dm:U1"
+
+        asyncio.run(run())
+        assert (
+            approvals.approval_reason(
+                "spawn_reminder_button", {"reminder": "x", "when": "in 24h"}
+            )
+            == "spawn a reminder button message"
+        )
+    finally:
+        runtime.db = old_db
+        runtime.settings = old_settings
+        db.close()

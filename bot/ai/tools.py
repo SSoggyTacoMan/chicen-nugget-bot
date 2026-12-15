@@ -1292,6 +1292,7 @@ class Toolbox:
             "spawn_info_button",
             "spawn_access_button",
             "spawn_invite_button",
+            "spawn_reminder_button",
             "manage_bookmarks",
             "manage_snippet",
             "spawn_checkin",
@@ -2121,6 +2122,41 @@ class Toolbox:
                     },
                 },
                 ["title"],
+            ),
+            tool(
+                "spawn_reminder_button",
+                "Spawn a button that sets a private DM reminder for whoever presses it, e.g. 'spawn a button here that reminds people to submit the form in 24h'. The when value is parsed when clicked (e.g. 'in 24h', 'tomorrow 09:00'). Owner/admin only. This asks for approval.",
+                {
+                    "reminder": {
+                        "type": "string",
+                        "description": "Reminder text sent in the DM (max 1000 chars).",
+                    },
+                    "when": {
+                        "type": "string",
+                        "description": "Delay/time from the click, e.g. 'in 24h', 'in 2h', 'tomorrow 09:00'.",
+                    },
+                    "label": {
+                        "type": "string",
+                        "description": "Optional button label (default 'remind me').",
+                    },
+                    "text": {
+                        "type": "string",
+                        "description": "Optional message text shown above the button.",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Channel id, #name, or 'here' (default: this channel).",
+                    },
+                    "thread": {
+                        "type": "boolean",
+                        "description": "Reply in the current thread instead of posting at the channel root. Default false.",
+                    },
+                    "thread_ts": {
+                        "type": "string",
+                        "description": "Optional explicit parent message timestamp.",
+                    },
+                },
+                ["reminder", "when"],
             ),
             tool(
                 "manage_snippet",
@@ -5374,6 +5410,67 @@ class Toolbox:
         )
         cap = f", cap {capacity}" if capacity else ""
         return f"spawned signup `#{signup_id}` in {loc}{cap} (ts {result.get('ts')})."
+
+    async def _tool_spawn_reminder_button(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can spawn reminder buttons")
+        reminder = str(args.get("reminder") or "").strip()
+        when_text = str(args.get("when") or "").strip()
+        if not reminder:
+            return _error("reminder text is required")
+        if len(reminder) > 1000:
+            return _error("reminder text is too long (max 1000)")
+        if not when_text:
+            return _error("when is required")
+        if parse_when(when_text, tz=tzinfo(), require_rest=False) is None:
+            return _error(
+                f"could not understand the reminder timing {when_text!r}; "
+                "try 'in 24h' or 'tomorrow 09:00'"
+            )
+        label = str(args.get("label") or "").strip() or "remind me"
+        if len(label) > 75:
+            return _error("button label must be 75 characters or fewer")
+        channel_id, thread_ts, target_error = await self._spawn_target(args, ctx)
+        if target_error or not channel_id:
+            return _error(target_error or "could not resolve channel")
+        db = runtime.db or ctx.db
+        if db is None:
+            return _error("the database isn't ready")
+        button_id = spawn.create_reminder_button(
+            db,
+            when_text=when_text,
+            reminder_text=reminder,
+            created_by=ctx.user_id,
+        )
+        raw_text = str(args.get("text") or "").strip()
+        blocks: list[dict[str, Any]] = []
+        if raw_text:
+            formatted = disarm_broadcasts(format_mrkdwn(raw_text))
+            blocks.append(
+                {"type": "section", "text": {"type": "mrkdwn", "text": formatted[:2900]}}
+            )
+            fallback = formatted
+        else:
+            fallback = escape_mrkdwn(label)
+        blocks.extend(spawn.reminder_button_blocks(button_id, label))
+        result = await self._post_spawn_message(
+            ctx, channel_id, fallback, blocks, thread_ts=thread_ts
+        )
+        if not result:
+            return _error(
+                "slack rejected the message. make sure the bot is in that channel."
+            )
+        loc = (
+            f"<#{channel_id}> (thread {thread_ts})"
+            if thread_ts
+            else f"<#{channel_id}>"
+        )
+        return (
+            f"spawned a reminder button ({escape_mrkdwn(when_text)}) in {loc} "
+            f"(ts {result.get('ts')})."
+        )
 
     async def _tool_manage_snippet(
         self, args: dict[str, Any], ctx: ToolContext

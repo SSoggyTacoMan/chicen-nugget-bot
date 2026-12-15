@@ -14,6 +14,7 @@ from typing import Any
 
 from bot.boi_delivery import post_as_boi
 from bot.features.welcomer import join_text, leave_text
+from bot.reminders import confirmation_text, create_reminder, dm_target
 from bot.runtime import runtime
 from bot.slack_api import (
     all_usergroups,
@@ -25,6 +26,8 @@ from bot.slack_api import (
     update,
 )
 from bot.utils.text import disarm_broadcasts, escape_mrkdwn, format_mrkdwn
+from bot.utils.timeparse import parse_when
+from bot.utils.tz import tzinfo
 logger = logging.getLogger(__name__)
 
 GROUP_JOIN_ACTION = "spawn_group_join"
@@ -35,6 +38,7 @@ CHECKIN_ACTION = "spawn_checkin_toggle"
 LINK_ACTION = "spawn_link_open"
 INFO_ACTION = "spawn_info_open"
 INVITE_ACTION = "spawn_invite_join"
+REMINDER_ACTION = "spawn_reminder_set"
 
 
 def register(app) -> None:
@@ -46,6 +50,7 @@ def register(app) -> None:
     app.action(LINK_ACTION)(on_link_ack)
     app.action(INFO_ACTION)(on_info_open)
     app.action(INVITE_ACTION)(on_invite_join)
+    app.action(REMINDER_ACTION)(on_reminder_set)
 
 
 # ----------------------------------------------------------- group resolution
@@ -221,6 +226,92 @@ async def on_info_open(ack, body, action, client, respond) -> None:
         await _reply(body, respond, client, text)
         return
     await _reply(body, respond, client, "sent it to your DMs.")
+
+
+# ------------------------------------------------------------- reminder buttons
+def new_reminder_button_id(db) -> str:
+    for _ in range(10):
+        candidate = secrets.token_hex(4)
+        if db.reminder_button(candidate) is None:
+            return candidate
+    return secrets.token_hex(6)
+
+
+def create_reminder_button(
+    db,
+    *,
+    when_text: str,
+    reminder_text: str,
+    created_by: str = "",
+) -> str:
+    button_id = new_reminder_button_id(db)
+    db.create_reminder_button(
+        button_id, when_text, reminder_text, created_by
+    )
+    return button_id
+
+
+def reminder_button_blocks(button_id: str, label: str) -> list[dict[str, Any]]:
+    return [
+        {
+            "type": "actions",
+            "elements": [
+                {
+                    "type": "button",
+                    "text": {
+                        "type": "plain_text",
+                        "text": (label.strip() or "remind me")[:75],
+                        "emoji": True,
+                    },
+                    "style": "primary",
+                    "action_id": REMINDER_ACTION,
+                    "value": button_id,
+                }
+            ],
+        }
+    ]
+
+
+async def on_reminder_set(ack, body, action, client, respond) -> None:
+    await ack()
+    user_id = (body.get("user") or {}).get("id")
+    button_id = str(action.get("value") or "").strip()
+    if not user_id or not button_id or runtime.db is None:
+        return
+    row = runtime.db.reminder_button(button_id)
+    if row is None:
+        await _reply(body, respond, client, "that reminder button is no longer available.")
+        return
+    tz = tzinfo()
+    parsed = parse_when(
+        str(row.get("when_text") or ""), tz=tz, require_rest=False
+    )
+    if parsed is None:
+        await _reply(
+            body, respond, client, "that reminder timing isn't valid anymore."
+        )
+        return
+    target = dm_target(user_id)
+    reminder = create_reminder(
+        runtime.db,
+        runtime.settings,
+        user_id=user_id,
+        target=target,
+        parsed=parsed,
+        text=str(row.get("reminder_text") or ""),
+        tz=tz,
+    )
+    if reminder is None:
+        await _reply(
+            body,
+            respond,
+            client,
+            "you already have too many active reminders. remove one first.",
+        )
+        return
+    await _reply(
+        body, respond, client, confirmation_text(reminder, tz, target)
+    )
 
 
 # --------------------------------------------------------------- invite buttons
@@ -642,11 +733,13 @@ __all__ = [
     "INFO_ACTION",
     "INVITE_ACTION",
     "LINK_ACTION",
+    "REMINDER_ACTION",
     "SIGNUP_JOIN_ACTION",
     "SIGNUP_LEAVE_ACTION",
     "checkin_message",
     "create_checkin",
     "create_info_button",
+    "create_reminder_button",
     "create_signup",
     "group_button_blocks",
     "group_label",
@@ -656,6 +749,7 @@ __all__ = [
     "match_usergroup",
     "new_checkin_id",
     "new_info_id",
+    "new_reminder_button_id",
     "new_signup_id",
     "on_checkin_toggle",
     "on_group_join",
@@ -663,9 +757,11 @@ __all__ = [
     "on_info_open",
     "on_invite_join",
     "on_link_ack",
+    "on_reminder_set",
     "on_signup_join",
     "on_signup_leave",
     "register",
+    "reminder_button_blocks",
     "resolve_ping_group",
     "signup_message",
 ]

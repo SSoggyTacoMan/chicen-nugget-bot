@@ -169,6 +169,14 @@ CREATE TABLE IF NOT EXISTS spawn_checkin_users (
     PRIMARY KEY (checkin_id, user_id)
 );
 
+CREATE TABLE IF NOT EXISTS spawn_reminder_buttons (
+    id TEXT PRIMARY KEY,
+    when_text TEXT NOT NULL,
+    reminder_text TEXT NOT NULL,
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS spawn_info_buttons (
     id TEXT PRIMARY KEY,
     body TEXT NOT NULL DEFAULT '',
@@ -1841,6 +1849,31 @@ class Database:
             )
             conn.commit()
             return "added"
+
+    # ------------------------------------------------- spawned reminder buttons
+    def create_reminder_button(
+        self,
+        button_id: str,
+        when_text: str,
+        reminder_text: str,
+        created_by: str = "",
+    ) -> None:
+        self._write(
+            "INSERT INTO spawn_reminder_buttons (id, when_text, reminder_text, "
+            "created_by, created_at) VALUES (?, ?, ?, ?, ?)",
+            (
+                button_id,
+                when_text[:100],
+                reminder_text[:1000],
+                (created_by or "")[:100],
+                iso(),
+            ),
+        )
+
+    def reminder_button(self, button_id: str) -> dict[str, Any] | None:
+        return self._one(
+            "SELECT * FROM spawn_reminder_buttons WHERE id = ?", (button_id,)
+        )
 
     # ----------------------------------------------------- spawned info buttons
     def create_info_button(

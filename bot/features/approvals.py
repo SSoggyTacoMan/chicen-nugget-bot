@@ -137,6 +137,8 @@ def approval_reason(
         return "spawn an access-request button message"
     if name == "spawn_invite_button":
         return "spawn a channel-invite button message"
+    if name == "spawn_reminder_button":
+        return "spawn a reminder button message"
     if name == "manage_usergroups":
         if action in {"create", "update", "add_member", "remove_member", "delete"}:
             return f"manage Slack ping groups ({action})"
@@ -355,6 +357,8 @@ def _summary(name: str, args: dict[str, Any]) -> str:
         return "spawn an access-request button"
     if name == "spawn_invite_button":
         return f"spawn invite button for {args.get('target_channel') or ''}".strip()
+    if name == "spawn_reminder_button":
+        return f"spawn reminder button ({args.get('when') or ''})".strip()
     if name == "manage_usergroups":
         return (
             f"{args.get('action') or 'manage'} ping group "
