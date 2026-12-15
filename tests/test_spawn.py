@@ -712,3 +712,83 @@ def test_spawn_access_button_requires_access_setup_and_posts(tmp_path):
         runtime.db = old_db
         runtime.settings = old_settings
         db.close()
+
+
+def test_spawn_invite_button_posts_and_handler_invites(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.channel_info",
+                AsyncMock(return_value={"id": "C_TARGET", "name": "vip"}),
+            ), patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "12.1"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_invite_button",
+                    {"target_channel": "C_TARGET", "text": "join vip"},
+                    ctx,
+                )
+            assert "spawned an invite button for <#C_TARGET>" in result
+            blocks = send.call_args.kwargs["blocks"]
+            assert blocks[0]["text"]["text"] == "join vip"
+            element = blocks[1]["elements"][0]
+            assert element["text"]["text"] == "join #vip"
+            assert element["action_id"] == spawn.INVITE_ACTION
+            assert element["value"] == "C_TARGET"
+
+            respond = AsyncMock()
+            ack = AsyncMock()
+            body = {"user": {"id": "U1"}, "channel": {"id": "C1"}}
+            old = runtime.user_client
+            runtime.user_client = AsyncMock()
+            try:
+                with patch(
+                    "bot.features.spawn.is_channel_member",
+                    AsyncMock(return_value=False),
+                ), patch(
+                    "bot.features.spawn.invite_to_channel",
+                    AsyncMock(return_value=(True, None)),
+                ) as invite:
+                    await spawn.on_invite_join(
+                        ack, body, {"value": "C_TARGET"}, AsyncMock(), respond
+                    )
+                assert "added you to <#C_TARGET>" in respond.call_args.kwargs["text"]
+                invite.assert_awaited_once_with(
+                    runtime.user_client, "C_TARGET", "U1"
+                )
+                with patch(
+                    "bot.features.spawn.is_channel_member",
+                    AsyncMock(return_value=True),
+                ), patch(
+                    "bot.features.spawn.invite_to_channel",
+                    AsyncMock(return_value=(True, None)),
+                ) as invite:
+                    await spawn.on_invite_join(
+                        ack, body, {"value": "C_TARGET"}, AsyncMock(), respond
+                    )
+                assert "already in <#C_TARGET>" in respond.call_args.kwargs["text"]
+                invite.assert_not_awaited()
+                with patch(
+                    "bot.features.spawn.is_channel_member",
+                    AsyncMock(return_value=False),
+                ), patch(
+                    "bot.features.spawn.invite_to_channel",
+                    AsyncMock(return_value=(False, "missing_scope")),
+                ):
+                    await spawn.on_invite_join(
+                        ack, body, {"value": "C_TARGET"}, AsyncMock(), respond
+                    )
+                assert "write.invites" in respond.call_args.kwargs["text"]
+            finally:
+                runtime.user_client = old
+
+        asyncio.run(run())
+        assert (
+            approvals.approval_reason("spawn_invite_button", {"target_channel": "vip"})
+            == "spawn a channel-invite button message"
+        )
+    finally:
+        db.close()

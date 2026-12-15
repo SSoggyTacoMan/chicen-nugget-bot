@@ -19,6 +19,8 @@ from bot.slack_api import (
     all_usergroups,
     ensure_usergroup_member,
     ensure_usergroup_not_member,
+    invite_to_channel,
+    is_channel_member,
     post_ephemeral,
     update,
 )
@@ -32,6 +34,7 @@ SIGNUP_LEAVE_ACTION = "spawn_signup_leave"
 CHECKIN_ACTION = "spawn_checkin_toggle"
 LINK_ACTION = "spawn_link_open"
 INFO_ACTION = "spawn_info_open"
+INVITE_ACTION = "spawn_invite_join"
 
 
 def register(app) -> None:
@@ -42,6 +45,7 @@ def register(app) -> None:
     app.action(CHECKIN_ACTION)(on_checkin_toggle)
     app.action(LINK_ACTION)(on_link_ack)
     app.action(INFO_ACTION)(on_info_open)
+    app.action(INVITE_ACTION)(on_invite_join)
 
 
 # ----------------------------------------------------------- group resolution
@@ -217,6 +221,66 @@ async def on_info_open(ack, body, action, client, respond) -> None:
         await _reply(body, respond, client, text)
         return
     await _reply(body, respond, client, "sent it to your DMs.")
+
+
+# --------------------------------------------------------------- invite buttons
+def invite_button_blocks(label: str, channel_id: str) -> list[dict[str, Any]]:
+    return [
+        {
+            "type": "actions",
+            "elements": [
+                {
+                    "type": "button",
+                    "text": {
+                        "type": "plain_text",
+                        "text": (label.strip() or "join channel")[:75],
+                        "emoji": True,
+                    },
+                    "style": "primary",
+                    "action_id": INVITE_ACTION,
+                    "value": channel_id,
+                }
+            ],
+        }
+    ]
+
+
+async def on_invite_join(ack, body, action, client, respond) -> None:
+    await ack()
+    user_id = (body.get("user") or {}).get("id")
+    channel_id = str(action.get("value") or "").strip()
+    if not user_id or not channel_id:
+        return
+    if user_id in {runtime.bot_user_id, runtime.user_id}:
+        return
+    inviter = runtime.user_client or client
+    if inviter is None:
+        await _reply(
+            body, respond, client, "i can't add people to channels right now."
+        )
+        return
+    already = await is_channel_member(inviter, channel_id, user_id)
+    if already is True:
+        await _reply(
+            body, respond, client, f"you're already in <#{channel_id}>."
+        )
+        return
+    ok, err = await invite_to_channel(inviter, channel_id, user_id)
+    if ok:
+        await _reply(body, respond, client, f"added you to <#{channel_id}>.")
+        return
+    if err == "missing_scope":
+        text = (
+            f"couldn't add you to <#{channel_id}>: the account needs the "
+            "`channels:write.invites`/`groups:write.invites` scope."
+        )
+    elif err in {"not_in_channel", "channel_not_found"}:
+        text = f"couldn't add you to <#{channel_id}>: i can't access that channel."
+    elif err in {"cant_invite_self", "user_is_restricted"}:
+        text = f"couldn't add you to <#{channel_id}>: slack won't let me invite you."
+    else:
+        text = f"couldn't add you to <#{channel_id}>: {escape_mrkdwn(str(err or 'unknown error'))}."
+    await _reply(body, respond, client, text)
 
 
 # --------------------------------------------------------------- group buttons
@@ -576,6 +640,7 @@ __all__ = [
     "GROUP_JOIN_ACTION",
     "GROUP_LEAVE_ACTION",
     "INFO_ACTION",
+    "INVITE_ACTION",
     "LINK_ACTION",
     "SIGNUP_JOIN_ACTION",
     "SIGNUP_LEAVE_ACTION",
@@ -586,6 +651,7 @@ __all__ = [
     "group_button_blocks",
     "group_label",
     "info_button_blocks",
+    "invite_button_blocks",
     "link_button_blocks",
     "match_usergroup",
     "new_checkin_id",
@@ -595,6 +661,7 @@ __all__ = [
     "on_group_join",
     "on_group_leave",
     "on_info_open",
+    "on_invite_join",
     "on_link_ack",
     "on_signup_join",
     "on_signup_leave",

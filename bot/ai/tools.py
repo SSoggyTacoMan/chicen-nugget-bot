@@ -1291,6 +1291,7 @@ class Toolbox:
             "spawn_link_button",
             "spawn_info_button",
             "spawn_access_button",
+            "spawn_invite_button",
             "spawn_checkin",
             "manage_usergroups",
             "canvas_read",
@@ -2118,6 +2119,37 @@ class Toolbox:
                     },
                 },
                 ["title"],
+            ),
+            tool(
+                "spawn_invite_button",
+                "Spawn a button that adds whoever presses it to a target Slack channel (great for private channels), e.g. 'spawn a button here that adds people to #vip'. Owner/admin only. This asks for approval.",
+                {
+                    "target_channel": {
+                        "type": "string",
+                        "description": "The channel people get added to when they press the button (#name or id).",
+                    },
+                    "label": {
+                        "type": "string",
+                        "description": "Optional button label (default 'join #channel').",
+                    },
+                    "text": {
+                        "type": "string",
+                        "description": "Optional message text shown above the button.",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Where to post the button: channel id, #name, or 'here' (default: this channel).",
+                    },
+                    "thread": {
+                        "type": "boolean",
+                        "description": "Reply in the current thread instead of posting at the channel root. Default false.",
+                    },
+                    "thread_ts": {
+                        "type": "string",
+                        "description": "Optional explicit parent message timestamp.",
+                    },
+                },
+                ["target_channel"],
             ),
             tool(
                 "spawn_access_button",
@@ -5290,6 +5322,59 @@ class Toolbox:
         )
         cap = f", cap {capacity}" if capacity else ""
         return f"spawned signup `#{signup_id}` in {loc}{cap} (ts {result.get('ts')})."
+
+    async def _tool_spawn_invite_button(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can spawn invite buttons")
+        raw_target = str(args.get("target_channel") or "").strip()
+        if not raw_target:
+            return _error("target_channel is required")
+        target_id = await self._resolve_channel(ctx, raw_target)
+        if not target_id:
+            return _error(f"could not resolve target channel {raw_target!r}")
+        if target_id.startswith("D"):
+            return _error("target_channel must be a channel, not a DM")
+        channel_id, thread_ts, target_error = await self._spawn_target(args, ctx)
+        if target_error or not channel_id:
+            return _error(target_error or "could not resolve channel")
+        info = await channel_info(
+            ctx.user_client or ctx.bot_client or ctx.client, target_id
+        )
+        target_name = str((info or {}).get("name") or "").strip()
+        label = str(args.get("label") or "").strip()
+        if not label:
+            label = f"join #{target_name}" if target_name else "join channel"
+        if len(label) > 75:
+            return _error("button label must be 75 characters or fewer")
+        raw_text = str(args.get("text") or "").strip()
+        blocks: list[dict[str, Any]] = []
+        if raw_text:
+            formatted = disarm_broadcasts(format_mrkdwn(raw_text))
+            blocks.append(
+                {"type": "section", "text": {"type": "mrkdwn", "text": formatted[:2900]}}
+            )
+            fallback = formatted
+        else:
+            fallback = escape_mrkdwn(label)
+        blocks.extend(spawn.invite_button_blocks(label, target_id))
+        result = await self._post_spawn_message(
+            ctx, channel_id, fallback, blocks, thread_ts=thread_ts
+        )
+        if not result:
+            return _error(
+                "slack rejected the message. make sure the bot is in that channel."
+            )
+        loc = (
+            f"<#{channel_id}> (thread {thread_ts})"
+            if thread_ts
+            else f"<#{channel_id}>"
+        )
+        return (
+            f"spawned an invite button for <#{target_id}> in {loc} "
+            f"(ts {result.get('ts')})."
+        )
 
     async def _tool_spawn_access_button(
         self, args: dict[str, Any], ctx: ToolContext
