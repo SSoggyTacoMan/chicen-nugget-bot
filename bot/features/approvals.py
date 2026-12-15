@@ -141,6 +141,10 @@ def approval_reason(
         if action in {"create", "update", "add_member", "remove_member", "delete"}:
             return f"manage Slack ping groups ({action})"
         return None
+    if name == "manage_bookmarks":
+        if action in {"add", "remove"}:
+            return f"change channel bookmarks ({action})"
+        return None
     if name == "mac_control":
         if action in {"run", "applescript", "open", "notify", "lock", "sleep", "say"}:
             return f"control the Mac ({action})"
@@ -351,6 +355,11 @@ def _summary(name: str, args: dict[str, Any]) -> str:
         return (
             f"{args.get('action') or 'manage'} ping group "
             f"{args.get('group') or args.get('name') or ''}"
+        ).strip()
+    if name == "manage_bookmarks":
+        return (
+            f"{args.get('action') or 'manage'} bookmark "
+            f"{args.get('title') or args.get('bookmark_id') or ''}"
         ).strip()
     return name
 

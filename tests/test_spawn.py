@@ -792,3 +792,71 @@ def test_spawn_invite_button_posts_and_handler_invites(tmp_path):
         )
     finally:
         db.close()
+
+
+def test_manage_bookmarks_list_add_remove(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    client = ctx.bot_client
+    client.bookmarks_list.return_value = {
+        "bookmarks": [
+            {"id": "Bk1", "title": "Handbook", "link": "https://example.com/h", "type": "link"}
+        ]
+    }
+    client.bookmarks_add.return_value = {"bookmark": {"id": "Bk2"}}
+    client.bookmarks_remove.return_value = {"ok": True}
+    box = Toolbox(ctx.settings, db)
+    try:
+        async def run():
+            listed = await box.execute(
+                "manage_bookmarks", {"action": "list", "channel": "C1"}, ctx
+            )
+            assert "Handbook" in listed and "Bk1" in listed
+
+            bad = await box.execute(
+                "manage_bookmarks",
+                {"action": "add", "title": "evil", "link": "javascript:alert(1)"},
+                ctx,
+            )
+            assert "invalid bookmark link" in bad
+            added = await box.execute(
+                "manage_bookmarks",
+                {
+                    "action": "add",
+                    "title": "Docs",
+                    "link": "https://example.com/docs",
+                    "emoji": ":books:",
+                },
+                ctx,
+            )
+            assert "added bookmark 'Docs'" in added
+            client.bookmarks_add.assert_awaited_once_with(
+                channel_id="C_HERE",
+                title="Docs",
+                type="link",
+                link="https://example.com/docs",
+                emoji=":books:",
+            )
+            # title resolves to its id
+            removed = await box.execute(
+                "manage_bookmarks",
+                {"action": "remove", "bookmark_id": "handbook"},
+                ctx,
+            )
+            assert "removed bookmark 'handbook'" in removed
+            client.bookmarks_remove.assert_awaited_once_with(
+                channel_id="C_HERE", bookmark_id="Bk1"
+            )
+
+        asyncio.run(run())
+        assert (
+            approvals.approval_reason("manage_bookmarks", {"action": "list"}) is None
+        )
+        assert (
+            approvals.approval_reason(
+                "manage_bookmarks", {"action": "add", "title": "Docs"}
+            )
+            == "change channel bookmarks (add)"
+        )
+    finally:
+        db.close()

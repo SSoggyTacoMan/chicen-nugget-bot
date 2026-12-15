@@ -1292,6 +1292,7 @@ class Toolbox:
             "spawn_info_button",
             "spawn_access_button",
             "spawn_invite_button",
+            "manage_bookmarks",
             "spawn_checkin",
             "manage_usergroups",
             "canvas_read",
@@ -2119,6 +2120,32 @@ class Toolbox:
                     },
                 },
                 ["title"],
+            ),
+            tool(
+                "manage_bookmarks",
+                "Manage channel bookmarks: list, add a link bookmark to a channel, or remove one by id/title. e.g. 'add a bookmark here for the handbook'. Owner/admin only; changes ask for approval and the app needs the bookmarks scopes (reinstall after adding them).",
+                {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "add", "remove"],
+                        "description": "Action to perform.",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Channel id, #name, or 'here' (default: this channel).",
+                    },
+                    "title": {"type": "string", "description": "Bookmark title for add."},
+                    "link": {"type": "string", "description": "http(s) URL for add."},
+                    "emoji": {
+                        "type": "string",
+                        "description": "Optional emoji shortcode for add, e.g. :link: or :books:.",
+                    },
+                    "bookmark_id": {
+                        "type": "string",
+                        "description": "Bookmark id (or exact title) to remove.",
+                    },
+                },
+                ["action"],
             ),
             tool(
                 "spawn_invite_button",
@@ -5322,6 +5349,133 @@ class Toolbox:
         )
         cap = f", cap {capacity}" if capacity else ""
         return f"spawned signup `#{signup_id}` in {loc}{cap} (ts {result.get('ts')})."
+
+    async def _list_bookmarks(
+        self, client, channel_id: str
+    ) -> tuple[list[dict[str, Any]] | None, str | None]:
+        try:
+            response = await client.bookmarks_list(channel_id=channel_id)
+        except Exception as exc:  # noqa: BLE001
+            code = error_code(exc)
+            if code == "missing_scope":
+                return None, (
+                    "the app is missing the `bookmarks:read` scope; reinstall it "
+                    "from the manifest and try again"
+                )
+            if code in {"channel_not_found", "not_in_channel", "missing_channel"}:
+                return None, "i can't access that channel's bookmarks"
+            return None, f"could not list bookmarks: {redact_error(code, 120)}"
+        raw = response.get("bookmarks") if hasattr(response, "get") else None
+        return (
+            [item for item in raw if isinstance(item, dict)]
+            if isinstance(raw, list)
+            else [],
+            None,
+        )
+
+    async def _tool_manage_bookmarks(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can manage bookmarks")
+        action = str(args.get("action") or "list").strip().lower()
+        if action not in {"list", "add", "remove"}:
+            return _error("action must be list, add, or remove")
+        raw_channel = str(args.get("channel") or "here").strip()
+        channel_id = await self._resolve_channel(ctx, raw_channel)
+        if not channel_id:
+            return _error(f"could not resolve channel {raw_channel!r}")
+        client = ctx.bot_client or ctx.client
+        if client is None:
+            return _error("slack client not available")
+        if action == "list":
+            bookmarks, list_error = await self._list_bookmarks(client, channel_id)
+            if list_error:
+                return _error(list_error)
+            return _json(
+                [
+                    {
+                        "id": item.get("id"),
+                        "title": item.get("title"),
+                        "link": item.get("link"),
+                        "type": item.get("type"),
+                        "emoji": item.get("emoji") or "",
+                    }
+                    for item in (bookmarks or [])
+                ]
+            )
+        if action == "add":
+            title = str(args.get("title") or "").strip()
+            link = str(args.get("link") or "").strip()
+            if not title:
+                return _error("title is required")
+            if len(title) > 100:
+                return _error("bookmark title is too long (max 100)")
+            if not link:
+                return _error("link is required")
+            url_error = check_http_url(link)
+            if url_error:
+                return _error(f"invalid bookmark link: {url_error}")
+            kwargs: dict[str, Any] = {
+                "channel_id": channel_id,
+                "title": title,
+                "type": "link",
+                "link": link[:2000],
+            }
+            emoji = str(args.get("emoji") or "").strip()
+            if emoji:
+                emoji = emoji.strip(":")
+                if emoji:
+                    kwargs["emoji"] = f":{emoji}:"
+            try:
+                response = await client.bookmarks_add(**kwargs)
+            except Exception as exc:  # noqa: BLE001
+                code = error_code(exc)
+                if code == "missing_scope":
+                    return _error(
+                        "the app is missing the `bookmarks:write` scope; reinstall "
+                        "it from the manifest and try again"
+                    )
+                return _error(
+                    f"could not add the bookmark: {redact_error(code, 120)}"
+                )
+            created = (
+                response.get("bookmark") if hasattr(response, "get") else None
+            )
+            created = created if isinstance(created, dict) else {}
+            suffix = f" (id {created.get('id')})" if created.get("id") else ""
+            return (
+                f"added bookmark {escape_mrkdwn(title)!r} to <#{channel_id}>{suffix}."
+            )
+        raw_bookmark = str(args.get("bookmark_id") or "").strip()
+        if not raw_bookmark:
+            return _error("bookmark_id (or exact title) is required")
+        bookmark_id = raw_bookmark
+        bookmarks, _list_error = await self._list_bookmarks(client, channel_id)
+        if bookmarks is not None:
+            for item in bookmarks:
+                if str(item.get("id") or "") == raw_bookmark or str(
+                    item.get("title") or ""
+                ).strip().lower() == raw_bookmark.lower():
+                    bookmark_id = str(item.get("id") or raw_bookmark)
+                    break
+        try:
+            await client.bookmarks_remove(
+                channel_id=channel_id, bookmark_id=bookmark_id
+            )
+        except Exception as exc:  # noqa: BLE001
+            code = error_code(exc)
+            if code == "missing_scope":
+                return _error(
+                    "the app is missing the `bookmarks:write` scope; reinstall it "
+                    "from the manifest and try again"
+                )
+            if code in {"bookmark_not_found", "not_found"}:
+                return _error(f"no bookmark matching {raw_bookmark!r} in <#{channel_id}>")
+            return _error(
+                f"could not remove the bookmark: {redact_error(code, 120)}"
+            )
+        return f"removed bookmark {escape_mrkdwn(raw_bookmark)!r} from <#{channel_id}>."
 
     async def _tool_spawn_invite_button(
         self, args: dict[str, Any], ctx: ToolContext
