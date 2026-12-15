@@ -89,9 +89,12 @@ from bot.slack_api import (
     _looks_like_html,
     _sniff_image_mime,
     all_channels,
+    all_usergroups,
     all_users,
     app_manage_url,
     channel_info,
+    ensure_usergroup_member,
+    ensure_usergroup_not_member,
     error_code,
     granted_scopes,
     is_private_host,
@@ -102,6 +105,7 @@ from bot.slack_api import (
     slack_host_filter,
     user_display,
     user_info,
+    usergroup_members,
 )
 from bot.utils import dice
 from bot.utils.proc import communicate_capped, make_child_limits
@@ -1282,6 +1286,7 @@ class Toolbox:
             "manage_channel",
             "spawn_group_button",
             "spawn_poll",
+            "manage_usergroups",
             "canvas_read",
             "canvas_create",
             "canvas_edit",
@@ -2079,6 +2084,43 @@ class Toolbox:
                     },
                 },
                 [],
+            ),
+            tool(
+                "manage_usergroups",
+                "Manage Slack ping groups (usergroups): list, show members, create, update/rename, add or remove a member, or delete/disable a group. Use after 'spawn_group_button' if someone asks for a new ping group or to change who is in one. Owner/admin only; changes ask for approval.",
+                {
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "list",
+                            "members",
+                            "create",
+                            "update",
+                            "add_member",
+                            "remove_member",
+                            "delete",
+                        ],
+                        "description": "Action to perform.",
+                    },
+                    "group": {
+                        "type": "string",
+                        "description": "Ping group name, @handle, mention, or S id. Required except for list/create.",
+                    },
+                    "name": {"type": "string", "description": "Display name for create/update."},
+                    "handle": {
+                        "type": "string",
+                        "description": "Optional @handle for create/update, e.g. @events.",
+                    },
+                    "description": {
+                        "type": "string",
+                        "description": "Optional description for create/update.",
+                    },
+                    "user": {
+                        "type": "string",
+                        "description": "User id, @name, display name, or email for add_member/remove_member.",
+                    },
+                },
+                ["action"],
             ),
             tool(
                 "spawn_poll",
@@ -5055,6 +5097,173 @@ class Toolbox:
                 client, channel_id, text, blocks=blocks, thread_ts=thread_ts
             )
         return result
+
+    async def _tool_manage_usergroups(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can manage ping groups")
+        action = str(args.get("action") or "list").strip().lower()
+        if action not in {
+            "list",
+            "members",
+            "create",
+            "update",
+            "add_member",
+            "remove_member",
+            "delete",
+        }:
+            return _error(f"unknown action: {action}")
+        group_client = ctx.user_client or runtime.user_client
+        if group_client is None:
+            return _error(
+                "managing ping groups needs a user token with "
+                "`usergroups:read` and `usergroups:write`"
+            )
+        if action == "list":
+            groups = await all_usergroups(group_client)
+            if groups is None:
+                return _error(
+                    "couldn't list ping groups: the user token needs `usergroups:read`"
+                )
+            return _json(
+                [
+                    {
+                        "id": group.get("id"),
+                        "handle": group.get("handle"),
+                        "name": group.get("name"),
+                        "description": group.get("description") or "",
+                        "users_count": group.get("users_count"),
+                    }
+                    for group in groups
+                ]
+            )
+        if action == "create":
+            name = str(args.get("name") or "").strip()
+            if not name:
+                return _error("name is required to create a ping group")
+            handle = str(args.get("handle") or "").strip().lstrip("@").strip()
+            if handle and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,79}", handle.lower()):
+                return _error(
+                    "handle can only use lowercase letters, numbers, - and _"
+                )
+            kwargs: dict[str, Any] = {"name": name[:100]}
+            if handle:
+                kwargs["handle"] = handle.lower()
+            description = str(args.get("description") or "").strip()
+            if description:
+                kwargs["description"] = description[:500]
+            try:
+                response = await group_client.usergroups_create(**kwargs)
+            except Exception as exc:  # noqa: BLE001
+                code = error_code(exc)
+                if code == "missing_scope":
+                    return _error(
+                        "the user token is missing the `usergroups:write` scope"
+                    )
+                return _error(
+                    f"could not create the ping group: {redact_error(code, 120)}"
+                )
+            created = response.get("usergroup") if hasattr(response, "get") else None
+            created = created if isinstance(created, dict) else {}
+            label = spawn.group_label(created) if created else f"@{handle or name}"
+            return (
+                f"created ping group {escape_mrkdwn(label)}"
+                + (f" (`{inline_code(str(created.get('id')))}`)" if created.get("id") else "")
+                + "."
+            )
+        raw_group = str(args.get("group") or "").strip()
+        if not raw_group:
+            return _error("group is required")
+        group, group_error = await spawn.resolve_ping_group(group_client, raw_group)
+        if group is None:
+            return _error(group_error or "could not resolve ping group")
+        group_id = str(group.get("id") or "").strip()
+        label = spawn.group_label(group)
+        if action == "members":
+            members = await usergroup_members(group_client, group_id)
+            if members is None:
+                return _error(
+                    "couldn't list members: the user token needs `usergroups:read`"
+                )
+            return _json(
+                {
+                    "group": label,
+                    "id": group_id,
+                    "count": len(members),
+                    "members": members,
+                }
+            )
+        if action == "update":
+            fields: dict[str, Any] = {}
+            for key, limit in (("name", 100), ("description", 500)):
+                value = str(args.get(key) or "").strip()
+                if value:
+                    fields[key] = value[:limit]
+            handle = str(args.get("handle") or "").strip().lstrip("@").strip()
+            if handle:
+                if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,79}", handle.lower()):
+                    return _error(
+                        "handle can only use lowercase letters, numbers, - and _"
+                    )
+                fields["handle"] = handle.lower()
+            if not fields:
+                return _error("provide name, handle, or description to update")
+            try:
+                await group_client.usergroups_update(usergroup=group_id, **fields)
+            except Exception as exc:  # noqa: BLE001
+                code = error_code(exc)
+                if code == "missing_scope":
+                    return _error(
+                        "the user token is missing the `usergroups:write` scope"
+                    )
+                return _error(
+                    f"could not update the ping group: {redact_error(code, 120)}"
+                )
+            return f"updated ping group {escape_mrkdwn(label)}."
+        if action in {"add_member", "remove_member"}:
+            query = str(args.get("user") or "").strip()
+            if not query:
+                return _error("user is required")
+            user = await self._find_user(ctx, query)
+            if not user or not user.get("id"):
+                return _error(f"could not find a user matching {query!r}")
+            target_id = str(user.get("id"))
+            if action == "add_member":
+                result = await ensure_usergroup_member(
+                    group_client, group_id, target_id
+                )
+                if result == "added":
+                    return f"added <@{target_id}> to {escape_mrkdwn(label)}."
+                if result == "already":
+                    return f"<@{target_id}> is already in {escape_mrkdwn(label)}."
+                return _error(
+                    "couldn't add them: the user token may be missing `usergroups:write`"
+                )
+            result = await ensure_usergroup_not_member(
+                group_client, group_id, target_id
+            )
+            if result == "removed":
+                return f"removed <@{target_id}> from {escape_mrkdwn(label)}."
+            if result == "not_member":
+                return f"<@{target_id}> wasn't in {escape_mrkdwn(label)}."
+            return _error(
+                "couldn't remove them: the token may be missing `usergroups:write`, "
+                "or Slack refused to leave the ping group empty"
+            )
+        if action == "delete":
+            try:
+                await group_client.usergroups_disable(usergroup=group_id)
+            except Exception as exc:  # noqa: BLE001
+                code = error_code(exc)
+                if code == "missing_scope":
+                    return _error(
+                        "the user token is missing the `usergroups:write` scope"
+                    )
+                return _error(
+                    f"could not delete the ping group: {redact_error(code, 120)}"
+                )
+            return f"deleted ping group {escape_mrkdwn(label)}."
 
     async def _tool_spawn_poll(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_owner(ctx):

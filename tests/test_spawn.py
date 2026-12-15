@@ -281,3 +281,107 @@ def test_spawn_poll_validates_options(tmp_path):
         approvals.approval_reason("spawn_poll", {"question": "q"})
         == "spawn a poll message"
     )
+
+
+def test_manage_usergroups_list_create_update_and_delete(tmp_path):
+    db = _db(tmp_path)
+    group_client = AsyncMock()
+    group_client.usergroups_list.return_value = {"usergroups": GROUPS}
+    group_client.usergroups_create.return_value = {
+        "usergroup": {"id": "S333", "handle": "builders", "name": "Builders"}
+    }
+    group_client.usergroups_users_list.return_value = {"users": ["U1"]}
+    group_client.usergroups_update.return_value = {"ok": True}
+    group_client.usergroups_disable.return_value = {"ok": True}
+    ctx = _ctx(db, user_client=group_client)
+    box = Toolbox(ctx.settings, db)
+    try:
+        async def run():
+            listed = await box.execute("manage_usergroups", {"action": "list"}, ctx)
+            assert "slack-ping-group" in listed and "S111" in listed
+
+            created = await box.execute(
+                "manage_usergroups",
+                {"action": "create", "name": "Builders", "handle": "@builders"},
+                ctx,
+            )
+            assert "created ping group @builders" in created
+            group_client.usergroups_create.assert_awaited_once_with(
+                name="Builders", handle="builders"
+            )
+
+            updated = await box.execute(
+                "manage_usergroups",
+                {"action": "update", "group": "@events", "name": "Events Crew"},
+                ctx,
+            )
+            assert "updated ping group @events" in updated
+            group_client.usergroups_update.assert_awaited_once_with(
+                usergroup="S222", name="Events Crew"
+            )
+
+            members = await box.execute(
+                "manage_usergroups", {"action": "members", "group": "events"}, ctx
+            )
+            assert "U1" in members
+
+            deleted = await box.execute(
+                "manage_usergroups", {"action": "delete", "group": "events"}, ctx
+            )
+            assert "deleted ping group @events" in deleted
+            group_client.usergroups_disable.assert_awaited_once_with(usergroup="S222")
+
+        asyncio.run(run())
+    finally:
+        db.close()
+
+
+def test_manage_usergroups_add_and_remove_member(tmp_path):
+    db = _db(tmp_path)
+    group_client = AsyncMock()
+    group_client.usergroups_list.return_value = {"usergroups": GROUPS}
+    ctx = _ctx(db, user_client=group_client)
+    box = Toolbox(ctx.settings, db)
+    try:
+        async def run():
+            target_id = "U012345678"
+            with patch(
+                "bot.ai.tools.user_info",
+                AsyncMock(return_value={"id": target_id, "name": "alice"}),
+            ), patch(
+                "bot.ai.tools.ensure_usergroup_member",
+                AsyncMock(return_value="added"),
+            ) as add, patch(
+                "bot.ai.tools.ensure_usergroup_not_member",
+                AsyncMock(return_value="removed"),
+            ) as remove:
+                added = await box.execute(
+                    "manage_usergroups",
+                    {"action": "add_member", "group": "events", "user": target_id},
+                    ctx,
+                )
+                assert f"added <@{target_id}> to @events" in added
+                add.assert_awaited_once_with(group_client, "S222", target_id)
+                removed = await box.execute(
+                    "manage_usergroups",
+                    {"action": "remove_member", "group": "events", "user": target_id},
+                    ctx,
+                )
+                assert f"removed <@{target_id}> from @events" in removed
+                remove.assert_awaited_once_with(group_client, "S222", target_id)
+
+        asyncio.run(run())
+    finally:
+        db.close()
+
+
+def test_manage_usergroups_approval_gate():
+    assert (
+        approvals.approval_reason(
+            "manage_usergroups", {"action": "delete", "group": "events"}
+        )
+        == "manage Slack ping groups (delete)"
+    )
+    assert (
+        approvals.approval_reason("manage_usergroups", {"action": "list"}) is None
+    )
