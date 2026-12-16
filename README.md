@@ -261,6 +261,10 @@ the `manage_channel` tool can `kick` or `remove` a member from a channel when th
 
 the cost field only affects the bot's internal `/nugget budget`, not the provider's bill. runtime choices override `IMAGINE_MODEL` / `IMAGINE_FALLBACK_MODEL` / `AI_IMAGE_COST_USD`.
 
+the `generate_image` tool can also edit existing images (owner/admin only). pass up to four `reference_images`: `me`/`owner`/`@name`/a user id for a Slack profile picture (pfp), `attached` for an image on the triggering message or in the thread, a Slack file id or Slack file URL, or a public image URL. for example, "add a santa hat to my pfp" edits the caller's actual Slack avatar with the configured image model and posts the result in the thread.
+
+for overlays that don't need an AI model, the `overlay_image` tool (owner/admin only) fetches an image/emoji/SVG sticker and composites it locally with Pillow (no image model cost). `base` and `overlay` accept the same image references, `overlay` can also be an emoji shortcode like `:santa:` or a Unicode emoji, and SVG overlays render through headless Chromium. optional placement/scale/rotation/opacity/flip parameters let you position the overlay (default `top`, 45% of the base width).
+
 ### emoji export
 
 `/nugget emoji export :peak:` downloads a custom workspace emoji as a square png. standard unicode emoji work too, either by shortcode (`:bald_man:`) or by picking the emoji itself (`🤫`). `:peak:` alone works too, and you can pass up to five names or use `--size 512`, `--bg white`, `--bg black` or `--bg '#101010'`.
@@ -450,7 +454,7 @@ the split lives in `Toolbox.DEFERRED_TOOLS` (`bot/ai/tools.py`). new tools are a
 | setup | `integration_setup` |
 | workspace | `flaron`, `pending_access_requests`, `get_stats`, `bot_config`, `nugget_command`, `image_access` |
 | memory | `remember`, `recall`, `forget`, `search_memory`, `manage_tasks`, `remind`, `timer`, `alarm`, `list_reminders`, `cancel_reminder` |
-| media | `generate_image`, `speak`, `make_chart`, `make_deck`, `export_emoji` |
+| media | `generate_image`, `overlay_image`, `speak`, `make_chart`, `make_deck`, `export_emoji` |
 | misc | `get_weather`, `public_holidays`, `roll_dice`, `magic_8ball`, `dog_fact`, `taco_recipe`, `urban_dict` (dm only), `nugget_fact` |
 | canvas | `canvas_read`, `canvas_list`, `canvas_create`, `canvas_edit`, `canvas_sections` |
 | replies | `list_snippets`, `get_snippet`, `faq_lookup` |
