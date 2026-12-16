@@ -51,14 +51,21 @@ def test_bar_and_blocks_render_counts_and_buttons():
     assert blocks[0]["text"]["text"] == "*lunch?*"
     assert "pizza: *1* (33%)" in blocks[1]["text"]["text"]
     buttons = [element for block in blocks if block["type"] == "actions" for element in block["elements"]]
-    assert [button["action_id"] for button in buttons] == ["poll_vote_0", "poll_vote_1", "poll_unvote"]
+    assert [button["action_id"] for button in buttons] == [
+        "poll_vote_0",
+        "poll_vote_1",
+        "poll_unvote",
+        "poll_close",
+    ]
     assert blocks[-1]["elements"][0]["text"] == (
-        "`#abc` · 3 votes · click an option to vote, click another to change it · `/nugget pollclose #abc` to close"
+        "`#abc` · 3 votes · click an option to vote, click another to change it · "
+        "creator/admin can press Close poll"
     )
 
     no_votes = polls._blocks(poll, [], 0)
     action_blocks = [block for block in no_votes if block["type"] == "actions"]
-    assert len(action_blocks) == 1  # no clear-vote button before the first vote
+    assert len(action_blocks) == 2  # option row plus close poll
+    assert action_blocks[1]["elements"][0]["action_id"] == "poll_close"
 
     closed = polls._blocks({**poll, "closed": 1}, [1, 2], 3)
     assert "poll closed" in closed[-1]["elements"][0]["text"]
@@ -181,6 +188,47 @@ def test_on_unvote_clears_a_vote(tmp_path, monkeypatch):
                 SimpleNamespace(),
             )
         )
+        assert update.await_count == 0
+    finally:
+        runtime.db, runtime.settings = old
+
+
+def test_on_close_checks_permissions_and_closes_poll(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    _poll(db)
+    old = (runtime.db, runtime.settings)
+    runtime.db, runtime.settings = db, _settings()
+    try:
+        update = AsyncMock()
+        ephemeral = AsyncMock()
+        monkeypatch.setattr(polls, "update", update)
+        monkeypatch.setattr(polls, "post_ephemeral", ephemeral)
+        client = SimpleNamespace()
+
+        async def click(user):
+            await polls.on_close(
+                AsyncMock(),
+                {
+                    "user": {"id": user},
+                    "actions": [{"value": "abc123"}],
+                    "container": {"channel_id": "C1"},
+                },
+                client,
+            )
+
+        asyncio.run(click("U_RANDOM"))
+        assert "only the poll creator" in ephemeral.await_args.args[3]
+        assert db.poll("abc123")["closed"] == 0
+        assert update.await_count == 0
+
+        asyncio.run(click("U1"))
+        assert db.poll("abc123")["closed"] == 1
+        assert update.await_count == 1
+        assert "closed this poll" in ephemeral.await_args.args[3]
+
+        update.reset_mock()
+        asyncio.run(click("U1"))
+        assert "already closed" in ephemeral.await_args.args[3]
         assert update.await_count == 0
     finally:
         runtime.db, runtime.settings = old

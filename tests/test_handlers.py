@@ -65,8 +65,18 @@ def test_register_wires_events_actions_views_and_the_error_handler():
     assert {
         "spawn_group_join",
         "spawn_group_leave",
+        "spawn_role_toggle",
+        "spawn_shift_claim",
+        "spawn_shift_leave",
+        "spawn_claim_toggle",
+        "spawn_form_open",
+        "spawn_counter_add",
+        "spawn_counter_reset",
+        "spawn_raffle_enter",
+        "spawn_raffle_draw",
         "spawn_signup_join",
         "spawn_signup_leave",
+        "spawn_signup_close",
         "spawn_checkin_toggle",
         "spawn_link_open",
         "spawn_info_open",
@@ -75,6 +85,7 @@ def test_register_wires_events_actions_views_and_the_error_handler():
     } <= set(app.actions)
     assert "access_request_modal" in app.views
     assert "access_deny_modal" in app.views
+    assert "spawn_form_modal" in app.views
     assert app.error_handler is handlers._on_error
 
 

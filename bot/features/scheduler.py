@@ -15,6 +15,7 @@ from bot.features import (
     recaps,
     retention,
     sky,
+    spawn,
     watchers,
     weekly,
     wrapup,
@@ -70,6 +71,7 @@ async def _loop() -> None:
             await news.tick()
             await hackatime_watch.tick()
             await retention.tick()
+            await spawn.close_expired_signups()
         except asyncio.CancelledError:
             raise
         except Exception:

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 from bot.ai.tools import ToolContext, Toolbox
 from bot.features import approvals, spawn
@@ -207,6 +208,72 @@ def test_group_button_click_adds_and_removes_privately():
         runtime.user_client = old
 
 
+def test_spawn_role_picker_posts_toggle_buttons_and_handler(tmp_path):
+    db = _db(tmp_path)
+    group_client = AsyncMock()
+    group_client.usergroups_list.return_value = {"usergroups": GROUPS}
+    ctx = _ctx(db, user_client=group_client)
+    box = Toolbox(ctx.settings, db)
+    old_db, old_user = runtime.db, runtime.user_client
+    runtime.db = db
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "1.4"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_role_picker",
+                    {
+                        "groups": ["@slack-ping-group", "events", "@slack-ping-group"],
+                        "text": "pick roles",
+                    },
+                    ctx,
+                )
+            assert "spawned a role picker for @slack-ping-group, @events" in result
+            blocks = send.call_args.kwargs["blocks"]
+            elements = blocks[1]["elements"]
+            assert [item["value"] for item in elements] == ["S111", "S222"]
+            assert all(
+                item["action_id"] == spawn.ROLE_TOGGLE_ACTION for item in elements
+            )
+
+            runtime.user_client = AsyncMock()
+            respond = AsyncMock()
+            body = {"user": {"id": "U1"}, "channel": {"id": "C1"}}
+            with patch(
+                "bot.features.spawn.toggle_usergroup_member",
+                AsyncMock(side_effect=["added", "removed", "failed_empty"]),
+            ) as toggle:
+                for expected in (
+                    "you're in the ping group",
+                    "removed you from the ping group",
+                    "won't let me remove the last member",
+                ):
+                    await spawn.on_role_toggle(
+                        AsyncMock(), body, {"value": "S111"}, AsyncMock(), respond
+                    )
+                    assert expected in respond.call_args.kwargs["text"]
+                assert toggle.await_count == 3
+                db.add_ban("U_BANNED")
+                await spawn.on_role_toggle(
+                    AsyncMock(),
+                    {"user": {"id": "U_BANNED"}, "channel": {"id": "C1"}},
+                    {"value": "S111"},
+                    AsyncMock(),
+                    respond,
+                )
+                assert toggle.await_count == 3
+
+        asyncio.run(run())
+    finally:
+        runtime.db, runtime.user_client = old_db, old_user
+        db.close()
+    assert (
+        approvals.approval_reason("spawn_role_picker", {"groups": ["events"]})
+        == "spawn a role-picker button message"
+    )
+
+
 def test_spawn_group_button_is_approval_gated():
     assert (
         approvals.approval_reason("spawn_group_button", {"group": "events"})
@@ -325,6 +392,25 @@ def test_manage_usergroups_list_create_update_and_delete(tmp_path):
             )
             assert "U1" in members
 
+            group_client.usergroups_list.side_effect = lambda **kw: {
+                "usergroups": GROUPS
+                + (
+                    [{"id": "S999", "handle": "old-group", "name": "Old Group"}]
+                    if kw.get("include_disabled")
+                    else []
+                )
+            }
+            group_client.usergroups_enable.return_value = {"ok": True}
+            enabled = await box.execute(
+                "manage_usergroups",
+                {"action": "enable", "group": "@old-group"},
+                ctx,
+            )
+            assert "enabled ping group @old-group" in enabled
+            group_client.usergroups_enable.assert_awaited_once_with(usergroup="S999")
+            group_client.usergroups_list.side_effect = None
+            group_client.usergroups_list.return_value = {"usergroups": GROUPS}
+
             deleted = await box.execute(
                 "manage_usergroups", {"action": "delete", "group": "events"}, ctx
             )
@@ -385,6 +471,754 @@ def test_manage_usergroups_approval_gate():
     assert (
         approvals.approval_reason("manage_usergroups", {"action": "list"}) is None
     )
+
+
+def test_spawn_raffle_enter_leave_and_draw(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old_db, old_settings = runtime.db, runtime.settings
+    runtime.db = db
+    runtime.settings = SimpleNamespace(
+        owner_user_id="U_OWNER", is_admin=lambda user: user == "U_ADMIN"
+    )
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "18.1"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_raffle",
+                    {"title": "Sticker giveaway", "description": "one winner"},
+                    ctx,
+                )
+            assert "spawned raffle" in result
+            blocks = send.call_args.kwargs["blocks"]
+            assert "0 entries" in blocks[1]["text"]["text"]
+            enter_el, draw_el = blocks[2]["elements"]
+            assert enter_el["action_id"] == spawn.RAFFLE_ENTER_ACTION
+            assert draw_el["action_id"] == spawn.RAFFLE_DRAW_ACTION
+            raffle_id = enter_el["value"]
+
+            respond = AsyncMock()
+            body1 = {"user": {"id": "U1"}, "channel": {"id": "C_HERE"}}
+            body2 = {"user": {"id": "U2"}, "channel": {"id": "C_HERE"}}
+            with patch("bot.features.spawn.update", AsyncMock(return_value=True)) as edit:
+                await spawn.on_raffle_enter(
+                    AsyncMock(), body1, {"value": raffle_id}, AsyncMock(), respond
+                )
+                assert "you entered *Sticker giveaway*" in respond.call_args.kwargs["text"]
+                await spawn.on_raffle_enter(
+                    AsyncMock(), body2, {"value": raffle_id}, AsyncMock(), respond
+                )
+                roster = edit.call_args.kwargs["blocks"][1]["text"]["text"]
+                assert "<@U1>" in roster and "<@U2>" in roster
+                # someone toggles off
+                await spawn.on_raffle_enter(
+                    AsyncMock(), body2, {"value": raffle_id}, AsyncMock(), respond
+                )
+                assert "you left *Sticker giveaway*" in respond.call_args.kwargs["text"]
+                assert db.raffle_entries(raffle_id) == ["U1"]
+                # non-creator can't draw
+                await spawn.on_raffle_draw(
+                    AsyncMock(), body2, {"value": raffle_id}, AsyncMock(), respond
+                )
+                assert "only the raffle creator or an admin" in respond.call_args.kwargs["text"]
+                assert db.raffle(raffle_id)["winner"] is None
+                # creator (owner) draws U1
+                await spawn.on_raffle_draw(
+                    AsyncMock(),
+                    {"user": {"id": "U_OWNER"}, "channel": {"id": "C_HERE"}},
+                    {"value": raffle_id},
+                    AsyncMock(),
+                    respond,
+                )
+                assert "picked <@U1> as the winner" in respond.call_args.kwargs["text"]
+                assert db.raffle(raffle_id)["winner"] == "U1"
+                updated_blocks = edit.call_args.kwargs["blocks"]
+                assert "Winner: <@U1>" in updated_blocks[2]["text"]["text"]
+                assert all(b["type"] != "actions" for b in updated_blocks)
+                # already drawn: entries refused
+                await spawn.on_raffle_enter(
+                    AsyncMock(), body2, {"value": raffle_id}, AsyncMock(), respond
+                )
+                assert "already been drawn" in respond.call_args.kwargs["text"]
+
+            db.add_ban("U_BANNED")
+            await spawn.on_raffle_enter(
+                AsyncMock(),
+                {"user": {"id": "U_BANNED"}, "channel": {"id": "C_HERE"}},
+                {"value": raffle_id},
+                AsyncMock(),
+                respond,
+            )
+
+        asyncio.run(run())
+        assert (
+            approvals.approval_reason("spawn_raffle", {"title": "x"})
+            == "spawn a raffle message"
+        )
+    finally:
+        runtime.db, runtime.settings = old_db, old_settings
+        db.close()
+
+
+def test_spawn_counter_add_increment_reset_and_permissions(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old_db, old_settings = runtime.db, runtime.settings
+    runtime.db = db
+    runtime.settings = SimpleNamespace(
+        owner_user_id="U_OWNER", is_admin=lambda user: user == "U_ADMIN"
+    )
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "17.1"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_counter",
+                    {"title": "Hackers signed up", "goal": 5},
+                    ctx,
+                )
+            assert "spawned counter" in result
+            blocks = send.call_args.kwargs["blocks"]
+            assert "0* / 5" in blocks[1]["text"]["text"]
+            add_el = blocks[2]["elements"][0]
+            assert add_el["action_id"] == spawn.COUNTER_ADD_ACTION
+            counter_id = add_el["value"]
+            assert blocks[2]["elements"][1]["action_id"] == spawn.COUNTER_RESET_ACTION
+
+            respond = AsyncMock()
+            body = {"user": {"id": "U1"}, "channel": {"id": "C_HERE"}}
+            with patch("bot.features.spawn.update", AsyncMock(return_value=True)) as edit:
+                await spawn.on_counter_add(
+                    AsyncMock(), body, {"value": counter_id}, AsyncMock(), respond
+                )
+                await spawn.on_counter_add(
+                    AsyncMock(), body, {"value": counter_id}, AsyncMock(), respond
+                )
+            assert "counted - *2* total" in respond.call_args.kwargs["text"]
+            updated = edit.call_args.kwargs["blocks"][1]["text"]["text"]
+            assert "*2* / 5" in updated
+
+            # random user can't reset; creator/admin can
+            await spawn.on_counter_reset(
+                AsyncMock(), body, {"value": counter_id}, AsyncMock(), respond
+            )
+            assert "only the counter creator or an admin" in respond.call_args.kwargs["text"]
+            assert db.counter(counter_id)["count"] == 2
+            await spawn.on_counter_reset(
+                AsyncMock(),
+                {"user": {"id": "U_ADMIN"}, "channel": {"id": "C_HERE"}},
+                {"value": counter_id},
+                AsyncMock(),
+                respond,
+            )
+            assert "reset the counter to 0" in respond.call_args.kwargs["text"]
+            assert db.counter(counter_id)["count"] == 0
+            db.add_ban("U_BANNED")
+            await spawn.on_counter_add(
+                AsyncMock(),
+                {"user": {"id": "U_BANNED"}, "channel": {"id": "C_HERE"}},
+                {"value": counter_id},
+                AsyncMock(),
+                respond,
+            )
+            assert db.counter(counter_id)["count"] == 0
+
+        asyncio.run(run())
+        assert (
+            approvals.approval_reason("spawn_counter", {"title": "x"})
+            == "spawn a live counter message"
+        )
+    finally:
+        runtime.db, runtime.settings = old_db, old_settings
+        db.close()
+
+
+def test_spawn_suggestion_box_posts_anonymous_submission(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old_db = runtime.db
+    runtime.db = db
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "16.1"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_suggestion_box",
+                    {
+                        "title": "Ideas",
+                        "prompt": "What should we build?",
+                        "destination_channel": "C_IDEAS",
+                    },
+                    ctx,
+                )
+            assert "spawned suggestion box" in result
+            assert "anonymous suggestions go to <#C_IDEAS>" in result
+            element = send.call_args.kwargs["blocks"][0]["elements"][0]
+            form_id = element["value"]
+            row = db.form(form_id)
+            assert row["anonymous"] == 1
+            assert row["destination_channel_id"] == "C_IDEAS"
+            view = spawn.form_modal_view(row)
+            assert view["blocks"][0]["label"]["text"] == "What should we build?"
+
+            client = AsyncMock()
+            ack = AsyncMock()
+            with patch(
+                "bot.features.spawn.post", AsyncMock(return_value={"ts": "16.2"})
+            ) as posted, patch(
+                "bot.features.spawn.post_ephemeral", AsyncMock(return_value=True)
+            ) as ephemeral:
+                await spawn.on_form_submit(
+                    ack,
+                    {"user": {"id": "U9"}},
+                    {
+                        "private_metadata": view["private_metadata"],
+                        "state": {
+                            "values": {"f0": {"value": {"value": "more buttons"}}}
+                        },
+                    },
+                    client,
+                )
+            ack.assert_awaited_once_with()
+            rows = db.form_submissions(form_id)
+            assert len(rows) == 1
+            assert rows[0]["user_id"] == ""
+            assert "more buttons" in rows[0]["answers_json"]
+            posted_blocks = posted.call_args.kwargs["blocks"]
+            assert "from <@" not in posted_blocks[0]["text"]["text"]
+            assert "U9" not in posted_blocks[0]["text"]["text"]
+            assert "more buttons" in posted_blocks[1]["text"]["text"]
+            assert ephemeral.call_args.args[2] == "U9"
+
+        asyncio.run(run())
+        assert (
+            approvals.approval_reason("spawn_suggestion_box", {})
+            == "spawn an anonymous suggestion box message"
+        )
+    finally:
+        runtime.db = old_db
+        db.close()
+
+
+def test_spawn_form_button_open_submit_validation_and_storage(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old_db = runtime.db
+    runtime.db = db
+    try:
+        async def run():
+            ctx.client.chat_postMessage.return_value = SimpleNamespace(data={"ts": "1.1"})
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "15.1"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_form_button",
+                    {
+                        "title": "Feedback form",
+                        "description": "tell us what you think",
+                        "text": "open the form",
+                        "label": "open feedback",
+                        "fields": [
+                            {"label": "Name"},
+                            {"label": "Details", "type": "long", "required": False},
+                        ],
+                        "destination_channel": "C_DEST",
+                        "channel": "C_HERE",
+                    },
+                    ctx,
+                )
+            assert "spawned form button" in result
+            assert "submissions go to <#C_DEST>" in result
+            blocks = send.call_args.kwargs["blocks"]
+            assert blocks[0]["text"]["text"] == "open the form"
+            element = blocks[1]["elements"][0]
+            assert element["action_id"] == spawn.FORM_OPEN_ACTION
+            assert element["text"]["text"] == "open feedback"
+            form_id = element["value"]
+            row = db.form(form_id)
+            assert row["destination_channel_id"] == "C_DEST"
+            assert row["message_ts"] == "15.1"
+
+            respond = AsyncMock()
+            client = AsyncMock()
+            await spawn.on_form_open(
+                AsyncMock(),
+                {"user": {"id": "U1"}, "trigger_id": "trig"},
+                {"value": form_id},
+                client,
+                respond,
+            )
+            view = client.views_open.call_args.kwargs["view"]
+            assert view["callback_id"] == spawn.FORM_MODAL_CALLBACK
+            assert view["title"]["text"] == "Feedback form"
+            assert view["blocks"][0]["text"]["text"] == "tell us what you think"
+            assert view["blocks"][1]["label"]["text"] == "Name"
+            assert "optional" not in view["blocks"][1]
+            assert view["blocks"][2]["optional"] is True
+            assert view["blocks"][2]["element"]["multiline"] is True
+
+            # required field missing returns Slack validation errors and stores nothing
+            ack = AsyncMock()
+            await spawn.on_form_submit(
+                ack,
+                {"user": {"id": "U1"}},
+                {"private_metadata": view["private_metadata"], "state": {"values": {}}},
+                client,
+            )
+            ack.assert_awaited_once_with(
+                response_action="errors", errors={"f0": "This field is required."}
+            )
+            assert db.form_submissions(form_id) == []
+
+            # valid submission stores and posts to the destination channel
+            ack = AsyncMock()
+            with patch(
+                "bot.features.spawn.post", AsyncMock(return_value={"ts": "15.2"})
+            ) as posted, patch(
+                "bot.features.spawn.post_ephemeral", AsyncMock(return_value=True)
+            ) as ephemeral:
+                await spawn.on_form_submit(
+                    ack,
+                    {"user": {"id": "U1"}},
+                    {
+                        "private_metadata": view["private_metadata"],
+                        "state": {
+                            "values": {
+                                "f0": {"value": {"value": "Alice"}},
+                                "f1": {"value": {"value": "looks good"}},
+                            }
+                        },
+                    },
+                    client,
+                )
+            ack.assert_awaited_once_with()
+            rows = db.form_submissions(form_id)
+            assert len(rows) == 1
+            assert rows[0]["user_id"] == "U1"
+            assert "Alice" in rows[0]["answers_json"]
+            assert posted.call_args.args[1] == "C_DEST"
+            blocks = posted.call_args.kwargs["blocks"]
+            assert "from <@U1>" in blocks[0]["text"]["text"]
+            assert "Alice" in blocks[1]["text"]["text"]
+            assert "looks good" in blocks[2]["text"]["text"]
+            assert "submitted - thanks!" in ephemeral.call_args.args[3]
+
+        asyncio.run(run())
+        assert (
+            approvals.approval_reason("spawn_form_button", {"title": "Feedback"})
+            == "spawn a modal form button message"
+        )
+    finally:
+        runtime.db = old_db
+        db.close()
+
+
+def test_form_submission_rate_limit_and_long_answer_storage(tmp_path):
+    db = _db(tmp_path)
+    old_db = runtime.db
+    runtime.db = db
+    try:
+        form_id = spawn.create_form(
+            db,
+            channel_id="C1",
+            destination_channel_id="C2",
+            title="Long",
+            description="",
+            message_text="",
+            button_label="open",
+            fields=[{"label": "Answer", "type": "long", "required": True, "placeholder": ""}],
+            anonymous=False,
+            created_by="U_OWNER",
+        )
+        long_answer = "a & <b> " * 600
+        db.add_form_submission(
+            form_id, "U1", [{"label": "A & B", "value": long_answer}], "summary"
+        )
+        rows = db.form_submissions(form_id)
+        stored = json.loads(rows[0]["answers_json"])
+        assert len(stored) == 1 and len(stored[0]["value"]) == 4000
+        row = db.form(form_id)
+        _, blocks = spawn._form_response_blocks(
+            row,
+            [{"label": f"Field {i}", "value": long_answer} for i in range(5)],
+            "U1",
+        )
+        assert len(blocks) == 6  # header + all five answers
+        assert all("Field" in block["text"]["text"] for block in blocks[1:])
+        assert "&amp;" in blocks[1]["text"]["text"]
+
+        # 10 recent submissions hit the rate limit before the 11th is stored
+        for i in range(9):
+            db.add_form_submission(form_id, f"U{i + 2}", [{"label": "A", "value": "x"}], "s")
+        before = len(db.form_submissions(form_id))
+        ack = AsyncMock()
+        view = {
+            "private_metadata": json.dumps({"form_id": form_id}),
+            "state": {"values": {"f0": {"value": {"value": "new"}}}},
+        }
+        with patch("bot.features.spawn.post_ephemeral", AsyncMock(return_value=True)) as ep:
+            asyncio.run(
+                spawn.on_form_submit(
+                    ack,
+                    {"user": {"id": "U9"}},
+                    view,
+                    AsyncMock(),
+                )
+            )
+        ack.assert_awaited_once_with()
+        assert "too many responses" in ep.call_args.args[3]
+        assert len(db.form_submissions(form_id)) == before
+    finally:
+        runtime.db = old_db
+        db.close()
+
+
+def test_spawn_claim_button_and_toggle_handler(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old_db = runtime.db
+    runtime.db = db
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "14.1"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_claim_button",
+                    {"title": "Make the slides", "description": "due Friday"},
+                    ctx,
+                )
+            assert "spawned claim button" in result
+            blocks = send.call_args.kwargs["blocks"]
+            assert "*Unclaimed*" in blocks[1]["text"]["text"]
+            element = blocks[2]["elements"][0]
+            assert element["action_id"] == spawn.CLAIM_TOGGLE_ACTION
+            claim_id = element["value"]
+
+            respond = AsyncMock()
+            body = {"user": {"id": "U1"}, "channel": {"id": "C_HERE"}}
+            with patch("bot.features.spawn.update", AsyncMock(return_value=True)) as edit:
+                await spawn.on_claim_toggle(
+                    AsyncMock(), body, {"value": claim_id}, AsyncMock(), respond
+                )
+            assert "you claimed *Make the slides*" in respond.call_args.kwargs["text"]
+            status = edit.call_args.kwargs["blocks"][1]["text"]["text"]
+            assert "Claimed by <@U1>" in status
+            # someone else can't steal it
+            await spawn.on_claim_toggle(
+                AsyncMock(),
+                {"user": {"id": "U2"}, "channel": {"id": "C_HERE"}},
+                {"value": claim_id},
+                AsyncMock(),
+                respond,
+            )
+            assert "already claimed by <@U1>" in respond.call_args.kwargs["text"]
+            # same user releases it
+            await spawn.on_claim_toggle(
+                AsyncMock(), body, {"value": claim_id}, AsyncMock(), respond
+            )
+            assert "released *Make the slides*" in respond.call_args.kwargs["text"]
+            assert db.claim_button(claim_id)["claimed_by"] is None
+
+        asyncio.run(run())
+        assert (
+            approvals.approval_reason("spawn_claim_button", {"title": "x"})
+            == "spawn a claim button message"
+        )
+    finally:
+        runtime.db = old_db
+        db.close()
+
+
+def test_spawn_signup_auto_closes_at_deadline(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old_db = runtime.db
+    runtime.db = db
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "20.1"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_signup",
+                    {"title": "Deadline", "closes_at": "in 2h"},
+                    ctx,
+                )
+            assert "spawned signup" in result
+            blocks = send.call_args.kwargs["blocks"]
+            assert "closes <t:" in blocks[1]["text"]["text"]
+            signup_id = db._one("SELECT id FROM spawn_signups")["id"]
+            row = db.signup(signup_id)
+            assert row["closes_at"] is not None and row["closed"] == 0
+
+            # force the deadline into the past and run the scheduler hook
+            db._execute(
+                "UPDATE spawn_signups SET closes_at = ? WHERE id = ?",
+                (1.0, signup_id),
+            )
+            client = AsyncMock()
+            with patch(
+                "bot.features.spawn.update", AsyncMock(return_value=True)
+            ) as edit:
+                closed = await spawn.close_expired_signups(client)
+            assert closed == 1
+            assert db.signup(signup_id)["closed"] == 1
+            assert "closed" in edit.call_args.kwargs["blocks"][1]["text"]["text"]
+            assert all(
+                block["type"] != "actions"
+                for block in edit.call_args.kwargs["blocks"]
+            )
+            # future signup untouched
+            future_id = spawn.create_signup(
+                db,
+                channel_id="C1",
+                title="Future",
+                closes_at=__import__("time").time() + 3600,
+                created_by="U1",
+            )
+            assert await spawn.close_expired_signups(client) == 0
+            assert db.signup(future_id)["closed"] == 0
+            bad = await box.execute(
+                "spawn_signup",
+                {"title": "Bad", "closes_at": "2020-01-01 09:00"},
+                ctx,
+            )
+            assert "past" in bad
+
+        asyncio.run(run())
+    finally:
+        runtime.db = old_db
+        db.close()
+
+
+def test_signup_waitlist_adds_and_promotes(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old_db = runtime.db
+    runtime.db = db
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "19.1"})
+            ):
+                result = await box.execute(
+                    "spawn_signup",
+                    {"title": "Workshop", "capacity": 1, "waitlist": True},
+                    ctx,
+                )
+            assert "waitlist" in result
+            signup_id = db._one("SELECT id FROM spawn_signups")["id"]
+            assert db.signup(signup_id)["waitlist"] == 1
+
+            respond = AsyncMock()
+            body1 = {"user": {"id": "U1"}, "channel": {"id": "C_HERE"}}
+            body2 = {"user": {"id": "U2"}, "channel": {"id": "C_HERE"}}
+            with patch("bot.features.spawn.update", AsyncMock(return_value=True)) as edit:
+                await spawn.on_signup_join(
+                    AsyncMock(), body1, {"value": signup_id}, AsyncMock(), respond
+                )
+                assert "you're signed up" in respond.call_args.kwargs["text"]
+                await spawn.on_signup_join(
+                    AsyncMock(), body2, {"value": signup_id}, AsyncMock(), respond
+                )
+                assert "you're on the waitlist" in respond.call_args.kwargs["text"]
+                blocks = edit.call_args.kwargs["blocks"]
+                assert "Waitlist (1)" in blocks[2]["text"]["text"]
+                assert "<@U2>" in blocks[2]["text"]["text"]
+                assert db.signup_members(signup_id) == ["U1"]
+                assert db.signup_waitlist(signup_id) == ["U2"]
+                # duplicate waitlist join is refused
+                await spawn.on_signup_join(
+                    AsyncMock(), body2, {"value": signup_id}, AsyncMock(), respond
+                )
+                assert "already on the waitlist" in respond.call_args.kwargs["text"]
+                # U1 leaves -> U2 auto-promoted
+                await spawn.on_signup_leave(
+                    AsyncMock(), body1, {"value": signup_id}, AsyncMock(), respond
+                )
+                assert "removed you from *Workshop*" in respond.call_args.kwargs["text"]
+                assert db.signup_members(signup_id) == ["U2"]
+                assert db.signup_waitlist(signup_id) == []
+                # U2 joins waitlist for another? U3 waitlists then leaves
+                await spawn.on_signup_join(
+                    AsyncMock(),
+                    {"user": {"id": "U3"}, "channel": {"id": "C_HERE"}},
+                    {"value": signup_id},
+                    AsyncMock(),
+                    respond,
+                )
+                assert db.signup_waitlist(signup_id) == ["U3"]
+                await spawn.on_signup_leave(
+                    AsyncMock(),
+                    {"user": {"id": "U3"}, "channel": {"id": "C_HERE"}},
+                    {"value": signup_id},
+                    AsyncMock(),
+                    respond,
+                )
+                assert "removed you from the waitlist" in respond.call_args.kwargs["text"]
+                assert db.signup_waitlist(signup_id) == []
+
+        asyncio.run(run())
+    finally:
+        runtime.db = old_db
+        db.close()
+
+
+def test_signup_close_button_permissions_and_closed_state(tmp_path):
+    db = _db(tmp_path)
+    signup_id = spawn.create_signup(
+        db, channel_id="C1", title="Game night", created_by="U_OWNER"
+    )
+    db.set_signup_message(signup_id, "C1", "7.7")
+    old_db, old_settings = runtime.db, runtime.settings
+    runtime.db = db
+    runtime.settings = SimpleNamespace(
+        owner_user_id="U_OWNER", is_admin=lambda user: user == "U_ADMIN"
+    )
+    try:
+        async def run():
+            respond = AsyncMock()
+            ack = AsyncMock()
+            body = {"user": {"id": "U_RANDOM"}, "channel": {"id": "C1"}, "message": {"ts": "7.7"}}
+            with patch("bot.features.spawn.update", AsyncMock(return_value=True)) as edit:
+                await spawn.on_signup_close(
+                    ack, body, {"value": signup_id}, AsyncMock(), respond
+                )
+                assert "only the signup creator or an admin" in respond.call_args.kwargs["text"]
+                assert db.signup(signup_id)["closed"] == 0
+                body_owner = {**body, "user": {"id": "U_OWNER"}}
+                await spawn.on_signup_close(
+                    ack, body_owner, {"value": signup_id}, AsyncMock(), respond
+                )
+                assert "closed *Game night*" in respond.call_args.kwargs["text"]
+                assert db.signup(signup_id)["closed"] == 1
+                blocks = edit.call_args.kwargs["blocks"]
+                assert "closed" in blocks[1]["text"]["text"]
+                assert len(blocks) == 2  # no buttons after closing
+                # joining after close is refused
+                await spawn.on_signup_join(
+                    ack, body_owner, {"value": signup_id}, AsyncMock(), respond
+                )
+                assert "that signup is closed" in respond.call_args.kwargs["text"]
+                assert db.signup_members(signup_id) == []
+
+            # open board shows a close button
+            signup2 = spawn.create_signup(db, channel_id="C1", title="Open", created_by="U1")
+            _, blocks = spawn.signup_message(db, signup2)
+            assert any(
+                el["action_id"] == spawn.SIGNUP_CLOSE_ACTION
+                for block in blocks
+                if block["type"] == "actions"
+                for el in block["elements"]
+            )
+
+        asyncio.run(run())
+    finally:
+        runtime.db, runtime.settings = old_db, old_settings
+        db.close()
+
+
+def test_spawn_shift_board_and_claim_handlers(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old_db = runtime.db
+    runtime.db = db
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "7.1"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_shift_board",
+                    {
+                        "title": "Hack night crew",
+                        "slots": [
+                            {"label": "Setup", "capacity": 1},
+                            {"label": "Cleanup", "capacity": 2},
+                        ],
+                    },
+                    ctx,
+                )
+            assert "spawned shift board" in result
+            blocks = send.call_args.kwargs["blocks"]
+            assert "1/1" not in blocks[0]["text"]["text"]  # header only
+            assert "open" in blocks[1]["text"]["text"]
+            assert "open" in blocks[2]["text"]["text"]
+            claim_buttons = blocks[3]["elements"]
+            assert [b["action_id"] for b in claim_buttons] == [
+                spawn.SHIFT_CLAIM_ACTION,
+                spawn.SHIFT_CLAIM_ACTION,
+            ]
+            assert claim_buttons[0]["value"].endswith(":0")
+            board_id = claim_buttons[0]["value"].rsplit(":", 1)[0]
+            assert blocks[4]["elements"][0]["action_id"] == spawn.SHIFT_LEAVE_ACTION
+            row = db.shift_board(board_id)
+            assert row["message_ts"] == "7.1"
+
+            async def claim(user, idx):
+                await spawn.on_shift_claim(
+                    AsyncMock(),
+                    {"user": {"id": user}, "channel": {"id": "C_HERE"}},
+                    {"value": f"{board_id}:{idx}"},
+                    AsyncMock(),
+                    respond,
+                )
+
+            respond = AsyncMock()
+            with patch(
+                "bot.features.spawn.update", AsyncMock(return_value=True)
+            ) as edit:
+                await claim("U1", 0)
+                assert "claimed *Setup*" in respond.call_args.kwargs["text"]
+                assert edit.await_count == 1
+                await claim("U2", 0)
+                assert "*Setup* is full" in respond.call_args.kwargs["text"]
+                await claim("U1", 1)
+                assert "moved you to *Cleanup*" in respond.call_args.kwargs["text"]
+                roster = edit.call_args.kwargs["blocks"][2]["text"]["text"]
+                assert "<@U1>" in roster and "1/2" in roster
+                await spawn.on_shift_leave(
+                    AsyncMock(),
+                    {"user": {"id": "U1"}, "channel": {"id": "C_HERE"}},
+                    {"value": board_id},
+                    AsyncMock(),
+                    respond,
+                )
+                assert "released your slot" in respond.call_args.kwargs["text"]
+                assert db.shift_claims(board_id) == []
+                db.add_ban("U_BANNED")
+                await spawn.on_shift_claim(
+                    AsyncMock(),
+                    {"user": {"id": "U_BANNED"}, "channel": {"id": "C_HERE"}},
+                    {"value": f"{board_id}:0"},
+                    AsyncMock(),
+                    respond,
+                )
+                assert db.shift_claims(board_id) == []
+
+        asyncio.run(run())
+        assert (
+            approvals.approval_reason(
+                "spawn_shift_board", {"title": "Hack night crew"}
+            )
+            == "spawn a shift board message"
+        )
+    finally:
+        runtime.db = old_db
+        db.close()
 
 
 def test_spawn_signup_posts_board_and_binds_message(tmp_path):
@@ -887,6 +1721,29 @@ def test_manage_bookmarks_list_add_remove(tmp_path):
                 emoji=":books:",
             )
             # title resolves to its id
+            edited = await box.execute(
+                "manage_bookmarks",
+                {
+                    "action": "edit",
+                    "bookmark_id": "handbook",
+                    "title": "Team handbook",
+                    "emoji": ":books:",
+                },
+                ctx,
+            )
+            assert "updated bookmark 'handbook'" in edited
+            client.bookmarks_edit.assert_awaited_once_with(
+                channel_id="C_HERE",
+                bookmark_id="Bk1",
+                title="Team handbook",
+                emoji=":books:",
+            )
+            bad_edit = await box.execute(
+                "manage_bookmarks",
+                {"action": "edit", "bookmark_id": "handbook", "link": "ftp://x"},
+                ctx,
+            )
+            assert "invalid bookmark link" in bad_edit
             removed = await box.execute(
                 "manage_bookmarks",
                 {"action": "remove", "bookmark_id": "handbook"},
@@ -1139,13 +1996,14 @@ def test_spawn_poll_supports_ten_options(tmp_path):
             assert "spawned poll" in result
             blocks = send.call_args.kwargs["blocks"]
             action_blocks = [b for b in blocks if b["type"] == "actions"]
-            assert len(action_blocks) == 2  # 5 buttons per row
+            assert len(action_blocks) == 3  # 5 vote buttons per row + close poll
             ids = [
                 e["action_id"]
-                for block in action_blocks
+                for block in action_blocks[:-1]
                 for e in block["elements"]
             ]
             assert ids == [f"poll_vote_{i}" for i in range(10)]
+            assert action_blocks[-1]["elements"][0]["action_id"] == "poll_close"
 
         asyncio.run(run())
     finally:

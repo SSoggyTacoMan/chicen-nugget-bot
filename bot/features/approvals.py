@@ -123,8 +123,22 @@ def approval_reason(
         return "post a message as the bot/owner"
     if name == "spawn_group_button":
         return "spawn a ping-group button message"
+    if name == "spawn_role_picker":
+        return "spawn a role-picker button message"
     if name == "spawn_poll":
         return "spawn a poll message"
+    if name == "spawn_form_button":
+        return "spawn a modal form button message"
+    if name == "spawn_suggestion_box":
+        return "spawn an anonymous suggestion box message"
+    if name == "spawn_counter":
+        return "spawn a live counter message"
+    if name == "spawn_raffle":
+        return "spawn a raffle message"
+    if name == "spawn_claim_button":
+        return "spawn a claim button message"
+    if name == "spawn_shift_board":
+        return "spawn a shift board message"
     if name == "spawn_signup":
         return "spawn a signup button message"
     if name == "spawn_checkin":
@@ -140,16 +154,47 @@ def approval_reason(
     if name == "spawn_reminder_button":
         return "spawn a reminder button message"
     if name == "manage_usergroups":
-        if action in {"create", "update", "add_member", "remove_member", "delete"}:
+        if action in {
+            "create",
+            "update",
+            "enable",
+            "add_member",
+            "remove_member",
+            "delete",
+        }:
             return f"manage Slack ping groups ({action})"
         return None
     if name == "manage_bookmarks":
-        if action in {"add", "remove"}:
+        if action in {"add", "edit", "remove"}:
             return f"change channel bookmarks ({action})"
         return None
     if name == "manage_snippet":
         if action in {"add", "remove"}:
             return f"change workspace snippets ({action})"
+        return None
+    if name == "manage_faq":
+        if action in {"add", "update", "remove", "clear", "import_canvas"}:
+            return f"change the workspace FAQ ({action})"
+        return None
+    if name == "manage_help_channels":
+        if action in {"add", "remove"}:
+            return f"change help channels ({action})"
+        return None
+    if name == "manage_anchors":
+        if action not in {"", "list", "status", "proposals"}:
+            return f"change channel anchors ({action})"
+        return None
+    if name == "manage_scheduled_tasks":
+        if action in {"pause", "resume", "remove"}:
+            return f"change scheduled AI tasks ({action})"
+        return None
+    if name == "manage_scheduled_messages":
+        if action in {"schedule", "cancel"}:
+            return f"change scheduled Slack messages ({action})"
+        return None
+    if name == "manage_bans":
+        if action in {"add", "ban", "remove", "unban"}:
+            return f"change bot bans ({action})"
         return None
     if name == "mac_control":
         if action in {"run", "applescript", "open", "notify", "lock", "sleep", "say"}:
@@ -284,6 +329,9 @@ def approval_reason(
                 "kick",
                 "remove",
                 "invite",
+                "rename",
+                "archive",
+                "unarchive",
                 "set_topic",
                 "set_purpose",
                 "pin",
@@ -343,8 +391,22 @@ def _summary(name: str, args: dict[str, Any]) -> str:
             f"spawn a {args.get('mode') or 'join'} button for "
             f"{args.get('group') or 'ping group'}"
         ).strip()
+    if name == "spawn_role_picker":
+        return "spawn a role picker"
     if name == "spawn_poll":
         return f"spawn poll {args.get('question') or ''}".strip()
+    if name == "spawn_form_button":
+        return f"spawn form {args.get('title') or ''}".strip()
+    if name == "spawn_suggestion_box":
+        return f"spawn suggestion box {args.get('title') or ''}".strip()
+    if name == "spawn_counter":
+        return f"spawn counter {args.get('title') or ''}".strip()
+    if name == "spawn_raffle":
+        return f"spawn raffle {args.get('title') or ''}".strip()
+    if name == "spawn_claim_button":
+        return f"spawn claim button {args.get('title') or ''}".strip()
+    if name == "spawn_shift_board":
+        return f"spawn shift board {args.get('title') or ''}".strip()
     if name == "spawn_signup":
         return f"spawn signup {args.get('title') or ''}".strip()
     if name == "spawn_checkin":
@@ -373,6 +435,36 @@ def _summary(name: str, args: dict[str, Any]) -> str:
         return (
             f"{args.get('action') or 'manage'} snippet "
             f"{args.get('name') or ''}"
+        ).strip()
+    if name == "manage_faq":
+        return (
+            f"{args.get('action') or 'manage'} FAQ "
+            f"{args.get('entry_id') or ''}"
+        ).strip()
+    if name == "manage_help_channels":
+        return (
+            f"{args.get('action') or 'manage'} help channel "
+            f"{args.get('channel') or ''}"
+        ).strip()
+    if name == "manage_anchors":
+        return (
+            f"{args.get('action') or 'manage'} anchor "
+            f"{args.get('channel') or args.get('proposal_id') or ''}"
+        ).strip()
+    if name == "manage_scheduled_tasks":
+        return (
+            f"{args.get('action') or 'manage'} scheduled task "
+            f"{args.get('task_id') or ''}"
+        ).strip()
+    if name == "manage_scheduled_messages":
+        return (
+            f"{args.get('action') or 'manage'} scheduled Slack message "
+            f"{args.get('channel') or ''}"
+        ).strip()
+    if name == "manage_bans":
+        return (
+            f"{args.get('action') or 'manage'} ban "
+            f"{args.get('user') or ''}"
         ).strip()
     return name
 
