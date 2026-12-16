@@ -2343,6 +2343,10 @@ class Toolbox:
                         "type": "boolean",
                         "description": "With capacity, allow people to join a waitlist when full and auto-promote the first waitlisted when someone leaves. Default false.",
                     },
+                    "closes_at": {
+                        "type": "string",
+                        "description": "Optional deadline, e.g. 'in 24h' or 'tomorrow 09:00'. The signup closes itself (and updates its message) at that time.",
+                    },
                     "channel": {
                         "type": "string",
                         "description": "Channel id, #name, or 'here' (default: this channel).",
@@ -6537,6 +6541,18 @@ class Toolbox:
             }
         if waitlist and capacity is None:
             return _error("waitlist requires a capacity")
+        closes_at: float | None = None
+        raw_closes = str(args.get("closes_at") or "").strip()
+        if raw_closes:
+            parsed = parse_when(raw_closes, tz=tzinfo(), require_rest=False)
+            if parsed is None:
+                return _error(
+                    f"could not understand the close time {raw_closes!r}; "
+                    "try 'in 24h' or 'tomorrow 09:00'"
+                )
+            closes_at = parsed.when.timestamp()
+            if closes_at <= time.time():
+                return _error("the close time is in the past")
         channel_id, thread_ts, target_error = await self._spawn_target(args, ctx)
         if target_error or not channel_id:
             return _error(target_error or "could not resolve channel")
@@ -6550,6 +6566,7 @@ class Toolbox:
             description=description,
             capacity=capacity,
             waitlist=waitlist,
+            closes_at=closes_at,
             created_by=ctx.user_id,
         )
         payload = spawn.signup_message(db, signup_id)

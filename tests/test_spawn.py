@@ -859,6 +859,69 @@ def test_spawn_claim_button_and_toggle_handler(tmp_path):
         db.close()
 
 
+def test_spawn_signup_auto_closes_at_deadline(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old_db = runtime.db
+    runtime.db = db
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "20.1"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_signup",
+                    {"title": "Deadline", "closes_at": "in 2h"},
+                    ctx,
+                )
+            assert "spawned signup" in result
+            blocks = send.call_args.kwargs["blocks"]
+            assert "closes <t:" in blocks[1]["text"]["text"]
+            signup_id = db._one("SELECT id FROM spawn_signups")["id"]
+            row = db.signup(signup_id)
+            assert row["closes_at"] is not None and row["closed"] == 0
+
+            # force the deadline into the past and run the scheduler hook
+            db._execute(
+                "UPDATE spawn_signups SET closes_at = ? WHERE id = ?",
+                (1.0, signup_id),
+            )
+            client = AsyncMock()
+            with patch(
+                "bot.features.spawn.update", AsyncMock(return_value=True)
+            ) as edit:
+                closed = await spawn.close_expired_signups(client)
+            assert closed == 1
+            assert db.signup(signup_id)["closed"] == 1
+            assert "closed" in edit.call_args.kwargs["blocks"][1]["text"]["text"]
+            assert all(
+                block["type"] != "actions"
+                for block in edit.call_args.kwargs["blocks"]
+            )
+            # future signup untouched
+            future_id = spawn.create_signup(
+                db,
+                channel_id="C1",
+                title="Future",
+                closes_at=__import__("time").time() + 3600,
+                created_by="U1",
+            )
+            assert await spawn.close_expired_signups(client) == 0
+            assert db.signup(future_id)["closed"] == 0
+            bad = await box.execute(
+                "spawn_signup",
+                {"title": "Bad", "closes_at": "2020-01-01 09:00"},
+                ctx,
+            )
+            assert "past" in bad
+
+        asyncio.run(run())
+    finally:
+        runtime.db = old_db
+        db.close()
+
+
 def test_signup_waitlist_adds_and_promotes(tmp_path):
     db = _db(tmp_path)
     ctx = _ctx(db)

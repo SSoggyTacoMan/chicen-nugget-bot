@@ -143,6 +143,7 @@ CREATE TABLE IF NOT EXISTS spawn_signups (
     capacity INTEGER,
     waitlist INTEGER NOT NULL DEFAULT 0,
     closed INTEGER NOT NULL DEFAULT 0,
+    closes_at REAL,
     created_by TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
@@ -792,6 +793,8 @@ class Database:
                 conn.execute(
                     "ALTER TABLE spawn_signups ADD COLUMN waitlist INTEGER NOT NULL DEFAULT 0"
                 )
+            if "closes_at" not in signup_columns:
+                conn.execute("ALTER TABLE spawn_signups ADD COLUMN closes_at REAL")
             self._encrypt_existing_secrets(conn)
             conn.commit()
 
@@ -1837,10 +1840,12 @@ class Database:
         capacity: int | None,
         created_by: str,
         waitlist: bool = False,
+        closes_at: float | None = None,
     ) -> None:
         self._write(
             "INSERT INTO spawn_signups (id, channel_id, title, description, "
-            "capacity, waitlist, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "capacity, waitlist, closes_at, created_by, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 signup_id,
                 channel_id,
@@ -1848,6 +1853,7 @@ class Database:
                 description[:1000],
                 capacity,
                 1 if waitlist else 0,
+                closes_at,
                 (created_by or "")[:100],
                 iso(),
             ),
@@ -1868,6 +1874,13 @@ class Database:
                 "UPDATE spawn_signups SET closed = 1 WHERE id = ?", (signup_id,)
             )
             > 0
+        )
+
+    def due_open_signups(self, now: float) -> list[dict[str, Any]]:
+        return self._all(
+            "SELECT * FROM spawn_signups WHERE closed = 0 "
+            "AND closes_at IS NOT NULL AND closes_at <= ? ORDER BY closes_at",
+            (now,),
         )
 
     def delete_signup(self, signup_id: str) -> None:

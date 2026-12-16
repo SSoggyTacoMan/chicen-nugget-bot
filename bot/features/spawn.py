@@ -12,6 +12,7 @@ import logging
 import random
 import re
 import secrets
+import time
 from typing import Any
 
 from bot.boi_delivery import post_as_boi
@@ -1475,6 +1476,7 @@ def create_signup(
     description: str = "",
     capacity: int | None = None,
     waitlist: bool = False,
+    closes_at: float | None = None,
     created_by: str = "",
 ) -> str:
     signup_id = new_signup_id(db)
@@ -1486,6 +1488,7 @@ def create_signup(
         capacity,
         created_by,
         waitlist=waitlist,
+        closes_at=closes_at,
     )
     return signup_id
 
@@ -1505,7 +1508,14 @@ def _signup_blocks(
         head += f"\n{description}"
     capacity = row.get("capacity")
     capacity_text = f"/{capacity}" if capacity else ""
-    closed_note = " · closed" if closed else ""
+    closes_at = row.get("closes_at")
+    closes_note = ""
+    if not closed and closes_at:
+        try:
+            closes_note = f" · closes <t:{int(float(closes_at))}:f>"
+        except (TypeError, ValueError):
+            closes_note = ""
+    closed_note = " · closed" if closed else closes_note
     if members:
         shown = ", ".join(f"<@{user_id}>" for user_id in members[:40])
         if len(members) > 40:
@@ -1671,6 +1681,39 @@ async def on_signup_leave(ack, body, action, client, respond) -> None:
         await _reply(body, respond, client, f"removed you from the waitlist for *{title}*.")
     else:
         await _reply(body, respond, client, f"you weren't signed up for *{title}*.")
+
+
+async def close_expired_signups(client=None) -> int:
+    """Close signups whose deadline passed and refresh their messages."""
+    db = runtime.db
+    if db is None:
+        return 0
+    now = time.time()
+    closed = 0
+    try:
+        due = db.due_open_signups(now)
+    except Exception:  # noqa: BLE001 - never break the scheduler tick
+        logger.exception("could not check due signups")
+        return 0
+    for row in due:
+        signup_id = str(row.get("id") or "")
+        if not signup_id:
+            continue
+        if not db.close_signup(signup_id):
+            continue
+        closed += 1
+        payload = signup_message(db, signup_id)
+        channel = str(row.get("channel_id") or "")
+        ts = str(row.get("message_ts") or "")
+        target_client = client or getattr(runtime, "client", None)
+        if payload and target_client is not None and channel and ts:
+            try:
+                await update(
+                    target_client, channel, ts, payload[0], blocks=payload[1]
+                )
+            except Exception:  # noqa: BLE001 - closing in DB is what matters
+                logger.exception("could not refresh closed signup %s", signup_id)
+    return closed
 
 
 async def on_signup_close(ack, body, action, client, respond) -> None:
@@ -1851,6 +1894,7 @@ __all__ = [
     "create_raffle",
     "create_reminder_button",
     "create_shift_board",
+    "close_expired_signups",
     "create_signup",
     "form_message",
     "form_modal_view",
