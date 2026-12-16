@@ -1340,6 +1340,7 @@ class Toolbox:
             "spawn_group_button",
             "spawn_role_picker",
             "spawn_poll",
+            "spawn_suggestion_box",
             "spawn_form_button",
             "spawn_claim_button",
             "spawn_shift_board",
@@ -2141,6 +2142,34 @@ class Toolbox:
                         "type": "string",
                         "enum": ["join", "leave", "panel"],
                         "description": "join (default), leave, or panel (both join and leave buttons).",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Channel id, #name, or 'here' (default: this channel).",
+                    },
+                    "thread": {
+                        "type": "boolean",
+                        "description": "Reply in the current thread instead of posting at the channel root. Default false.",
+                    },
+                    "thread_ts": {
+                        "type": "string",
+                        "description": "Optional explicit parent message timestamp.",
+                    },
+                },
+                [],
+            ),
+            tool(
+                "spawn_suggestion_box",
+                "Spawn an anonymous suggestion box button: people press it and submit a suggestion in a modal, and the submission is posted anonymously (no name/mention, user id not stored) to a destination channel. e.g. 'spawn an anonymous suggestion box here'. Owner/admin only. This asks for approval.",
+                {
+                    "title": {"type": "string", "description": "Optional form/suggestion title (default 'Suggestion box')."},
+                    "prompt": {"type": "string", "description": "Optional field label shown in the modal (default 'Your suggestion')."},
+                    "description": {"type": "string", "description": "Optional intro text shown inside the modal."},
+                    "label": {"type": "string", "description": "Optional button label (default 'send anonymous suggestion')."},
+                    "text": {"type": "string", "description": "Optional message text shown above the button."},
+                    "destination_channel": {
+                        "type": "string",
+                        "description": "Where anonymous suggestions are posted (channel id or #name; default the channel where the button is posted).",
                     },
                     "channel": {
                         "type": "string",
@@ -6046,6 +6075,87 @@ class Toolbox:
                 client, channel_id, text, blocks=blocks, thread_ts=thread_ts
             )
         return result
+
+    async def _tool_spawn_suggestion_box(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can spawn suggestion boxes")
+        title = str(args.get("title") or "").strip() or "Suggestion box"
+        if len(title) > 100:
+            return _error("title must be 100 characters or fewer")
+        prompt = str(args.get("prompt") or "").strip() or "Your suggestion"
+        if len(prompt) > 200:
+            return _error("prompt must be 200 characters or fewer")
+        label = (
+            str(args.get("label") or "").strip()
+            or "send anonymous suggestion"
+        )
+        if len(label) > 75:
+            return _error("button label must be 75 characters or fewer")
+        description = str(args.get("description") or "").strip()
+        if len(description) > 1000:
+            return _error("description is too long (max 1000 chars)")
+        channel_id, thread_ts, target_error = await self._spawn_target(args, ctx)
+        if target_error or not channel_id:
+            return _error(target_error or "could not resolve channel")
+        destination = channel_id
+        raw_destination = str(args.get("destination_channel") or "").strip()
+        if raw_destination:
+            resolved = await self._resolve_channel(ctx, raw_destination)
+            if not resolved:
+                return _error(
+                    f"could not resolve destination channel {raw_destination!r}"
+                )
+            destination = resolved
+        raw_text = str(args.get("text") or "").strip()
+        message_text = disarm_broadcasts(format_mrkdwn(raw_text)) if raw_text else ""
+        db = runtime.db or ctx.db
+        if db is None:
+            return _error("the database isn't ready")
+        fields = [
+            {
+                "label": prompt,
+                "type": "long",
+                "required": True,
+                "placeholder": "your suggestion",
+            }
+        ]
+        form_id = spawn.create_form(
+            db,
+            channel_id=channel_id,
+            destination_channel_id=destination,
+            title=title,
+            description=description,
+            message_text=message_text,
+            button_label=label,
+            fields=fields,
+            anonymous=True,
+            created_by=ctx.user_id,
+        )
+        payload = spawn.form_message(db, form_id)
+        if payload is None:
+            db.delete_form(form_id)
+            return _error("could not create the suggestion box")
+        text, blocks = payload
+        result = await self._post_spawn_message(
+            ctx, channel_id, text, blocks, thread_ts=thread_ts
+        )
+        if not result:
+            db.delete_form(form_id)
+            return _error(
+                "slack rejected the suggestion box. make sure the bot is in that channel."
+            )
+        db.set_form_message(form_id, channel_id, str(result.get("ts") or ""))
+        loc = (
+            f"<#{channel_id}> (thread {thread_ts})"
+            if thread_ts
+            else f"<#{channel_id}>"
+        )
+        return (
+            f"spawned suggestion box `#{form_id}` in {loc} (ts {result.get('ts')}); "
+            f"anonymous suggestions go to <#{destination}>."
+        )
 
     async def _tool_spawn_form_button(
         self, args: dict[str, Any], ctx: ToolContext

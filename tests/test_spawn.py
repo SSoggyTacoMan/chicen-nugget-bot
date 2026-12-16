@@ -453,6 +453,75 @@ def test_manage_usergroups_approval_gate():
     )
 
 
+def test_spawn_suggestion_box_posts_anonymous_submission(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old_db = runtime.db
+    runtime.db = db
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "16.1"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_suggestion_box",
+                    {
+                        "title": "Ideas",
+                        "prompt": "What should we build?",
+                        "destination_channel": "C_IDEAS",
+                    },
+                    ctx,
+                )
+            assert "spawned suggestion box" in result
+            assert "anonymous suggestions go to <#C_IDEAS>" in result
+            element = send.call_args.kwargs["blocks"][0]["elements"][0]
+            form_id = element["value"]
+            row = db.form(form_id)
+            assert row["anonymous"] == 1
+            assert row["destination_channel_id"] == "C_IDEAS"
+            view = spawn.form_modal_view(row)
+            assert view["blocks"][0]["label"]["text"] == "What should we build?"
+
+            client = AsyncMock()
+            ack = AsyncMock()
+            with patch(
+                "bot.features.spawn.post", AsyncMock(return_value={"ts": "16.2"})
+            ) as posted, patch(
+                "bot.features.spawn.post_ephemeral", AsyncMock(return_value=True)
+            ) as ephemeral:
+                await spawn.on_form_submit(
+                    ack,
+                    {"user": {"id": "U9"}},
+                    {
+                        "private_metadata": view["private_metadata"],
+                        "state": {
+                            "values": {"f0": {"value": {"value": "more buttons"}}}
+                        },
+                    },
+                    client,
+                )
+            ack.assert_awaited_once_with()
+            rows = db.form_submissions(form_id)
+            assert len(rows) == 1
+            assert rows[0]["user_id"] == ""
+            assert "more buttons" in rows[0]["answers_json"]
+            posted_blocks = posted.call_args.kwargs["blocks"]
+            assert "from <@" not in posted_blocks[0]["text"]["text"]
+            assert "U9" not in posted_blocks[0]["text"]["text"]
+            assert "more buttons" in posted_blocks[1]["text"]["text"]
+            assert ephemeral.call_args.args[2] == "U9"
+
+        asyncio.run(run())
+        assert (
+            approvals.approval_reason("spawn_suggestion_box", {})
+            == "spawn an anonymous suggestion box message"
+        )
+    finally:
+        runtime.db = old_db
+        db.close()
+
+
 def test_spawn_form_button_open_submit_validation_and_storage(tmp_path):
     db = _db(tmp_path)
     ctx = _ctx(db)

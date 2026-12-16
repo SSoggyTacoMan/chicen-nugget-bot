@@ -129,6 +129,8 @@ def approval_reason(
         return "spawn a poll message"
     if name == "spawn_form_button":
         return "spawn a modal form button message"
+    if name == "spawn_suggestion_box":
+        return "spawn an anonymous suggestion box message"
     if name == "spawn_claim_button":
         return "spawn a claim button message"
     if name == "spawn_shift_board":
@@ -377,6 +379,8 @@ def _summary(name: str, args: dict[str, Any]) -> str:
         return f"spawn poll {args.get('question') or ''}".strip()
     if name == "spawn_form_button":
         return f"spawn form {args.get('title') or ''}".strip()
+    if name == "spawn_suggestion_box":
+        return f"spawn suggestion box {args.get('title') or ''}".strip()
     if name == "spawn_claim_button":
         return f"spawn claim button {args.get('title') or ''}".strip()
     if name == "spawn_shift_board":
