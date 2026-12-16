@@ -42,6 +42,56 @@ def _ctx(db, **overrides):
     return ToolContext(**values)
 
 
+def test_manage_scheduled_tasks_list_pause_resume_remove(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old_db = runtime.db
+    runtime.db = db
+    try:
+        async def run():
+            await box.execute(
+                "schedule_task",
+                {"when": "in 2h", "prompt": "daily check", "channel": "C_HERE"},
+                ctx,
+            )
+            listed = json.loads(
+                await box.execute("manage_scheduled_tasks", {"action": "list"}, ctx)
+            )
+            assert len(listed) == 1 and listed[0]["prompt"] == "daily check"
+            task_id = listed[0]["id"]
+            paused = await box.execute(
+                "manage_scheduled_tasks",
+                {"action": "pause", "task_id": task_id},
+                ctx,
+            )
+            assert f"`#{task_id}` is paused" in paused
+            assert db.scheduled_task(task_id)["enabled"] == 0
+            resumed = await box.execute(
+                "manage_scheduled_tasks",
+                {"action": "resume", "task_id": task_id},
+                ctx,
+            )
+            assert f"`#{task_id}` is resumed" in resumed
+            removed = await box.execute(
+                "manage_scheduled_tasks",
+                {"action": "remove", "task_id": task_id},
+                ctx,
+            )
+            assert f"removed scheduled task `#{task_id}`" in removed
+            missing = await box.execute(
+                "manage_scheduled_tasks",
+                {"action": "pause", "task_id": task_id},
+                ctx,
+            )
+            assert "no scheduled task" in missing
+
+        asyncio.run(run())
+    finally:
+        runtime.db = old_db
+        db.close()
+
+
 def test_manage_anchors_list_propose_and_remove(tmp_path):
     db = _db(tmp_path)
     ctx = _ctx(db)

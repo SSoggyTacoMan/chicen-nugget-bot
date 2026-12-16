@@ -163,6 +163,10 @@ def approval_reason(
         if action not in {"list", "status"}:
             return f"change channel anchors ({action})"
         return None
+    if name == "manage_scheduled_tasks":
+        if action in {"pause", "resume", "remove"}:
+            return f"change scheduled AI tasks ({action})"
+        return None
     if name == "mac_control":
         if action in {"run", "applescript", "open", "notify", "lock", "sleep", "say"}:
             return f"control the Mac ({action})"
@@ -400,6 +404,11 @@ def _summary(name: str, args: dict[str, Any]) -> str:
         return (
             f"{args.get('action') or 'manage'} anchor "
             f"{args.get('channel') or args.get('proposal_id') or ''}"
+        ).strip()
+    if name == "manage_scheduled_tasks":
+        return (
+            f"{args.get('action') or 'manage'} scheduled task "
+            f"{args.get('task_id') or ''}"
         ).strip()
     return name
 

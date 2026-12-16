@@ -1347,6 +1347,7 @@ class Toolbox:
             "spawn_reminder_button",
             "manage_bookmarks",
             "manage_faq",
+            "manage_scheduled_tasks",
             "manage_anchors",
             "manage_help_channels",
             "manage_snippet",
@@ -2213,6 +2214,19 @@ class Toolbox:
                     },
                 },
                 ["reminder", "when"],
+            ),
+            tool(
+                "manage_scheduled_tasks",
+                "List, pause, resume, or remove scheduled AI tasks created with schedule_task or `/nugget task`. Owner only; changes ask for approval.",
+                {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "pause", "resume", "remove"],
+                        "description": "Action to perform.",
+                    },
+                    "task_id": {"type": "integer", "description": "Scheduled task id for pause/resume/remove."},
+                },
+                ["action"],
             ),
             tool(
                 "manage_anchors",
@@ -5998,6 +6012,47 @@ class Toolbox:
             f"spawned a reminder button ({escape_mrkdwn(when_text)}) in {loc} "
             f"(ts {result.get('ts')})."
         )
+
+    async def _tool_manage_scheduled_tasks(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> str:
+        if not _need_owner_only(ctx):
+            return _error("only the owner can manage scheduled AI tasks")
+        action = str(args.get("action") or "list").strip().lower()
+        if action not in {"list", "pause", "resume", "remove"}:
+            return _error("action must be list, pause, resume, or remove")
+        db = runtime.db or ctx.db
+        if db is None:
+            return _error("the database isn't ready")
+        if action == "list":
+            rows = db.scheduled_tasks(ctx.user_id)
+            return _json(
+                [
+                    {
+                        "id": row.get("id"),
+                        "channel_id": row.get("channel_id"),
+                        "thread_ts": row.get("thread_ts"),
+                        "prompt": row.get("prompt") or "",
+                        "recurrence": row.get("recurrence"),
+                        "next_run": row.get("next_run"),
+                        "enabled": bool(row.get("enabled")),
+                        "last_result": row.get("last_result") or "",
+                    }
+                    for row in rows
+                ]
+            )
+        try:
+            task_id = int(args.get("task_id"))
+        except (TypeError, ValueError):
+            return _error(f"task_id is required to {action} a scheduled task")
+        task = db.scheduled_task(task_id)
+        if task is None or task.get("user_id") != ctx.user_id:
+            return _error(f"no scheduled task `#{task_id}`")
+        if action == "remove":
+            db.delete_scheduled_task(task_id, ctx.user_id)
+            return f"removed scheduled task `#{task_id}`."
+        db.set_scheduled_task_enabled(task_id, action == "resume")
+        return f"scheduled task `#{task_id}` is {'resumed' if action == 'resume' else 'paused'}."
 
     async def _tool_manage_anchors(
         self, args: dict[str, Any], ctx: ToolContext
