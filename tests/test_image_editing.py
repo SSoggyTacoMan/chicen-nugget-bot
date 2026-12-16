@@ -5,6 +5,7 @@ import io
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from PIL import Image
 
 from bot.ai.gate import SafetyVerdict
@@ -387,3 +388,166 @@ def test_generate_image_provider_error_does_not_echo_response_body():
         )
     assert "RAW PROVIDER RESPONSE BODY" not in out
     assert "image generation failed" in out
+
+
+def test_generate_image_file_lookup_falls_back_to_other_clients():
+    source = _png(size=(16, 16), color=(7, 8, 9, 255))
+    bot_client = AsyncMock()
+    bot_client.files_info = AsyncMock(side_effect=RuntimeError("missing_scope"))
+    ctx = _ctx(bot_client=bot_client)
+    ctx.client.files_info = AsyncMock(
+        return_value={
+            "file": {
+                "id": "F0123ABCD",
+                "name": "pfp.png",
+                "mimetype": "image/png",
+                "size": len(source),
+                "url_private_download": (
+                    "https://files.slack.com/files-pri/T1-F0123ABCD/download/pfp.png"
+                ),
+                "channels": ["C_HERE"],
+            }
+        }
+    )
+    with patch(
+        "bot.ai.tools._download_capped",
+        new=AsyncMock(return_value=(200, source, {})),
+    ):
+        out, calls = _run_tool(
+            {"prompt": "edit", "reference_images": ["F0123ABCD"]}, ctx
+        )
+    assert "successfully edited" in out
+    bot_client.files_info.assert_awaited_once_with(file="F0123ABCD")
+    ctx.client.files_info.assert_awaited_once_with(file="F0123ABCD")
+    assert calls[0][2] == [(source, "image/png")]
+
+
+def test_generate_image_download_retries_cookie_after_non_image_response():
+    source = _png(size=(16, 16), color=(2, 3, 4, 255))
+    ctx = _ctx()
+    ctx.settings.slack_user_cookie = None
+    ctx.settings.slack_web_cookie = "web-cookie"
+    ctx.client.files_info = AsyncMock(
+        return_value={
+            "file": {
+                "id": "F0123ABCD",
+                "name": "pfp.png",
+                "mimetype": "image/png",
+                "size": len(source),
+                "url_private_download": (
+                    "https://files.slack.com/files-pri/T1-F0123ABCD/download/pfp.png"
+                ),
+                "channels": ["C_HERE"],
+            }
+        }
+    )
+    download = AsyncMock(
+        side_effect=[(200, b"<html>login</html>", {}), (200, source, {})]
+    )
+    with patch("bot.ai.tools._download_capped", new=download):
+        out, calls = _run_tool(
+            {"prompt": "edit", "reference_images": ["F0123ABCD"]}, ctx
+        )
+    assert "successfully edited" in out
+    assert download.await_count == 2
+    assert download.await_args_list[0].kwargs["headers"] == {
+        "Authorization": "Bearer xoxb-test"
+    }
+    assert download.await_args_list[1].kwargs["headers"] == {
+        "Cookie": "d=web-cookie"
+    }
+    assert calls[0][2] == [(source, "image/png")]
+
+
+def test_generate_image_user_cookie_takes_precedence_over_web_cookie():
+    source = _png(size=(8, 8))
+    ctx = _ctx()
+    ctx.settings.slack_user_cookie = "user-cookie"
+    ctx.settings.slack_web_cookie = "web-cookie"
+    download = AsyncMock(
+        side_effect=[(200, b"<html>login</html>", {}), (200, source, {})]
+    )
+    with patch("bot.ai.tools._download_capped", new=download):
+        box = Toolbox(ctx.settings)
+        asyncio.run(
+            box._download_reference_slack_file(
+                {
+                    "name": "x.png",
+                    "url_private_download": "https://files.slack.com/files-pri/T1-F1/download/x.png",
+                },
+                ctx,
+            )
+        )
+    assert download.await_args_list[1].kwargs["headers"] == {
+        "Cookie": "d=user-cookie"
+    }
+
+
+def test_generate_image_reports_format_error_after_all_auth_attempts():
+    ctx = _ctx()
+    ctx.settings.slack_user_cookie = None
+    ctx.settings.slack_web_cookie = "web-cookie"
+    download = AsyncMock(
+        side_effect=[(200, b"<html>", {}), (200, b"<html>", {})]
+    )
+    with patch("bot.ai.tools._download_capped", new=download):
+        box = Toolbox(ctx.settings)
+        with pytest.raises(ValueError, match="isn't a png"):
+            asyncio.run(
+                box._download_reference_slack_file(
+                    {
+                        "name": "notes.png",
+                        "url_private_download": "https://files.slack.com/files-pri/T1-F1/download/notes.png",
+                    },
+                    ctx,
+                )
+            )
+    assert download.await_count == 2
+
+
+def test_generate_image_paginates_thread_replies_for_attached_image():
+    image = _png(size=(16, 16), color=(9, 8, 7, 255))
+    ctx = _ctx(message_ts="2.0", thread_ts="1.0")
+    ctx.client.conversations_history = AsyncMock(
+        side_effect=lambda **kwargs: {
+            "messages": [{"ts": kwargs.get("latest"), "text": "no image here"}]
+        }
+    )
+    ctx.client.conversations_replies = AsyncMock(
+        side_effect=[
+            {
+                "messages": [{"ts": "1.5", "text": "still no image"}],
+                "response_metadata": {"next_cursor": "page2"},
+            },
+            {
+                "messages": [
+                    {
+                        "ts": "1.2",
+                        "bot_id": "B_BOT",
+                        "files": [
+                            {
+                                "id": "F0PAGE2",
+                                "name": "image.png",
+                                "mimetype": "image/png",
+                                "size": len(image),
+                                "url_private_download": (
+                                    "https://files.slack.com/files-pri/T1-F0PAGE2/download/image.png"
+                                ),
+                            }
+                        ],
+                    }
+                ]
+            },
+        ]
+    )
+    with patch(
+        "bot.ai.tools._download_capped",
+        new=AsyncMock(return_value=(200, image, {})),
+    ):
+        out, calls = _run_tool(
+            {"prompt": "edit", "reference_images": ["attached"]}, ctx
+        )
+    assert "successfully edited" in out
+    assert ctx.client.conversations_replies.await_count == 2
+    assert ctx.client.conversations_replies.await_args_list[1].kwargs["cursor"] == "page2"
+    assert calls[0][2] == [(image, "image/png")]

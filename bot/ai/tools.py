@@ -5022,7 +5022,11 @@ class Toolbox:
         token = str(getattr(ctx.settings, "slack_bot_token", "") or "")
         if not token:
             token = str(getattr(ctx.client, "token", "") or "")
-        cookie = getattr(ctx.settings, "slack_user_cookie", None)
+        cookie = getattr(ctx.settings, "slack_user_cookie", None) or getattr(
+            ctx.settings, "slack_web_cookie", None
+        )
+        last_error = ""
+        label = str(file.get("name") or "that Slack image")
         async with httpx.AsyncClient(
             timeout=20,
             follow_redirects=True,
@@ -5034,61 +5038,75 @@ class Toolbox:
                         http, url, limit, headers=headers
                     )
                 except Exception as exc:  # noqa: BLE001
+                    last_error = redact_error(str(exc), 160)
                     logger.warning(
-                        "reference image download failed: %s",
-                        redact_error(str(exc), 160),
+                        "reference image download failed: %s", last_error
                     )
                     continue
                 if status == 200 and content is None:
                     raise ValueError("that image is too large to edit (max 8MB)")
                 if status != 200 or not content:
+                    last_error = f"HTTP {status}"
                     continue
-                label = str(file.get("name") or "that Slack image")
                 mime = _sniff_image_mime(content)
                 if mime is None and allow_svg and image_overlay.looks_like_svg(content):
                     try:
                         image_overlay.validate_svg(content)
                     except image_overlay.OverlayError as exc:
-                        raise ValueError(str(exc)) from exc
+                        last_error = str(exc)
+                        continue
                     return content, "image/svg+xml"
                 if mime is None:
-                    raise ValueError(
+                    # Could be Slack's HTML login page for this auth attempt;
+                    # try the next credential (for example the cookie) first.
+                    last_error = (
                         f"{label} isn't a png, jpeg, gif, webp"
                         + (" or svg" if allow_svg else "")
                         + " image"
                     )
+                    continue
                 return content, mime
-        raise ValueError("couldn't download that Slack image")
+        raise ValueError(last_error or "couldn't download that Slack image")
 
     async def _reference_from_slack_file(
         self, file_id: str, ctx: ToolContext, *, allow_svg: bool = False
     ) -> tuple[bytes, str]:
-        client = ctx.bot_client or ctx.client
-        try:
-            response = await client.files_info(file=file_id)
-        except Exception as exc:  # noqa: BLE001
-            raise ValueError(
-                f"couldn't look up Slack file {file_id}: {redact_error(str(exc), 160)}"
-            ) from exc
-        file = response.get("file") if hasattr(response, "get") else None
-        if not isinstance(file, dict):
-            raise ValueError(f"couldn't find Slack file {file_id}")
-        channels: set[str] = set()
-        for key in ("channels", "groups", "ims", "mpims"):
-            channels.update(
-                item for item in (file.get(key) or []) if isinstance(item, str)
+        clients: list[Any] = []
+        for candidate in (ctx.bot_client, ctx.client, ctx.user_client):
+            if candidate is not None and candidate not in clients:
+                clients.append(candidate)
+        last_error = ""
+        verification_error = ""
+        for client in clients:
+            try:
+                response = await client.files_info(file=file_id)
+            except Exception as exc:  # noqa: BLE001
+                last_error = f"couldn't look up Slack file {file_id}: {redact_error(str(exc), 160)}"
+                continue
+            file = response.get("file") if hasattr(response, "get") else None
+            if not isinstance(file, dict):
+                last_error = f"couldn't find Slack file {file_id}"
+                continue
+            channels: set[str] = set()
+            for key in ("channels", "groups", "ims", "mpims"):
+                channels.update(
+                    item for item in (file.get(key) or []) if isinstance(item, str)
+                )
+            if not ctx.channel_id or ctx.channel_id not in channels:
+                verification_error = (
+                    "that Slack file isn't shared in this conversation, or its channel "
+                    "couldn't be verified"
+                )
+                continue
+            mimetype = str(file.get("mimetype") or "")
+            if mimetype and not mimetype.startswith("image/"):
+                raise ValueError("that Slack file isn't an image")
+            return await self._download_reference_slack_file(
+                file, ctx, allow_svg=allow_svg
             )
-        if not ctx.channel_id or ctx.channel_id not in channels:
-            raise ValueError(
-                "that Slack file isn't shared in this conversation, or its channel "
-                "couldn't be verified"
-            )
-        mimetype = str(file.get("mimetype") or "")
-        if mimetype and not mimetype.startswith("image/"):
-            raise ValueError("that Slack file isn't an image")
-        return await self._download_reference_slack_file(
-            file, ctx, allow_svg=allow_svg
-        )
+        if verification_error:
+            raise ValueError(verification_error)
+        raise ValueError(last_error or f"couldn't find Slack file {file_id}")
 
     async def _reference_from_avatar(
         self, query: str, ctx: ToolContext, *, allow_svg: bool = False
@@ -5196,28 +5214,45 @@ class Toolbox:
                     break
         if not files and ctx.thread_ts:
             for client in clients:
-                try:
-                    result = await client.conversations_replies(
-                        channel=channel, ts=ctx.thread_ts, limit=200
-                    )
-                except Exception:  # noqa: BLE001
-                    continue
-                raw_messages = (
-                    result.get("messages") if hasattr(result, "get") else []
-                )
-                messages = (
-                    [message for message in raw_messages if isinstance(message, dict)]
-                    if isinstance(raw_messages, list)
-                    else []
-                )
-                for message in reversed(messages):
-                    found = self._image_files_on_message(
-                        message, allow_svg=allow_svg
-                    )
-                    if found:
-                        files = found
+                cursor: str | None = None
+                seen_cursors: set[str] = set()
+                scanned = 0
+                while scanned < 2000:
+                    kwargs: dict[str, Any] = {
+                        "channel": channel,
+                        "ts": ctx.thread_ts,
+                        "limit": 200,
+                    }
+                    if cursor:
+                        kwargs["cursor"] = cursor
+                    try:
+                        result = await client.conversations_replies(**kwargs)
+                    except Exception:  # noqa: BLE001
                         break
-                if files or messages:
+                    raw_messages = (
+                        result.get("messages") if hasattr(result, "get") else []
+                    )
+                    messages = (
+                        [message for message in raw_messages if isinstance(message, dict)]
+                        if isinstance(raw_messages, list)
+                        else []
+                    )
+                    scanned += len(messages)
+                    for message in reversed(messages):
+                        found = self._image_files_on_message(
+                            message, allow_svg=allow_svg
+                        )
+                        if found:
+                            files = found
+                            break
+                    if files:
+                        break
+                    next_cursor = ((result.get("response_metadata") or {}).get("next_cursor")) if hasattr(result, "get") else None
+                    if not next_cursor or next_cursor in seen_cursors:
+                        break
+                    seen_cursors.add(next_cursor)
+                    cursor = str(next_cursor)
+                if files:
                     break
         if not files:
             raise ValueError(
