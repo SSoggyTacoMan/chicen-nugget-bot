@@ -72,7 +72,7 @@ from bot.api_keys import (
 from bot.boi_delivery import boi_customization
 from bot.config import Settings
 from bot.db import Database
-from bot.features import ai_tasks
+from bot.features import ai_tasks, spawn
 from bot.features.nuggets import EIGHT_BALL_ANSWERS, random_fact
 from bot.features.stats import (
     collect_system_diagnostics,
@@ -89,9 +89,12 @@ from bot.slack_api import (
     _looks_like_html,
     _sniff_image_mime,
     all_channels,
+    all_usergroups,
     all_users,
     app_manage_url,
     channel_info,
+    ensure_usergroup_member,
+    ensure_usergroup_not_member,
     error_code,
     granted_scopes,
     is_private_host,
@@ -102,10 +105,12 @@ from bot.slack_api import (
     slack_host_filter,
     user_display,
     user_info,
+    usergroup_members,
 )
 from bot.utils import dice
 from bot.utils.proc import communicate_capped, make_child_limits
 from bot.utils.text import (
+    check_http_url,
     disarm_broadcasts,
     escape_mrkdwn,
     extract_id,
@@ -1280,6 +1285,18 @@ class Toolbox:
     DEFERRED_TOOLS: frozenset[str] = frozenset(
         {
             "manage_channel",
+            "spawn_group_button",
+            "spawn_poll",
+            "spawn_signup",
+            "spawn_link_button",
+            "spawn_info_button",
+            "spawn_access_button",
+            "spawn_invite_button",
+            "spawn_reminder_button",
+            "manage_bookmarks",
+            "manage_snippet",
+            "spawn_checkin",
+            "manage_usergroups",
             "canvas_read",
             "canvas_create",
             "canvas_edit",
@@ -2045,6 +2062,347 @@ class Toolbox:
                     },
                 },
                 ["channel", "text"],
+            ),
+            tool(
+                "spawn_group_button",
+                "Spawn a button message in a channel (root/top-level by default) that adds or removes the person who clicks it from a Slack ping group (usergroup), e.g. 'spawn a button here to join @slack-ping-group'. Keep the original message usable by everyone; clicks reply privately. Owner/admin only. This asks for approval.",
+                {
+                    "group": {
+                        "type": "string",
+                        "description": "Ping group name, @handle, mention, or S id. Omit to use the configured ping group (or the only one).",
+                    },
+                    "text": {
+                        "type": "string",
+                        "description": "Optional message text shown above the buttons.",
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["join", "leave", "panel"],
+                        "description": "join (default), leave, or panel (both join and leave buttons).",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Channel id, #name, or 'here' (default: this channel).",
+                    },
+                    "thread": {
+                        "type": "boolean",
+                        "description": "Reply in the current thread instead of posting at the channel root. Default false.",
+                    },
+                    "thread_ts": {
+                        "type": "string",
+                        "description": "Optional explicit parent message timestamp.",
+                    },
+                },
+                [],
+            ),
+            tool(
+                "spawn_signup",
+                "Spawn a sign-up / RSVP button message in a channel (root/top-level by default): people click to join, the message updates live with who signed up, optional capacity caps spots, and anyone can leave. e.g. 'spawn a button here to sign up for game night'. Owner/admin only. This asks for approval.",
+                {
+                    "title": {"type": "string", "description": "What people are signing up for."},
+                    "description": {
+                        "type": "string",
+                        "description": "Optional extra details shown under the title.",
+                    },
+                    "capacity": {
+                        "type": "integer",
+                        "description": "Optional max number of signups (1-1000).",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Channel id, #name, or 'here' (default: this channel).",
+                    },
+                    "thread": {
+                        "type": "boolean",
+                        "description": "Reply in the current thread instead of posting at the channel root. Default false.",
+                    },
+                    "thread_ts": {
+                        "type": "string",
+                        "description": "Optional explicit parent message timestamp.",
+                    },
+                },
+                ["title"],
+            ),
+            tool(
+                "spawn_reminder_button",
+                "Spawn a button that sets a private DM reminder for whoever presses it, e.g. 'spawn a button here that reminds people to submit the form in 24h'. The when value is parsed when clicked (e.g. 'in 24h', 'tomorrow 09:00'). Owner/admin only. This asks for approval.",
+                {
+                    "reminder": {
+                        "type": "string",
+                        "description": "Reminder text sent in the DM (max 1000 chars).",
+                    },
+                    "when": {
+                        "type": "string",
+                        "description": "Delay/time from the click, e.g. 'in 24h', 'in 2h', 'tomorrow 09:00'.",
+                    },
+                    "label": {
+                        "type": "string",
+                        "description": "Optional button label (default 'remind me').",
+                    },
+                    "text": {
+                        "type": "string",
+                        "description": "Optional message text shown above the button.",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Channel id, #name, or 'here' (default: this channel).",
+                    },
+                    "thread": {
+                        "type": "boolean",
+                        "description": "Reply in the current thread instead of posting at the channel root. Default false.",
+                    },
+                    "thread_ts": {
+                        "type": "string",
+                        "description": "Optional explicit parent message timestamp.",
+                    },
+                },
+                ["reminder", "when"],
+            ),
+            tool(
+                "manage_snippet",
+                "Manage workspace snippets (canned `?name` replies): list, add or update one, or remove one. e.g. 'add a snippet called rules that replies ...'. Body supports the user and channel placeholders. Owner/admin only; changes ask for approval.",
+                {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "add", "remove"],
+                        "description": "Action to perform.",
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "Snippet name without the question mark, e.g. rules.",
+                    },
+                    "body": {
+                        "type": "string",
+                        "description": "Reply body for add. Max 3000 chars; supports {user} and {channel} placeholders.",
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "Optional filter for list on name/body.",
+                    },
+                },
+                ["action"],
+            ),
+            tool(
+                "manage_bookmarks",
+                "Manage channel bookmarks: list, add a link bookmark to a channel, or remove one by id/title. e.g. 'add a bookmark here for the handbook'. Owner/admin only; changes ask for approval and the app needs the bookmarks scopes (reinstall after adding them).",
+                {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "add", "remove"],
+                        "description": "Action to perform.",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Channel id, #name, or 'here' (default: this channel).",
+                    },
+                    "title": {"type": "string", "description": "Bookmark title for add."},
+                    "link": {"type": "string", "description": "http(s) URL for add."},
+                    "emoji": {
+                        "type": "string",
+                        "description": "Optional emoji shortcode for add, e.g. :link: or :books:.",
+                    },
+                    "bookmark_id": {
+                        "type": "string",
+                        "description": "Bookmark id (or exact title) to remove.",
+                    },
+                },
+                ["action"],
+            ),
+            tool(
+                "spawn_invite_button",
+                "Spawn a button that adds whoever presses it to a target Slack channel (great for private channels), e.g. 'spawn a button here that adds people to #vip'. Owner/admin only. This asks for approval.",
+                {
+                    "target_channel": {
+                        "type": "string",
+                        "description": "The channel people get added to when they press the button (#name or id).",
+                    },
+                    "label": {
+                        "type": "string",
+                        "description": "Optional button label (default 'join #channel').",
+                    },
+                    "text": {
+                        "type": "string",
+                        "description": "Optional message text shown above the button.",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Where to post the button: channel id, #name, or 'here' (default: this channel).",
+                    },
+                    "thread": {
+                        "type": "boolean",
+                        "description": "Reply in the current thread instead of posting at the channel root. Default false.",
+                    },
+                    "thread_ts": {
+                        "type": "string",
+                        "description": "Optional explicit parent message timestamp.",
+                    },
+                },
+                ["target_channel"],
+            ),
+            tool(
+                "spawn_access_button",
+                "Spawn a tier-2 access request button/panel in a channel (root/top-level by default). Pressing it opens the access request modal. e.g. 'spawn a button here to request tier 2 access'. Owner/admin only; requires tier 2 access to be configured. This asks for approval.",
+                {
+                    "text": {
+                        "type": "string",
+                        "description": "Optional message text above the request button.",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Channel id, #name, or 'here' (default: this channel).",
+                    },
+                    "thread": {
+                        "type": "boolean",
+                        "description": "Reply in the current thread instead of posting at the channel root. Default false.",
+                    },
+                    "thread_ts": {
+                        "type": "string",
+                        "description": "Optional explicit parent message timestamp.",
+                    },
+                },
+                [],
+            ),
+            tool(
+                "spawn_info_button",
+                "Spawn a button that privately DMs the person who presses it a block of text, e.g. 'spawn a button here that DMs people the rules'. If the info lives in a snippet, read it first with get_snippet and pass its body here so the exact text is approved. Optional text above the button. Owner/admin only. This asks for approval.",
+                {
+                    "label": {"type": "string", "description": "Short button label, e.g. 'DM me the rules'."},
+                    "body": {
+                        "type": "string",
+                        "description": "Exact text to DM when pressed (max 4000 chars). Supports the user and channel placeholders.",
+                    },
+                    "text": {
+                        "type": "string",
+                        "description": "Optional message text shown above the button.",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Channel id, #name, or 'here' (default: this channel).",
+                    },
+                    "thread": {
+                        "type": "boolean",
+                        "description": "Reply in the current thread instead of posting at the channel root. Default false.",
+                    },
+                    "thread_ts": {
+                        "type": "string",
+                        "description": "Optional explicit parent message timestamp.",
+                    },
+                },
+                ["label", "body"],
+            ),
+            tool(
+                "spawn_link_button",
+                "Spawn a message with a link button that opens an https URL, e.g. 'spawn a button here that opens the handbook'. Optionally includes text above the button. Owner/admin only. This asks for approval.",
+                {
+                    "url": {"type": "string", "description": "https URL the button opens."},
+                    "label": {
+                        "type": "string",
+                        "description": "Short button label, e.g. 'open the handbook'.",
+                    },
+                    "text": {
+                        "type": "string",
+                        "description": "Optional message text shown above the button.",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Channel id, #name, or 'here' (default: this channel).",
+                    },
+                    "thread": {
+                        "type": "boolean",
+                        "description": "Reply in the current thread instead of posting at the channel root. Default false.",
+                    },
+                    "thread_ts": {
+                        "type": "string",
+                        "description": "Optional explicit parent message timestamp.",
+                    },
+                },
+                ["url", "label"],
+            ),
+            tool(
+                "spawn_checkin",
+                "Spawn an acknowledgement / check-in button message in a channel (root/top-level by default): people press it to mark themselves present or done, pressing again undoes it, and the message updates live with who checked in. e.g. 'spawn a button here for everyone to check in when they finish'. Owner/admin only. This asks for approval.",
+                {
+                    "title": {"type": "string", "description": "What people are checking in for."},
+                    "description": {
+                        "type": "string",
+                        "description": "Optional extra details shown under the title.",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Channel id, #name, or 'here' (default: this channel).",
+                    },
+                    "thread": {
+                        "type": "boolean",
+                        "description": "Reply in the current thread instead of posting at the channel root. Default false.",
+                    },
+                    "thread_ts": {
+                        "type": "string",
+                        "description": "Optional explicit parent message timestamp.",
+                    },
+                },
+                ["title"],
+            ),
+            tool(
+                "manage_usergroups",
+                "Manage Slack ping groups (usergroups): list, show members, create, update/rename, add or remove a member, or delete/disable a group. Use after 'spawn_group_button' if someone asks for a new ping group or to change who is in one. Owner/admin only; changes ask for approval.",
+                {
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "list",
+                            "members",
+                            "create",
+                            "update",
+                            "add_member",
+                            "remove_member",
+                            "delete",
+                        ],
+                        "description": "Action to perform.",
+                    },
+                    "group": {
+                        "type": "string",
+                        "description": "Ping group name, @handle, mention, or S id. Required except for list/create.",
+                    },
+                    "name": {"type": "string", "description": "Display name for create/update."},
+                    "handle": {
+                        "type": "string",
+                        "description": "Optional @handle for create/update, e.g. @events.",
+                    },
+                    "description": {
+                        "type": "string",
+                        "description": "Optional description for create/update.",
+                    },
+                    "user": {
+                        "type": "string",
+                        "description": "User id, @name, display name, or email for add_member/remove_member.",
+                    },
+                },
+                ["action"],
+            ),
+            tool(
+                "spawn_poll",
+                "Spawn a button poll in a channel (root/top-level by default) that anyone can vote on and change their vote. e.g. 'spawn a poll here: pizza or tacos?'. Owner/admin only. This asks for approval.",
+                {
+                    "question": {"type": "string", "description": "Poll question."},
+                    "options": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "2-10 answer options.",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Channel id, #name, or 'here' (default: this channel).",
+                    },
+                    "thread": {
+                        "type": "boolean",
+                        "description": "Reply in the current thread instead of posting at the channel root. Default false.",
+                    },
+                    "thread_ts": {
+                        "type": "string",
+                        "description": "Optional explicit parent message timestamp.",
+                    },
+                },
+                ["question", "options"],
             ),
             tool(
                 "slack_status",
@@ -4949,6 +5307,860 @@ class Toolbox:
         return (
             f"forgot: {', '.join(deleted_items)}.{suffix} "
             "do not repeat the forgotten text or topic in your reply."
+        )
+
+    async def _spawn_target(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> tuple[str | None, str | None, str | None]:
+        """Resolve where a spawned interactive message should land.
+
+        Default is the current channel at its root (top-level), even when the
+        request itself happened inside a thread. Pass ``thread=true`` to keep
+        the widget in the current thread, or an explicit ``thread_ts``.
+        """
+        raw_channel = str(args.get("channel") or "here").strip()
+        channel_id = await self._resolve_channel(ctx, raw_channel)
+        if not channel_id:
+            return None, None, f"could not resolve channel {raw_channel!r}"
+        thread_ts = str(args.get("thread_ts") or "").strip() or None
+        if thread_ts is None and bool(args.get("thread")):
+            thread_ts = ctx.thread_ts
+        return channel_id, thread_ts, None
+
+    async def _post_spawn_message(
+        self,
+        ctx: ToolContext,
+        channel_id: str,
+        text: str,
+        blocks: list[dict[str, Any]],
+        *,
+        thread_ts: str | None = None,
+    ) -> dict[str, Any] | None:
+        client = ctx.bot_client or ctx.client
+        if client is None:
+            return None
+        display = await boi_customization(client)
+        result = await post(
+            client,
+            channel_id,
+            text,
+            blocks=blocks,
+            thread_ts=thread_ts,
+            username=display.get("username"),
+            icon_url=display.get("icon_url"),
+        )
+        if result is None and display:
+            result = await post(
+                client, channel_id, text, blocks=blocks, thread_ts=thread_ts
+            )
+        return result
+
+    async def _tool_spawn_signup(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can spawn signups")
+        title = str(args.get("title") or "").strip()
+        if not title:
+            return _error("title is required")
+        description = str(args.get("description") or "").strip()
+        capacity: int | None = None
+        raw_capacity = args.get("capacity")
+        if raw_capacity is not None and str(raw_capacity).strip() != "":
+            try:
+                capacity = int(raw_capacity)
+            except (TypeError, ValueError):
+                return _error("capacity must be a whole number")
+            if capacity < 1 or capacity > 1000:
+                return _error("capacity must be between 1 and 1000")
+        channel_id, thread_ts, target_error = await self._spawn_target(args, ctx)
+        if target_error or not channel_id:
+            return _error(target_error or "could not resolve channel")
+        db = runtime.db or ctx.db
+        if db is None:
+            return _error("the database isn't ready")
+        signup_id = spawn.create_signup(
+            db,
+            channel_id=channel_id,
+            title=title,
+            description=description,
+            capacity=capacity,
+            created_by=ctx.user_id,
+        )
+        payload = spawn.signup_message(db, signup_id)
+        if payload is None:
+            db.delete_signup(signup_id)
+            return _error("could not create the signup")
+        text, blocks = payload
+        result = await self._post_spawn_message(
+            ctx, channel_id, text, blocks, thread_ts=thread_ts
+        )
+        if not result:
+            db.delete_signup(signup_id)
+            return _error(
+                "slack rejected the signup. make sure the bot is in that channel."
+            )
+        db.set_signup_message(signup_id, channel_id, str(result.get("ts") or ""))
+        loc = (
+            f"<#{channel_id}> (thread {thread_ts})"
+            if thread_ts
+            else f"<#{channel_id}>"
+        )
+        cap = f", cap {capacity}" if capacity else ""
+        return f"spawned signup `#{signup_id}` in {loc}{cap} (ts {result.get('ts')})."
+
+    async def _tool_spawn_reminder_button(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can spawn reminder buttons")
+        reminder = str(args.get("reminder") or "").strip()
+        when_text = str(args.get("when") or "").strip()
+        if not reminder:
+            return _error("reminder text is required")
+        if len(reminder) > 1000:
+            return _error("reminder text is too long (max 1000)")
+        if not when_text:
+            return _error("when is required")
+        if parse_when(when_text, tz=tzinfo(), require_rest=False) is None:
+            return _error(
+                f"could not understand the reminder timing {when_text!r}; "
+                "try 'in 24h' or 'tomorrow 09:00'"
+            )
+        label = str(args.get("label") or "").strip() or "remind me"
+        if len(label) > 75:
+            return _error("button label must be 75 characters or fewer")
+        channel_id, thread_ts, target_error = await self._spawn_target(args, ctx)
+        if target_error or not channel_id:
+            return _error(target_error or "could not resolve channel")
+        db = runtime.db or ctx.db
+        if db is None:
+            return _error("the database isn't ready")
+        button_id = spawn.create_reminder_button(
+            db,
+            when_text=when_text,
+            reminder_text=reminder,
+            created_by=ctx.user_id,
+        )
+        raw_text = str(args.get("text") or "").strip()
+        blocks: list[dict[str, Any]] = []
+        if raw_text:
+            formatted = disarm_broadcasts(format_mrkdwn(raw_text))
+            blocks.append(
+                {"type": "section", "text": {"type": "mrkdwn", "text": formatted[:2900]}}
+            )
+            fallback = formatted
+        else:
+            fallback = escape_mrkdwn(label)
+        blocks.extend(spawn.reminder_button_blocks(button_id, label))
+        result = await self._post_spawn_message(
+            ctx, channel_id, fallback, blocks, thread_ts=thread_ts
+        )
+        if not result:
+            db.delete_reminder_button(button_id)
+            return _error(
+                "slack rejected the message. make sure the bot is in that channel."
+            )
+        loc = (
+            f"<#{channel_id}> (thread {thread_ts})"
+            if thread_ts
+            else f"<#{channel_id}>"
+        )
+        return (
+            f"spawned a reminder button ({escape_mrkdwn(when_text)}) in {loc} "
+            f"(ts {result.get('ts')})."
+        )
+
+    async def _tool_manage_snippet(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can manage snippets")
+        from bot.features.snippets import MAX_BODY, normalize_name
+
+        action = str(args.get("action") or "list").strip().lower()
+        if action not in {"list", "add", "remove"}:
+            return _error("action must be list, add, or remove")
+        if action == "list":
+            rows = ctx.db.list_snippets(200)
+            query = str(args.get("query") or "").strip().lower()
+            if query:
+                rows = [
+                    row
+                    for row in rows
+                    if query in str(row.get("name") or "").lower()
+                    or query in str(row.get("body") or "").lower()
+                ]
+            return _json(
+                [
+                    {
+                        "name": row.get("name"),
+                        "body": row.get("body"),
+                        "uses": row.get("uses", 0),
+                        "updated_at": row.get("updated_at") or row.get("created_at"),
+                    }
+                    for row in rows
+                ]
+            )
+        raw_name = str(args.get("name") or "").strip()
+        name = normalize_name(raw_name)
+        if not name:
+            return _error(
+                "snippet name must be letters, numbers, - or _ (max 40), no leading ?"
+            )
+        if action == "remove":
+            if ctx.db.delete_snippet(name):
+                return f"removed snippet `?{name}`."
+            return _error(f"no snippet named `?{name}`")
+        body = str(args.get("body") or "").strip()
+        if not body:
+            return _error("body is required to add a snippet")
+        if len(body) > MAX_BODY:
+            return _error(f"snippet body is too long (max {MAX_BODY} chars)")
+        existing = ctx.db.snippet(name)
+        ctx.db.add_snippet(name, body, created_by=ctx.user_id)
+        verb = "updated" if existing else "added"
+        return f"{verb} snippet `?{name}` (trigger it with `?{name}` in a thread)."
+
+    async def _list_bookmarks(
+        self, client, channel_id: str
+    ) -> tuple[list[dict[str, Any]] | None, str | None]:
+        try:
+            response = await client.bookmarks_list(channel_id=channel_id)
+        except Exception as exc:  # noqa: BLE001
+            code = error_code(exc)
+            if code == "missing_scope":
+                return None, (
+                    "the app is missing the `bookmarks:read` scope; reinstall it "
+                    "from the manifest and try again"
+                )
+            if code in {"channel_not_found", "not_in_channel", "missing_channel"}:
+                return None, "i can't access that channel's bookmarks"
+            return None, f"could not list bookmarks: {redact_error(code, 120)}"
+        raw = response.get("bookmarks") if hasattr(response, "get") else None
+        return (
+            [item for item in raw if isinstance(item, dict)]
+            if isinstance(raw, list)
+            else [],
+            None,
+        )
+
+    async def _tool_manage_bookmarks(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can manage bookmarks")
+        action = str(args.get("action") or "list").strip().lower()
+        if action not in {"list", "add", "remove"}:
+            return _error("action must be list, add, or remove")
+        raw_channel = str(args.get("channel") or "here").strip()
+        channel_id = await self._resolve_channel(ctx, raw_channel)
+        if not channel_id:
+            return _error(f"could not resolve channel {raw_channel!r}")
+        client = ctx.bot_client or ctx.client
+        if client is None:
+            return _error("slack client not available")
+        if action == "list":
+            bookmarks, list_error = await self._list_bookmarks(client, channel_id)
+            if list_error:
+                return _error(list_error)
+            return _json(
+                [
+                    {
+                        "id": item.get("id"),
+                        "title": item.get("title"),
+                        "link": item.get("link"),
+                        "type": item.get("type"),
+                        "emoji": item.get("emoji") or "",
+                    }
+                    for item in (bookmarks or [])
+                ]
+            )
+        if action == "add":
+            title = str(args.get("title") or "").strip()
+            link = str(args.get("link") or "").strip()
+            if not title:
+                return _error("title is required")
+            if len(title) > 100:
+                return _error("bookmark title is too long (max 100)")
+            if not link:
+                return _error("link is required")
+            if len(link) > 2000:
+                return _error("bookmark link is too long (max 2000)")
+            url_error = check_http_url(link)
+            if url_error:
+                return _error(f"invalid bookmark link: {url_error}")
+            kwargs: dict[str, Any] = {
+                "channel_id": channel_id,
+                "title": title,
+                "type": "link",
+                "link": link,
+            }
+            emoji = str(args.get("emoji") or "").strip()
+            if emoji:
+                emoji = emoji.strip(":")
+                if emoji:
+                    kwargs["emoji"] = f":{emoji}:"
+            try:
+                response = await client.bookmarks_add(**kwargs)
+            except Exception as exc:  # noqa: BLE001
+                code = error_code(exc)
+                if code == "missing_scope":
+                    return _error(
+                        "the app is missing the `bookmarks:write` scope; reinstall "
+                        "it from the manifest and try again"
+                    )
+                return _error(
+                    f"could not add the bookmark: {redact_error(code, 120)}"
+                )
+            created = (
+                response.get("bookmark") if hasattr(response, "get") else None
+            )
+            created = created if isinstance(created, dict) else {}
+            suffix = f" (id {created.get('id')})" if created.get("id") else ""
+            return (
+                f"added bookmark {escape_mrkdwn(title)!r} to <#{channel_id}>{suffix}."
+            )
+        raw_bookmark = str(args.get("bookmark_id") or "").strip()
+        if not raw_bookmark:
+            return _error("bookmark_id (or exact title) is required")
+        bookmark_id = raw_bookmark
+        bookmarks, list_error = await self._list_bookmarks(client, channel_id)
+        if list_error:
+            return _error(list_error)
+        for item in bookmarks or []:
+            if str(item.get("id") or "") == raw_bookmark or str(
+                item.get("title") or ""
+            ).strip().lower() == raw_bookmark.lower():
+                bookmark_id = str(item.get("id") or raw_bookmark)
+                break
+        try:
+            await client.bookmarks_remove(
+                channel_id=channel_id, bookmark_id=bookmark_id
+            )
+        except Exception as exc:  # noqa: BLE001
+            code = error_code(exc)
+            if code == "missing_scope":
+                return _error(
+                    "the app is missing the `bookmarks:write` scope; reinstall it "
+                    "from the manifest and try again"
+                )
+            if code in {"bookmark_not_found", "not_found"}:
+                return _error(f"no bookmark matching {raw_bookmark!r} in <#{channel_id}>")
+            return _error(
+                f"could not remove the bookmark: {redact_error(code, 120)}"
+            )
+        return f"removed bookmark {escape_mrkdwn(raw_bookmark)!r} from <#{channel_id}>."
+
+    async def _tool_spawn_invite_button(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can spawn invite buttons")
+        raw_target = str(args.get("target_channel") or "").strip()
+        if not raw_target:
+            return _error("target_channel is required")
+        target_id = await self._resolve_channel(ctx, raw_target)
+        if not target_id:
+            return _error(f"could not resolve target channel {raw_target!r}")
+        if target_id.startswith("D"):
+            return _error("target_channel must be a channel, not a DM")
+        channel_id, thread_ts, target_error = await self._spawn_target(args, ctx)
+        if target_error or not channel_id:
+            return _error(target_error or "could not resolve channel")
+        info = await channel_info(
+            ctx.user_client or ctx.bot_client or ctx.client, target_id
+        )
+        if not info:
+            info = await channel_info(ctx.bot_client or ctx.client, target_id)
+        target_name = str((info or {}).get("name") or "").strip()
+        label = str(args.get("label") or "").strip()
+        if not label:
+            label = f"join #{target_name}" if target_name else "join channel"
+        if len(label) > 75:
+            return _error("button label must be 75 characters or fewer")
+        raw_text = str(args.get("text") or "").strip()
+        blocks: list[dict[str, Any]] = []
+        if raw_text:
+            formatted = disarm_broadcasts(format_mrkdwn(raw_text))
+            blocks.append(
+                {"type": "section", "text": {"type": "mrkdwn", "text": formatted[:2900]}}
+            )
+            fallback = formatted
+        else:
+            fallback = escape_mrkdwn(label)
+        blocks.extend(spawn.invite_button_blocks(label, target_id))
+        result = await self._post_spawn_message(
+            ctx, channel_id, fallback, blocks, thread_ts=thread_ts
+        )
+        if not result:
+            return _error(
+                "slack rejected the message. make sure the bot is in that channel."
+            )
+        loc = (
+            f"<#{channel_id}> (thread {thread_ts})"
+            if thread_ts
+            else f"<#{channel_id}>"
+        )
+        return (
+            f"spawned an invite button for <#{target_id}> in {loc} "
+            f"(ts {result.get('ts')})."
+        )
+
+    async def _tool_spawn_access_button(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can spawn access buttons")
+        from bot.features import access
+
+        if not access.access_enabled():
+            return _error(
+                "tier 2 access isn't set up yet; configure an access channel first "
+                "(/nugget setup channels or ACCESS_CHANNEL_ID)."
+            )
+        channel_id, thread_ts, target_error = await self._spawn_target(args, ctx)
+        if target_error or not channel_id:
+            return _error(target_error or "could not resolve channel")
+        raw_text = str(args.get("text") or "").strip()
+        intro = (
+            disarm_broadcasts(format_mrkdwn(raw_text)) if raw_text else None
+        )
+        blocks = access.panel_blocks(intro)
+        fallback = intro or "tier 2 access: hit the button to request it"
+        result = await self._post_spawn_message(
+            ctx, channel_id, fallback, blocks, thread_ts=thread_ts
+        )
+        if not result:
+            return _error(
+                "slack rejected the message. make sure the bot is in that channel."
+            )
+        loc = (
+            f"<#{channel_id}> (thread {thread_ts})"
+            if thread_ts
+            else f"<#{channel_id}>"
+        )
+        return f"spawned an access-request button in {loc} (ts {result.get('ts')})."
+
+    async def _tool_spawn_info_button(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can spawn buttons")
+        label = str(args.get("label") or "").strip()
+        body = str(args.get("body") or "").strip()
+        if not label:
+            return _error("label is required")
+        if len(label) > 75:
+            return _error("button label must be 75 characters or fewer")
+        if not body:
+            return _error("body text is required")
+        if len(body) > 4000:
+            return _error("body text is too long (max 4000)")
+        channel_id, thread_ts, target_error = await self._spawn_target(args, ctx)
+        if target_error or not channel_id:
+            return _error(target_error or "could not resolve channel")
+        db = runtime.db or ctx.db
+        info_id = spawn.create_info_button(
+            db,
+            body=body,
+            created_by=ctx.user_id,
+        )
+        raw_text = str(args.get("text") or "").strip()
+        blocks: list[dict[str, Any]] = []
+        if raw_text:
+            formatted = disarm_broadcasts(format_mrkdwn(raw_text))
+            blocks.append(
+                {"type": "section", "text": {"type": "mrkdwn", "text": formatted[:2900]}}
+            )
+            fallback = formatted
+        else:
+            fallback = escape_mrkdwn(label)
+        blocks.extend(spawn.info_button_blocks(info_id, label))
+        result = await self._post_spawn_message(
+            ctx, channel_id, fallback, blocks, thread_ts=thread_ts
+        )
+        if not result:
+            db.delete_info_button(info_id)
+            return _error(
+                "slack rejected the message. make sure the bot is in that channel."
+            )
+        loc = (
+            f"<#{channel_id}> (thread {thread_ts})"
+            if thread_ts
+            else f"<#{channel_id}>"
+        )
+        return (
+            f"spawned an info button {escape_mrkdwn(label)!r} in {loc} "
+            f"(ts {result.get('ts')})."
+        )
+
+    async def _tool_spawn_link_button(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can spawn buttons")
+        url = str(args.get("url") or "").strip()
+        label = str(args.get("label") or "").strip()
+        if not url:
+            return _error("url is required")
+        if len(url) > 2000:
+            return _error("that url is too long")
+        url_error = check_http_url(url, https_only=True)
+        if url_error:
+            return _error(f"invalid button url: {url_error}")
+        if not label:
+            return _error("label is required")
+        if len(label) > 75:
+            return _error("button label must be 75 characters or fewer")
+        channel_id, thread_ts, target_error = await self._spawn_target(args, ctx)
+        if target_error or not channel_id:
+            return _error(target_error or "could not resolve channel")
+        raw_text = str(args.get("text") or "").strip()
+        blocks: list[dict[str, Any]] = []
+        if raw_text:
+            formatted = disarm_broadcasts(format_mrkdwn(raw_text))
+            blocks.append(
+                {"type": "section", "text": {"type": "mrkdwn", "text": formatted[:2900]}}
+            )
+            fallback = formatted
+        else:
+            fallback = escape_mrkdwn(label)
+        blocks.extend(spawn.link_button_blocks(label, url))
+        result = await self._post_spawn_message(
+            ctx, channel_id, fallback, blocks, thread_ts=thread_ts
+        )
+        if not result:
+            return _error(
+                "slack rejected the message. make sure the bot is in that channel."
+            )
+        loc = (
+            f"<#{channel_id}> (thread {thread_ts})"
+            if thread_ts
+            else f"<#{channel_id}>"
+        )
+        return (
+            f"spawned a link button {escape_mrkdwn(label)!r} -> {escape_mrkdwn(url)} "
+            f"in {loc} (ts {result.get('ts')})."
+        )
+
+    async def _tool_spawn_checkin(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can spawn check-ins")
+        title = str(args.get("title") or "").strip()
+        if not title:
+            return _error("title is required")
+        description = str(args.get("description") or "").strip()
+        channel_id, thread_ts, target_error = await self._spawn_target(args, ctx)
+        if target_error or not channel_id:
+            return _error(target_error or "could not resolve channel")
+        db = runtime.db or ctx.db
+        if db is None:
+            return _error("the database isn't ready")
+        checkin_id = spawn.create_checkin(
+            db,
+            channel_id=channel_id,
+            title=title,
+            description=description,
+            created_by=ctx.user_id,
+        )
+        payload = spawn.checkin_message(db, checkin_id)
+        if payload is None:
+            db.delete_checkin(checkin_id)
+            return _error("could not create the check-in")
+        text, blocks = payload
+        result = await self._post_spawn_message(
+            ctx, channel_id, text, blocks, thread_ts=thread_ts
+        )
+        if not result:
+            db.delete_checkin(checkin_id)
+            return _error(
+                "slack rejected the check-in. make sure the bot is in that channel."
+            )
+        db.set_checkin_message(checkin_id, channel_id, str(result.get("ts") or ""))
+        loc = (
+            f"<#{channel_id}> (thread {thread_ts})"
+            if thread_ts
+            else f"<#{channel_id}>"
+        )
+        return f"spawned check-in `#{checkin_id}` in {loc} (ts {result.get('ts')})."
+
+    async def _tool_manage_usergroups(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can manage ping groups")
+        action = str(args.get("action") or "list").strip().lower()
+        if action not in {
+            "list",
+            "members",
+            "create",
+            "update",
+            "add_member",
+            "remove_member",
+            "delete",
+        }:
+            return _error(f"unknown action: {action}")
+        group_client = ctx.user_client or runtime.user_client
+        if group_client is None:
+            return _error(
+                "managing ping groups needs a user token with "
+                "`usergroups:read` and `usergroups:write`"
+            )
+        if action == "list":
+            groups = await all_usergroups(group_client)
+            if groups is None:
+                return _error(
+                    "couldn't list ping groups: the user token needs `usergroups:read`"
+                )
+            return _json(
+                [
+                    {
+                        "id": group.get("id"),
+                        "handle": group.get("handle"),
+                        "name": group.get("name"),
+                        "description": group.get("description") or "",
+                        "users_count": group.get("users_count"),
+                    }
+                    for group in groups
+                ]
+            )
+        if action == "create":
+            name = str(args.get("name") or "").strip()
+            if not name:
+                return _error("name is required to create a ping group")
+            handle = str(args.get("handle") or "").strip().lstrip("@").strip()
+            if handle and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,79}", handle.lower()):
+                return _error(
+                    "handle can only use lowercase letters, numbers, - and _"
+                )
+            kwargs: dict[str, Any] = {"name": name[:100]}
+            if handle:
+                kwargs["handle"] = handle.lower()
+            description = str(args.get("description") or "").strip()
+            if description:
+                kwargs["description"] = description[:500]
+            try:
+                response = await group_client.usergroups_create(**kwargs)
+            except Exception as exc:  # noqa: BLE001
+                code = error_code(exc)
+                if code == "missing_scope":
+                    return _error(
+                        "the user token is missing the `usergroups:write` scope"
+                    )
+                return _error(
+                    f"could not create the ping group: {redact_error(code, 120)}"
+                )
+            created = response.get("usergroup") if hasattr(response, "get") else None
+            created = created if isinstance(created, dict) else {}
+            label = spawn.group_label(created) if created else f"@{handle or name}"
+            return (
+                f"created ping group {escape_mrkdwn(label)}"
+                + (f" (`{inline_code(str(created.get('id')))}`)" if created.get("id") else "")
+                + "."
+            )
+        raw_group = str(args.get("group") or "").strip()
+        if not raw_group:
+            return _error("group is required")
+        group, group_error = await spawn.resolve_ping_group(group_client, raw_group)
+        if group is None:
+            return _error(group_error or "could not resolve ping group")
+        group_id = str(group.get("id") or "").strip()
+        label = spawn.group_label(group)
+        if action == "members":
+            members = await usergroup_members(group_client, group_id)
+            if members is None:
+                return _error(
+                    "couldn't list members: the user token needs `usergroups:read`"
+                )
+            return _json(
+                {
+                    "group": label,
+                    "id": group_id,
+                    "count": len(members),
+                    "members": members,
+                }
+            )
+        if action == "update":
+            fields: dict[str, Any] = {}
+            for key, limit in (("name", 100), ("description", 500)):
+                value = str(args.get(key) or "").strip()
+                if value:
+                    fields[key] = value[:limit]
+            handle = str(args.get("handle") or "").strip().lstrip("@").strip()
+            if handle:
+                if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,79}", handle.lower()):
+                    return _error(
+                        "handle can only use lowercase letters, numbers, - and _"
+                    )
+                fields["handle"] = handle.lower()
+            if not fields:
+                return _error("provide name, handle, or description to update")
+            try:
+                await group_client.usergroups_update(usergroup=group_id, **fields)
+            except Exception as exc:  # noqa: BLE001
+                code = error_code(exc)
+                if code == "missing_scope":
+                    return _error(
+                        "the user token is missing the `usergroups:write` scope"
+                    )
+                return _error(
+                    f"could not update the ping group: {redact_error(code, 120)}"
+                )
+            return f"updated ping group {escape_mrkdwn(label)}."
+        if action in {"add_member", "remove_member"}:
+            query = str(args.get("user") or "").strip()
+            if not query:
+                return _error("user is required")
+            user = await self._find_user(ctx, query)
+            if not user or not user.get("id"):
+                return _error(f"could not find a user matching {query!r}")
+            target_id = str(user.get("id"))
+            if action == "add_member":
+                result = await ensure_usergroup_member(
+                    group_client, group_id, target_id
+                )
+                if result == "added":
+                    return f"added <@{target_id}> to {escape_mrkdwn(label)}."
+                if result == "already":
+                    return f"<@{target_id}> is already in {escape_mrkdwn(label)}."
+                return _error(
+                    "couldn't add them: the user token may be missing `usergroups:write`"
+                )
+            result = await ensure_usergroup_not_member(
+                group_client, group_id, target_id
+            )
+            if result == "removed":
+                return f"removed <@{target_id}> from {escape_mrkdwn(label)}."
+            if result == "not_member":
+                return f"<@{target_id}> wasn't in {escape_mrkdwn(label)}."
+            return _error(
+                "couldn't remove them: the token may be missing `usergroups:write`, "
+                "or Slack refused to leave the ping group empty"
+            )
+        if action == "delete":
+            try:
+                await group_client.usergroups_disable(usergroup=group_id)
+            except Exception as exc:  # noqa: BLE001
+                code = error_code(exc)
+                if code == "missing_scope":
+                    return _error(
+                        "the user token is missing the `usergroups:write` scope"
+                    )
+                return _error(
+                    f"could not delete the ping group: {redact_error(code, 120)}"
+                )
+            return f"deleted ping group {escape_mrkdwn(label)}."
+
+    async def _tool_spawn_poll(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can spawn polls")
+        from bot.features import polls
+
+        question = str(args.get("question") or "").strip()
+        raw_options = args.get("options")
+        if isinstance(raw_options, str):
+            raw_options = [item for item in re.split(r"[|\n]+", raw_options) if item.strip()]
+        options: list[str] = []
+        if isinstance(raw_options, list):
+            for item in raw_options:
+                text = str(item).strip()
+                if text:
+                    options.append(text)
+        if not question:
+            return _error("question is required")
+        if len(options) < 2:
+            return _error("a poll needs at least 2 options")
+        if len(options) > 10:
+            return _error("a poll can have at most 10 options")
+        channel_id, thread_ts, target_error = await self._spawn_target(args, ctx)
+        if target_error or not channel_id:
+            return _error(target_error or "could not resolve channel")
+        if runtime.db is None:
+            return _error("the database isn't ready")
+        poll_id = polls.new_poll(question, options, ctx.user_id)
+        payload = polls.poll_message(poll_id)
+        if payload is None:
+            return _error("could not create the poll")
+        text, blocks = payload
+        result = await self._post_spawn_message(
+            ctx, channel_id, text, blocks, thread_ts=thread_ts
+        )
+        if not result:
+            runtime.db.close_poll(poll_id)
+            return _error(
+                "slack rejected the poll. make sure the bot is in that channel."
+            )
+        polls.bind_poll_channel(poll_id, channel_id, str(result.get("ts") or ""))
+        loc = (
+            f"<#{channel_id}> (thread {thread_ts})"
+            if thread_ts
+            else f"<#{channel_id}>"
+        )
+        return f"spawned poll `#{poll_id}` in {loc} (ts {result.get('ts')})."
+
+    async def _tool_spawn_group_button(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can spawn buttons")
+        mode = str(args.get("mode") or "join").strip().lower()
+        if mode not in {"join", "leave", "panel"}:
+            return _error("mode must be join, leave, or panel")
+        channel_id, thread_ts, target_error = await self._spawn_target(args, ctx)
+        if target_error or not channel_id:
+            return _error(target_error or "could not resolve channel")
+        group_client = ctx.user_client or runtime.user_client
+        if group_client is None:
+            return _error(
+                "managing ping groups needs a user token with "
+                "`usergroups:read` and `usergroups:write`"
+            )
+        default_id = None
+        if runtime.db is not None:
+            default_id = runtime.db.kv_get("config:usergroup_id")
+        if not default_id:
+            default_id = getattr(ctx.settings, "usergroup_id", None)
+        if not isinstance(default_id, str) or not default_id.strip():
+            default_id = None
+        group, group_error = await spawn.resolve_ping_group(
+            group_client,
+            str(args.get("group") or "").strip(),
+            default_id=default_id,
+        )
+        if group is None:
+            return _error(group_error or "could not resolve ping group")
+        group_id = str(group.get("id") or "").strip()
+        if not group_id:
+            return _error("that ping group has no id")
+        label = spawn.group_label(group)
+        if mode == "panel":
+            action_text = "join or leave the ping group"
+        elif mode == "leave":
+            action_text = "leave the ping group"
+        else:
+            action_text = "join the ping group"
+        raw_text = str(args.get("text") or "").strip()
+        display_text = raw_text or (
+            f"*{escape_mrkdwn(label)}* :bell:\npress below to {action_text}."
+        )
+        formatted = disarm_broadcasts(format_mrkdwn(display_text))
+        blocks = [
+            {"type": "section", "text": {"type": "mrkdwn", "text": formatted[:2900]}}
+        ] + spawn.group_button_blocks(group_id, mode=mode, label=label)
+        result = await self._post_spawn_message(
+            ctx, channel_id, formatted, blocks, thread_ts=thread_ts
+        )
+        if not result:
+            return _error(
+                "slack rejected the message. make sure the bot is in that channel."
+            )
+        loc = (
+            f"<#{channel_id}> (thread {thread_ts})"
+            if thread_ts
+            else f"<#{channel_id}>"
+        )
+        return (
+            f"spawned a {mode} button for {escape_mrkdwn(label)} in {loc} "
+            f"(ts {result.get('ts')})."
         )
 
     async def _tool_post_message(self, args: dict[str, Any], ctx: ToolContext) -> str:

@@ -709,6 +709,24 @@ async def all_users(client: AsyncWebClient) -> list[dict[str, Any]]:
     return users
 
 
+# usergroup membership updates are read-modify-write over the full member
+# list; serialize them so two quick button clicks can't drop one another.
+_USERGROUP_LOCK = asyncio.Lock()
+
+
+async def all_usergroups(client: AsyncWebClient) -> list[dict[str, Any]] | None:
+    """List workspace user groups (ping groups), or None when it fails."""
+    try:
+        response = await client.usergroups_list(include_disabled=False, include_count=True)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("usergroups_list failed: %s", error_code(exc))
+        return None
+    groups = response.get("usergroups") if hasattr(response, "get") else None
+    if not isinstance(groups, list):
+        return []
+    return [group for group in groups if isinstance(group, dict)]
+
+
 async def usergroup_members(client: AsyncWebClient, group_id: str) -> list[str] | None:
     try:
         response = await client.usergroups_users_list(usergroup=group_id)
@@ -719,35 +737,41 @@ async def usergroup_members(client: AsyncWebClient, group_id: str) -> list[str] 
 
 
 async def ensure_usergroup_member(client: AsyncWebClient, group_id: str, user_id: str) -> str:
-    members = await usergroup_members(client, group_id)
-    if members is None:
-        return "failed"
-    if user_id in members:
-        return "already"
-    try:
-        await client.usergroups_users_update(usergroup=group_id, users=",".join(members + [user_id]))
-        return "added"
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("usergroups_users_update failed: %s", error_code(exc))
-        return "failed"
+    async with _USERGROUP_LOCK:
+        members = await usergroup_members(client, group_id)
+        if members is None:
+            return "failed"
+        if user_id in members:
+            return "already"
+        try:
+            await client.usergroups_users_update(
+                usergroup=group_id, users=",".join(members + [user_id])
+            )
+            return "added"
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("usergroups_users_update failed: %s", error_code(exc))
+            return "failed"
 
 
 async def ensure_usergroup_not_member(client: AsyncWebClient, group_id: str, user_id: str) -> str:
-    members = await usergroup_members(client, group_id)
-    if members is None:
-        return "failed"
-    if user_id not in members:
-        return "not_member"
-    remaining = [member for member in members if member != user_id]
-    if not remaining:
-        logger.warning("refusing to empty usergroup %s", group_id)
-        return "failed"
-    try:
-        await client.usergroups_users_update(usergroup=group_id, users=",".join(remaining))
-        return "removed"
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("usergroups_users_update failed: %s", error_code(exc))
-        return "failed"
+    async with _USERGROUP_LOCK:
+        members = await usergroup_members(client, group_id)
+        if members is None:
+            return "failed"
+        if user_id not in members:
+            return "not_member"
+        remaining = [member for member in members if member != user_id]
+        if not remaining:
+            logger.warning("refusing to empty usergroup %s", group_id)
+            return "failed"
+        try:
+            await client.usergroups_users_update(
+                usergroup=group_id, users=",".join(remaining)
+            )
+            return "removed"
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("usergroups_users_update failed: %s", error_code(exc))
+            return "failed"
 
 
 async def is_channel_member(

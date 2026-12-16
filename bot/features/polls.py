@@ -14,7 +14,16 @@ from bot.utils.text import escape_mrkdwn, inline_code
 
 logger = logging.getLogger(__name__)
 
-MAX_OPTIONS = 5
+MAX_OPTIONS = 10
+
+__all__ = [
+    "bind_poll_channel",
+    "cmd_poll",
+    "cmd_pollclose",
+    "new_poll",
+    "poll_message",
+    "register",
+]
 
 
 def register(app) -> None:
@@ -119,6 +128,31 @@ async def _refresh(client, poll_id: str) -> None:
     )
 
 
+def new_poll(question: str, options: list[str], creator: str) -> str:
+    """Store a new poll with escaped text and return its id."""
+    safe_question = escape_mrkdwn(question.strip()[:200])
+    safe_options = [escape_mrkdwn(option.strip()[:120]) for option in options][:10]
+    poll_id = _new_id()
+    runtime.db.create_poll(
+        poll_id, "", safe_question, safe_options, creator
+    )
+    return poll_id
+
+
+def poll_message(poll_id: str) -> tuple[str, list[dict[str, Any]]] | None:
+    """Return the fallback text and initial Block Kit payload for a poll."""
+    poll = runtime.db.poll(poll_id)
+    if not poll:
+        return None
+    return f"poll: {poll['question']}", _blocks(
+        poll, [0] * len(poll["options"]), 0
+    )
+
+
+def bind_poll_channel(poll_id: str, channel_id: str, ts: str) -> None:
+    runtime.db.bind_poll_message(poll_id, channel_id, ts)
+
+
 async def cmd_poll(ack, command, client) -> None:
     await ack()
     user_id = command.get("user_id")
@@ -129,24 +163,19 @@ async def cmd_poll(ack, command, client) -> None:
             client,
             channel_id,
             user_id,
-            'usage: `/poll "question" "option one" "option two"` (2-5 options). '
+            'usage: `/poll "question" "option one" "option two"` (2-10 options). '
             'you can also separate options with `|`.',
         )
         return
     question, options = parsed
-    safe_question = escape_mrkdwn(question)
-    safe_options = [escape_mrkdwn(opt) for opt in options]
-    poll_id = _new_id()
-    runtime.db.create_poll(poll_id, channel_id, safe_question, safe_options, user_id)
-    poll = runtime.db.poll(poll_id)
-    result = await post(
-        client,
-        channel_id,
-        f"poll: {safe_question}",
-        blocks=_blocks(poll, [0] * len(options), 0),
-    )
+    poll_id = new_poll(question, options, user_id)
+    payload = poll_message(poll_id)
+    if payload is None:
+        return
+    text, blocks = payload
+    result = await post(client, channel_id, text, blocks=blocks)
     if result:
-        runtime.db.set_poll_message(poll_id, result["ts"])
+        bind_poll_channel(poll_id, channel_id, result["ts"])
 
 
 async def on_vote(ack, body, client) -> None:

@@ -1,0 +1,1153 @@
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from bot.ai.tools import ToolContext, Toolbox
+from bot.features import approvals, spawn
+from bot.runtime import runtime
+
+
+def _db(tmp_path):
+    from bot.db import Database
+
+    db = Database(str(tmp_path / "spawn.db"))
+    db.init()
+    return db
+
+
+def _ctx(db, **overrides):
+    client = AsyncMock()
+    client.token = "xoxb-test"
+    values = dict(
+        db=db,
+        settings=SimpleNamespace(
+            owner_user_id="U_OWNER",
+            usergroup_id=None,
+            ai_allow_admins=False,
+            admin_private_access=False,
+            boi_name="Chicen Nugget Boi",
+        ),
+        client=client,
+        user_client=None,
+        bot_client=client,
+        bot_user_id="U_BOT",
+        user_id="U_OWNER",
+        channel_id="C_HERE",
+        thread_ts=None,
+        is_dm=False,
+        is_owner=True,
+        is_admin=False,
+        approval_token="test",
+    )
+    values.update(overrides)
+    return ToolContext(**values)
+
+
+GROUPS = [
+    {"id": "S111", "handle": "slack-ping-group", "name": "Slack Ping Group"},
+    {"id": "S222", "handle": "events", "name": "Events"},
+]
+
+
+def test_resolve_ping_group_by_handle_name_id_and_mention():
+    async def run():
+        client = AsyncMock()
+        client.usergroups_list.return_value = {"usergroups": GROUPS}
+        for query in (
+            "@slack-ping-group",
+            "slack-ping-group",
+            "Slack Ping Group",
+            "S111",
+            "<!subteam^S111|@slack-ping-group>",
+        ):
+            group, error = await spawn.resolve_ping_group(client, query)
+            assert error == "", (query, error)
+            assert group and group["id"] == "S111"
+        group, error = await spawn.resolve_ping_group(client, "nope")
+        assert group is None and "could not find" in error
+        group, error = await spawn.resolve_ping_group(client, "")
+        assert group is None and "which ping group" in error
+
+    asyncio.run(run())
+
+
+def test_resolve_ping_group_reports_missing_scope():
+    async def run():
+        client = AsyncMock()
+        client.usergroups_list.side_effect = RuntimeError("missing_scope")
+        group, error = await spawn.resolve_ping_group(client, "@events")
+        assert group is None
+        assert "usergroups:read" in error
+
+    asyncio.run(run())
+
+
+def test_spawn_group_button_posts_root_message_and_buttons(tmp_path):
+    db = _db(tmp_path)
+    group_client = AsyncMock()
+    group_client.usergroups_list.return_value = {"usergroups": GROUPS}
+    ctx = _ctx(db, user_client=group_client, thread_ts="9.9")
+    box = Toolbox(ctx.settings, db)
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "1.2"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_group_button",
+                    {"group": "@slack-ping-group", "text": "want pings?"},
+                    ctx,
+                )
+            assert "spawned a join button" in result
+            assert "ts 1.2" in result
+            kwargs = send.call_args.kwargs
+            # asked in a thread, but default target is the channel root
+            assert kwargs["thread_ts"] is None
+            assert send.call_args.args[1] == "C_HERE"
+            blocks = kwargs["blocks"]
+            assert blocks[0]["text"]["text"] == "want pings?"
+            elements = blocks[1]["elements"]
+            assert len(elements) == 1
+            assert elements[0]["action_id"] == spawn.GROUP_JOIN_ACTION
+            assert elements[0]["value"] == "S111"
+
+        asyncio.run(run())
+    finally:
+        db.close()
+
+
+def test_spawn_group_button_panel_mode_and_thread(tmp_path):
+    db = _db(tmp_path)
+    group_client = AsyncMock()
+    group_client.usergroups_list.return_value = {"usergroups": GROUPS}
+    ctx = _ctx(db, user_client=group_client, thread_ts="9.9")
+    box = Toolbox(ctx.settings, db)
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "1.2"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_group_button",
+                    {"group": "events", "mode": "panel", "thread": True},
+                    ctx,
+                )
+            assert "spawned a panel button for @events" in result
+            kwargs = send.call_args.kwargs
+            assert kwargs["thread_ts"] == "9.9"
+            elements = kwargs["blocks"][1]["elements"]
+            assert [item["action_id"] for item in elements] == [
+                spawn.GROUP_JOIN_ACTION,
+                spawn.GROUP_LEAVE_ACTION,
+            ]
+            assert all(item["value"] == "S222" for item in elements)
+
+        asyncio.run(run())
+    finally:
+        db.close()
+
+
+def test_spawn_group_button_needs_user_token(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db, user_client=None, client=AsyncMock())
+    ctx.bot_client = ctx.client
+    box = Toolbox(ctx.settings, db)
+    old = runtime.user_client
+    runtime.user_client = None
+    try:
+        result = asyncio.run(
+            box.execute("spawn_group_button", {"group": "events"}, ctx)
+        )
+        assert "user token" in result
+    finally:
+        runtime.user_client = old
+        db.close()
+
+
+def test_group_button_click_adds_and_removes_privately():
+    old = runtime.user_client
+    runtime.user_client = AsyncMock()
+    try:
+        respond = AsyncMock()
+        with patch(
+            "bot.features.spawn.ensure_usergroup_member",
+            AsyncMock(return_value="added"),
+        ) as add, patch(
+            "bot.features.spawn.ensure_usergroup_not_member",
+            AsyncMock(return_value="removed"),
+        ) as remove:
+            ack = AsyncMock()
+            asyncio.run(
+                spawn.on_group_join(
+                    ack,
+                    {"user": {"id": "U1"}, "channel": {"id": "C1"}},
+                    {"value": "S111"},
+                    AsyncMock(),
+                    respond,
+                )
+            )
+            assert "you're in the ping group" in respond.call_args.kwargs["text"]
+            assert respond.call_args.kwargs["replace_original"] is False
+            add.assert_awaited_once_with(runtime.user_client, "S111", "U1")
+
+            asyncio.run(
+                spawn.on_group_leave(
+                    ack,
+                    {"user": {"id": "U1"}, "channel": {"id": "C1"}},
+                    {"value": "S111"},
+                    AsyncMock(),
+                    respond,
+                )
+            )
+            assert "removed you from the ping group" in respond.call_args.kwargs["text"]
+            remove.assert_awaited_once_with(runtime.user_client, "S111", "U1")
+    finally:
+        runtime.user_client = old
+
+
+def test_spawn_group_button_is_approval_gated():
+    assert (
+        approvals.approval_reason("spawn_group_button", {"group": "events"})
+        == "spawn a ping-group button message"
+    )
+
+
+def test_spawn_poll_posts_vote_buttons_and_binds_message(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db, thread_ts="9.9")
+    box = Toolbox(ctx.settings, db)
+    old_db = runtime.db
+    runtime.db = db
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "5.5"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_poll",
+                    {
+                        "question": "pizza or <@U1>?",
+                        "options": ["pizza", "tacos"],
+                    },
+                    ctx,
+                )
+            assert "spawned poll" in result
+            assert "5.5" in result
+            kwargs = send.call_args.kwargs
+            assert kwargs["thread_ts"] is None
+            blocks = kwargs["blocks"]
+            assert "&lt;@U1&gt;" in blocks[0]["text"]["text"]
+            assert "pizza" in blocks[1]["text"]["text"]
+            buttons = blocks[2]["elements"]
+            assert [item["action_id"] for item in buttons] == [
+                "poll_vote_0",
+                "poll_vote_1",
+            ]
+            assert buttons[0]["value"].endswith(":0")
+            poll_id = buttons[0]["value"].split(":", 1)[0]
+            row = db.poll(poll_id)
+            assert row["channel_id"] == "C_HERE"
+            assert row["message_ts"] == "5.5"
+            assert row["options"] == ["pizza", "tacos"]
+
+        asyncio.run(run())
+    finally:
+        runtime.db = old_db
+        db.close()
+
+
+def test_spawn_poll_validates_options(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    try:
+        out = asyncio.run(
+            box.execute("spawn_poll", {"question": "q", "options": ["only"]}, ctx)
+        )
+        assert "at least 2 options" in out
+        out = asyncio.run(
+            box.execute(
+                "spawn_poll",
+                {"question": "q", "options": [str(i) for i in range(11)]},
+                ctx,
+            )
+        )
+        assert "at most 10 options" in out
+    finally:
+        db.close()
+    assert (
+        approvals.approval_reason("spawn_poll", {"question": "q"})
+        == "spawn a poll message"
+    )
+
+
+def test_manage_usergroups_list_create_update_and_delete(tmp_path):
+    db = _db(tmp_path)
+    group_client = AsyncMock()
+    group_client.usergroups_list.return_value = {"usergroups": GROUPS}
+    group_client.usergroups_create.return_value = {
+        "usergroup": {"id": "S333", "handle": "builders", "name": "Builders"}
+    }
+    group_client.usergroups_users_list.return_value = {"users": ["U1"]}
+    group_client.usergroups_update.return_value = {"ok": True}
+    group_client.usergroups_disable.return_value = {"ok": True}
+    ctx = _ctx(db, user_client=group_client)
+    box = Toolbox(ctx.settings, db)
+    try:
+        async def run():
+            listed = await box.execute("manage_usergroups", {"action": "list"}, ctx)
+            assert "slack-ping-group" in listed and "S111" in listed
+
+            created = await box.execute(
+                "manage_usergroups",
+                {"action": "create", "name": "Builders", "handle": "@builders"},
+                ctx,
+            )
+            assert "created ping group @builders" in created
+            group_client.usergroups_create.assert_awaited_once_with(
+                name="Builders", handle="builders"
+            )
+
+            updated = await box.execute(
+                "manage_usergroups",
+                {"action": "update", "group": "@events", "name": "Events Crew"},
+                ctx,
+            )
+            assert "updated ping group @events" in updated
+            group_client.usergroups_update.assert_awaited_once_with(
+                usergroup="S222", name="Events Crew"
+            )
+
+            members = await box.execute(
+                "manage_usergroups", {"action": "members", "group": "events"}, ctx
+            )
+            assert "U1" in members
+
+            deleted = await box.execute(
+                "manage_usergroups", {"action": "delete", "group": "events"}, ctx
+            )
+            assert "deleted ping group @events" in deleted
+            group_client.usergroups_disable.assert_awaited_once_with(usergroup="S222")
+
+        asyncio.run(run())
+    finally:
+        db.close()
+
+
+def test_manage_usergroups_add_and_remove_member(tmp_path):
+    db = _db(tmp_path)
+    group_client = AsyncMock()
+    group_client.usergroups_list.return_value = {"usergroups": GROUPS}
+    ctx = _ctx(db, user_client=group_client)
+    box = Toolbox(ctx.settings, db)
+    try:
+        async def run():
+            target_id = "U012345678"
+            with patch(
+                "bot.ai.tools.user_info",
+                AsyncMock(return_value={"id": target_id, "name": "alice"}),
+            ), patch(
+                "bot.ai.tools.ensure_usergroup_member",
+                AsyncMock(return_value="added"),
+            ) as add, patch(
+                "bot.ai.tools.ensure_usergroup_not_member",
+                AsyncMock(return_value="removed"),
+            ) as remove:
+                added = await box.execute(
+                    "manage_usergroups",
+                    {"action": "add_member", "group": "events", "user": target_id},
+                    ctx,
+                )
+                assert f"added <@{target_id}> to @events" in added
+                add.assert_awaited_once_with(group_client, "S222", target_id)
+                removed = await box.execute(
+                    "manage_usergroups",
+                    {"action": "remove_member", "group": "events", "user": target_id},
+                    ctx,
+                )
+                assert f"removed <@{target_id}> from @events" in removed
+                remove.assert_awaited_once_with(group_client, "S222", target_id)
+
+        asyncio.run(run())
+    finally:
+        db.close()
+
+
+def test_manage_usergroups_approval_gate():
+    assert (
+        approvals.approval_reason(
+            "manage_usergroups", {"action": "delete", "group": "events"}
+        )
+        == "manage Slack ping groups (delete)"
+    )
+    assert (
+        approvals.approval_reason("manage_usergroups", {"action": "list"}) is None
+    )
+
+
+def test_spawn_signup_posts_board_and_binds_message(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db, thread_ts="9.9")
+    box = Toolbox(ctx.settings, db)
+    old_db = runtime.db
+    runtime.db = db
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "7.7"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_signup",
+                    {
+                        "title": "Game night <@U1>",
+                        "description": "bring snacks",
+                        "capacity": 2,
+                    },
+                    ctx,
+                )
+            assert "spawned signup" in result
+            assert "cap 2" in result
+            kwargs = send.call_args.kwargs
+            assert kwargs["thread_ts"] is None
+            blocks = kwargs["blocks"]
+            assert "Game night &lt;@U1&gt;" in blocks[0]["text"]["text"]
+            assert "bring snacks" in blocks[0]["text"]["text"]
+            assert "0/2 signed up" in blocks[1]["text"]["text"]
+            buttons = blocks[2]["elements"]
+            assert buttons[0]["action_id"] == spawn.SIGNUP_JOIN_ACTION
+            signup_id = buttons[0]["value"]
+            row = db.signup(signup_id)
+            assert row["channel_id"] == "C_HERE"
+            assert row["message_ts"] == "7.7"
+            assert row["capacity"] == 2
+
+        asyncio.run(run())
+    finally:
+        runtime.db = old_db
+        db.close()
+
+
+def test_signup_clicks_update_roster_and_respect_capacity(tmp_path):
+    db = _db(tmp_path)
+    signup_id = spawn.create_signup(
+        db,
+        channel_id="C1",
+        title="Game night",
+        capacity=1,
+        created_by="U_OWNER",
+    )
+    db.set_signup_message(signup_id, "C1", "7.7")
+    old = runtime.db
+    runtime.db = db
+    try:
+        respond = AsyncMock()
+        ack = AsyncMock()
+        body = {"user": {"id": "U1"}, "channel": {"id": "C1"}, "message": {"ts": "7.7"}}
+        with patch("bot.features.spawn.update", AsyncMock(return_value=True)) as edit:
+            asyncio.run(
+                spawn.on_signup_join(
+                    ack, body, {"value": signup_id}, AsyncMock(), respond
+                )
+            )
+            assert "signed up for *Game night*" in respond.call_args.kwargs["text"]
+            updated_blocks = edit.call_args.kwargs["blocks"]
+            assert "<@U1>" in updated_blocks[1]["text"]["text"]
+            assert "1/1 signed up" in updated_blocks[1]["text"]["text"]
+
+            # full: second person is refused, roster unchanged
+            body2 = {"user": {"id": "U2"}, "channel": {"id": "C1"}, "message": {"ts": "7.7"}}
+            asyncio.run(
+                spawn.on_signup_join(
+                    ack, body2, {"value": signup_id}, AsyncMock(), respond
+                )
+            )
+            assert "is full right now" in respond.call_args.kwargs["text"]
+            assert db.signup_members(signup_id) == ["U1"]
+
+            # same person again
+            asyncio.run(
+                spawn.on_signup_join(
+                    ack, body, {"value": signup_id}, AsyncMock(), respond
+                )
+            )
+            assert "already signed up" in respond.call_args.kwargs["text"]
+
+            # leave updates the roster and frees the spot
+            asyncio.run(
+                spawn.on_signup_leave(
+                    ack, body, {"value": signup_id}, AsyncMock(), respond
+                )
+            )
+            assert "removed you from *Game night*" in respond.call_args.kwargs["text"]
+            assert db.signup_members(signup_id) == []
+            assert db.join_signup(signup_id, "U2") == "added"
+
+        assert (
+            approvals.approval_reason("spawn_signup", {"title": "Game night"})
+            == "spawn a signup button message"
+        )
+    finally:
+        runtime.db = old
+        db.close()
+
+
+def test_spawn_checkin_posts_button(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old = runtime.db
+    runtime.db = db
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "8.8"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_checkin",
+                    {"title": "Read the handbook", "description": "then press"},
+                    ctx,
+                )
+            assert "spawned check-in" in result
+            blocks = send.call_args.kwargs["blocks"]
+            assert "Read the handbook" in blocks[0]["text"]["text"]
+            assert "0 checked in" in blocks[1]["text"]["text"]
+            assert blocks[2]["elements"][0]["action_id"] == spawn.CHECKIN_ACTION
+            checkin_id = blocks[2]["elements"][0]["value"]
+            row = db.checkin(checkin_id)
+            assert row["channel_id"] == "C_HERE"
+            assert row["message_ts"] == "8.8"
+
+        asyncio.run(run())
+    finally:
+        runtime.db = old
+        db.close()
+
+
+def test_checkin_toggle_updates_roster(tmp_path):
+    db = _db(tmp_path)
+    checkin_id = spawn.create_checkin(
+        db, channel_id="C1", title="Standup", created_by="U_OWNER"
+    )
+    db.set_checkin_message(checkin_id, "C1", "8.8")
+    old = runtime.db
+    runtime.db = db
+    try:
+        ack = AsyncMock()
+        respond = AsyncMock()
+        body = {
+            "user": {"id": "U1"},
+            "channel": {"id": "C1"},
+            "message": {"ts": "8.8"},
+        }
+        with patch("bot.features.spawn.update", AsyncMock(return_value=True)) as edit:
+            asyncio.run(
+                spawn.on_checkin_toggle(
+                    ack, body, {"value": checkin_id}, AsyncMock(), respond
+                )
+            )
+            assert "checked in for *Standup*" in respond.call_args.kwargs["text"]
+            roster = edit.call_args.kwargs["blocks"][1]["text"]["text"]
+            assert "<@U1>" in roster and "1 checked in" in roster
+            assert db.checkin_members(checkin_id) == ["U1"]
+
+            asyncio.run(
+                spawn.on_checkin_toggle(
+                    ack, body, {"value": checkin_id}, AsyncMock(), respond
+                )
+            )
+            assert "removed your check-in" in respond.call_args.kwargs["text"]
+            assert db.checkin_members(checkin_id) == []
+            roster = edit.call_args.kwargs["blocks"][1]["text"]["text"]
+            assert "0 checked in" in roster
+
+        assert (
+            approvals.approval_reason("spawn_checkin", {"title": "Standup"})
+            == "spawn a check-in button message"
+        )
+    finally:
+        runtime.db = old
+        db.close()
+
+
+def test_spawn_link_button_validates_url_and_posts(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    try:
+        async def run():
+            for bad in ("http://example.com", "javascript:alert(1)", "not a url"):
+                out = await box.execute(
+                    "spawn_link_button",
+                    {"url": bad, "label": "open"},
+                    ctx,
+                )
+                assert "invalid button url" in out, (bad, out)
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "9.1"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_link_button",
+                    {
+                        "url": "https://example.com/handbook",
+                        "label": "open the handbook",
+                        "text": "start here",
+                    },
+                    ctx,
+                )
+            assert "spawned a link button" in result
+            blocks = send.call_args.kwargs["blocks"]
+            assert blocks[0]["text"]["text"] == "start here"
+            element = blocks[1]["elements"][0]
+            assert element["url"] == "https://example.com/handbook"
+            assert element["text"]["text"] == "open the handbook"
+            assert element["action_id"] == spawn.LINK_ACTION
+
+        asyncio.run(run())
+        assert (
+            approvals.approval_reason("spawn_link_button", {"label": "open"})
+            == "spawn a link button message"
+        )
+    finally:
+        db.close()
+
+
+def test_spawn_info_button_posts_and_dms_presser(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old_db = runtime.db
+    runtime.db = db
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "10.1"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_info_button",
+                    {
+                        "label": "DM me the rules",
+                        "body": "be nice {user}, in {channel}. <@U2> <!channel>",
+                    },
+                    ctx,
+                )
+            assert "spawned an info button" in result
+            blocks = send.call_args.kwargs["blocks"]
+            element = blocks[0]["elements"][0]
+            assert element["action_id"] == spawn.INFO_ACTION
+            info_id = element["value"]
+            assert db.info_button(info_id)["body"].startswith("be nice {user}")
+
+            respond = AsyncMock()
+            ack = AsyncMock()
+            # channel only arrives in container for some interaction payloads
+            body = {"user": {"id": "U1"}, "container": {"channel_id": "C9"}}
+            with patch(
+                "bot.features.spawn.post_as_boi",
+                AsyncMock(return_value={"ts": "10.2"}),
+            ) as dm:
+                await spawn.on_info_open(
+                    ack, body, {"value": info_id}, AsyncMock(), respond
+                )
+            sent = dm.call_args.args[2]
+            assert dm.call_args.args[1] == "U1"
+            assert "<@U1>" in sent and "<#C9>" in sent
+            assert "&lt;@U2&gt;" in sent  # body mentions stay inert
+            assert "@channel" in sent  # broadcasts stay disarmed
+            assert "sent it to your DMs" in respond.call_args.kwargs["text"]
+
+            # a failed post cleans up the stored payload
+            before = len(
+                db._all("SELECT * FROM spawn_info_buttons")
+            )
+            with patch("bot.ai.tools.post", AsyncMock(return_value=None)):
+                out = await box.execute(
+                    "spawn_info_button",
+                    {"label": "x", "body": "y"},
+                    ctx,
+                )
+            assert "slack rejected" in out
+            assert len(db._all("SELECT * FROM spawn_info_buttons")) == before
+
+            out = await box.execute(
+                "spawn_info_button", {"label": "bad"}, ctx
+            )
+            assert "body text is required" in out
+
+        asyncio.run(run())
+        assert (
+            approvals.approval_reason("spawn_info_button", {"label": "rules"})
+            == "spawn an info button message"
+        )
+    finally:
+        runtime.db = old_db
+        db.close()
+
+
+def test_spawn_access_button_requires_access_setup_and_posts(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old_db = runtime.db
+    old_settings = runtime.settings
+    runtime.db = db
+    runtime.settings = SimpleNamespace(
+        access_channel_id="C_ACCESS",
+        access_panel_text="need access? hit the button",
+        owner_user_id="U_OWNER",
+    )
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "11.1"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_access_button",
+                    {"text": "want in? <!channel>"},
+                    ctx,
+                )
+            assert "spawned an access-request button" in result
+            blocks = send.call_args.kwargs["blocks"]
+            assert "want in? @channel" in blocks[0]["text"]["text"]
+            element = blocks[1]["elements"][0]
+            assert element["action_id"] == "access_request"
+            assert element["value"] == "panel"
+            assert "<@U_OWNER>" in blocks[2]["elements"][0]["text"]
+
+            runtime.db.kv_set("config:tier2", "false")
+            out = await box.execute("spawn_access_button", {}, ctx)
+            assert "isn't set up" in out
+
+        asyncio.run(run())
+        assert (
+            approvals.approval_reason("spawn_access_button", {})
+            == "spawn an access-request button message"
+        )
+    finally:
+        runtime.db = old_db
+        runtime.settings = old_settings
+        db.close()
+
+
+def test_spawn_invite_button_posts_and_handler_invites(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.channel_info",
+                AsyncMock(return_value={"id": "C_TARGET", "name": "vip"}),
+            ), patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "12.1"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_invite_button",
+                    {"target_channel": "C_TARGET", "text": "join vip"},
+                    ctx,
+                )
+            assert "spawned an invite button for <#C_TARGET>" in result
+            blocks = send.call_args.kwargs["blocks"]
+            assert blocks[0]["text"]["text"] == "join vip"
+            element = blocks[1]["elements"][0]
+            assert element["text"]["text"] == "join #vip"
+            assert element["action_id"] == spawn.INVITE_ACTION
+            assert element["value"] == "C_TARGET"
+
+            respond = AsyncMock()
+            ack = AsyncMock()
+            body = {"user": {"id": "U1"}, "channel": {"id": "C1"}}
+            old = runtime.user_client
+            runtime.user_client = AsyncMock()
+            try:
+                with patch(
+                    "bot.features.spawn.is_channel_member",
+                    AsyncMock(return_value=False),
+                ), patch(
+                    "bot.features.spawn.invite_to_channel",
+                    AsyncMock(return_value=(True, None)),
+                ) as invite:
+                    await spawn.on_invite_join(
+                        ack, body, {"value": "C_TARGET"}, AsyncMock(), respond
+                    )
+                assert "added you to <#C_TARGET>" in respond.call_args.kwargs["text"]
+                invite.assert_awaited_once_with(
+                    runtime.user_client, "C_TARGET", "U1"
+                )
+                with patch(
+                    "bot.features.spawn.is_channel_member",
+                    AsyncMock(return_value=True),
+                ), patch(
+                    "bot.features.spawn.invite_to_channel",
+                    AsyncMock(return_value=(True, None)),
+                ) as invite:
+                    await spawn.on_invite_join(
+                        ack, body, {"value": "C_TARGET"}, AsyncMock(), respond
+                    )
+                assert "already in <#C_TARGET>" in respond.call_args.kwargs["text"]
+                invite.assert_not_awaited()
+                with patch(
+                    "bot.features.spawn.is_channel_member",
+                    AsyncMock(return_value=False),
+                ), patch(
+                    "bot.features.spawn.invite_to_channel",
+                    AsyncMock(return_value=(False, "missing_scope")),
+                ):
+                    await spawn.on_invite_join(
+                        ack, body, {"value": "C_TARGET"}, AsyncMock(), respond
+                    )
+                assert "write.invites" in respond.call_args.kwargs["text"]
+            finally:
+                runtime.user_client = old
+
+        asyncio.run(run())
+        assert (
+            approvals.approval_reason("spawn_invite_button", {"target_channel": "vip"})
+            == "spawn a channel-invite button message"
+        )
+    finally:
+        db.close()
+
+
+def test_invite_button_falls_back_to_bot_client():
+    old = (runtime.user_client, runtime.client)
+    user_client = AsyncMock()
+    user_client.token = "xoxc-user"
+    bot_client = AsyncMock()
+    bot_client.token = "xoxb-bot"
+    runtime.user_client = user_client
+    runtime.client = bot_client
+    try:
+        respond = AsyncMock()
+        ack = AsyncMock()
+        body = {"user": {"id": "U1"}, "channel": {"id": "C1"}}
+        with patch(
+            "bot.features.spawn.is_channel_member",
+            AsyncMock(return_value=False),
+        ), patch(
+            "bot.features.spawn.invite_to_channel",
+            AsyncMock(side_effect=[(False, "not_in_channel"), (True, None)]),
+        ) as invite, patch(
+            "bot.features.spawn.ensure_public_member",
+            AsyncMock(return_value="joined"),
+        ):
+            asyncio.run(
+                spawn.on_invite_join(
+                    ack, body, {"value": "C_TARGET"}, bot_client, respond
+                )
+            )
+        assert "added you to <#C_TARGET>" in respond.call_args.kwargs["text"]
+        assert invite.await_count == 2
+    finally:
+        runtime.user_client, runtime.client = old
+
+
+def test_manage_bookmarks_list_add_remove(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    client = ctx.bot_client
+    client.bookmarks_list.return_value = {
+        "bookmarks": [
+            {"id": "Bk1", "title": "Handbook", "link": "https://example.com/h", "type": "link"}
+        ]
+    }
+    client.bookmarks_add.return_value = {"bookmark": {"id": "Bk2"}}
+    client.bookmarks_remove.return_value = {"ok": True}
+    box = Toolbox(ctx.settings, db)
+    try:
+        async def run():
+            listed = await box.execute(
+                "manage_bookmarks", {"action": "list", "channel": "C1"}, ctx
+            )
+            assert "Handbook" in listed and "Bk1" in listed
+
+            bad = await box.execute(
+                "manage_bookmarks",
+                {"action": "add", "title": "evil", "link": "javascript:alert(1)"},
+                ctx,
+            )
+            assert "invalid bookmark link" in bad
+            added = await box.execute(
+                "manage_bookmarks",
+                {
+                    "action": "add",
+                    "title": "Docs",
+                    "link": "https://example.com/docs",
+                    "emoji": ":books:",
+                },
+                ctx,
+            )
+            assert "added bookmark 'Docs'" in added
+            client.bookmarks_add.assert_awaited_once_with(
+                channel_id="C_HERE",
+                title="Docs",
+                type="link",
+                link="https://example.com/docs",
+                emoji=":books:",
+            )
+            # title resolves to its id
+            removed = await box.execute(
+                "manage_bookmarks",
+                {"action": "remove", "bookmark_id": "handbook"},
+                ctx,
+            )
+            assert "removed bookmark 'handbook'" in removed
+            client.bookmarks_remove.assert_awaited_once_with(
+                channel_id="C_HERE", bookmark_id="Bk1"
+            )
+
+        asyncio.run(run())
+        assert (
+            approvals.approval_reason("manage_bookmarks", {"action": "list"}) is None
+        )
+        assert (
+            approvals.approval_reason(
+                "manage_bookmarks", {"action": "add", "title": "Docs"}
+            )
+            == "change channel bookmarks (add)"
+        )
+    finally:
+        db.close()
+
+
+def test_manage_snippet_add_list_remove(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    try:
+        async def run():
+            added = await box.execute(
+                "manage_snippet",
+                {"action": "add", "name": "?Rules", "body": "be kind, {user}"},
+                ctx,
+            )
+            assert "added snippet `?rules`" in added
+            assert db.snippet("rules")["body"] == "be kind, {user}"
+
+            listed = await box.execute(
+                "manage_snippet", {"action": "list", "query": "kind"}, ctx
+            )
+            assert "rules" in listed and "be kind" in listed
+
+            too_long = await box.execute(
+                "manage_snippet",
+                {"action": "add", "name": "big", "body": "x" * 3001},
+                ctx,
+            )
+            assert "too long" in too_long
+
+            removed = await box.execute(
+                "manage_snippet", {"action": "remove", "name": "rules"}, ctx
+            )
+            assert "removed snippet `?rules`" in removed
+            missing = await box.execute(
+                "manage_snippet", {"action": "remove", "name": "rules"}, ctx
+            )
+            assert "no snippet" in missing
+
+        asyncio.run(run())
+        assert (
+            approvals.approval_reason("manage_snippet", {"action": "list"}) is None
+        )
+        assert (
+            approvals.approval_reason(
+                "manage_snippet", {"action": "add", "name": "rules"}
+            )
+            == "change workspace snippets (add)"
+        )
+    finally:
+        db.close()
+
+
+def test_spawn_reminder_button_posts_and_sets_reminder(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old_db = runtime.db
+    old_settings = runtime.settings
+    runtime.db = db
+    runtime.settings = SimpleNamespace(
+        max_reminders=100,
+        max_reminders_per_user=25,
+        owner_user_id="U_OWNER",
+    )
+    try:
+        async def run():
+            bad = await box.execute(
+                "spawn_reminder_button",
+                {"reminder": "submit", "when": "someday maybe"},
+                ctx,
+            )
+            assert "could not understand" in bad
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "13.1"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_reminder_button",
+                    {
+                        "reminder": "submit the form",
+                        "when": "in 24h",
+                        "label": "remind me",
+                    },
+                    ctx,
+                )
+            assert "spawned a reminder button" in result
+            blocks = send.call_args.kwargs["blocks"]
+            element = blocks[0]["elements"][0]
+            assert element["action_id"] == spawn.REMINDER_ACTION
+            button_id = element["value"]
+            assert db.reminder_button(button_id)["when_text"] == "in 24h"
+
+            respond = AsyncMock()
+            ack = AsyncMock()
+            body = {"user": {"id": "U1"}, "channel": {"id": "C1"}}
+            await spawn.on_reminder_set(
+                ack, body, {"value": button_id}, AsyncMock(), respond
+            )
+            reply = respond.call_args.kwargs["text"]
+            assert "reminder" in reply and "your DMs" in reply
+            rows = db.list_reminders("U1")
+            assert len(rows) == 1
+            assert rows[0]["text"] == "submit the form"
+            assert rows[0]["target"] == "dm:U1"
+
+            before = len(db._all("SELECT * FROM spawn_reminder_buttons"))
+            with patch("bot.ai.tools.post", AsyncMock(return_value=None)):
+                out = await box.execute(
+                    "spawn_reminder_button",
+                    {"reminder": "x", "when": "in 1h"},
+                    ctx,
+                )
+            assert "slack rejected" in out
+            assert len(db._all("SELECT * FROM spawn_reminder_buttons")) == before
+
+        asyncio.run(run())
+        assert (
+            approvals.approval_reason(
+                "spawn_reminder_button", {"reminder": "x", "when": "in 24h"}
+            )
+            == "spawn a reminder button message"
+        )
+    finally:
+        runtime.db = old_db
+        runtime.settings = old_settings
+        db.close()
+
+
+def test_spawned_handlers_reject_banned_users(tmp_path):
+    db = _db(tmp_path)
+    db.add_ban("U_BANNED")
+    signup_id = spawn.create_signup(
+        db, channel_id="C1", title="Game night", created_by="U_OWNER"
+    )
+    checkin_id = spawn.create_checkin(
+        db, channel_id="C1", title="Standup", created_by="U_OWNER"
+    )
+    info_id = spawn.create_info_button(db, body="hello")
+    old_db, old_client = runtime.db, runtime.user_client
+    runtime.db = db
+    runtime.user_client = AsyncMock()
+    try:
+        ack = AsyncMock()
+        respond = AsyncMock()
+        body = {"user": {"id": "U_BANNED"}, "channel": {"id": "C1"}}
+        with patch(
+            "bot.features.spawn.ensure_usergroup_member", AsyncMock()
+        ) as group_add, patch(
+            "bot.features.spawn.invite_to_channel", AsyncMock()
+        ) as invite, patch(
+            "bot.features.spawn.post_as_boi", AsyncMock()
+        ) as dm:
+            asyncio.run(spawn.on_group_join(ack, body, {"value": "S111"}, AsyncMock(), respond))
+            asyncio.run(spawn.on_signup_join(ack, body, {"value": signup_id}, AsyncMock(), respond))
+            asyncio.run(spawn.on_checkin_toggle(ack, body, {"value": checkin_id}, AsyncMock(), respond))
+            asyncio.run(spawn.on_info_open(ack, body, {"value": info_id}, AsyncMock(), respond))
+            asyncio.run(spawn.on_invite_join(ack, body, {"value": "C1"}, AsyncMock(), respond))
+        group_add.assert_not_awaited()
+        invite.assert_not_awaited()
+        dm.assert_not_awaited()
+        assert db.signup_members(signup_id) == []
+        assert db.checkin_members(checkin_id) == []
+        respond.assert_not_awaited()
+    finally:
+        runtime.db, runtime.user_client = old_db, old_client
+        db.close()
+
+
+def test_manage_bookmarks_reports_read_scope_failure_on_remove(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    ctx.bot_client.bookmarks_list.side_effect = RuntimeError("missing_scope")
+    box = Toolbox(ctx.settings, db)
+    try:
+        out = asyncio.run(
+            box.execute(
+                "manage_bookmarks",
+                {"action": "remove", "bookmark_id": "Handbook"},
+                ctx,
+            )
+        )
+        assert "bookmarks:read" in out
+    finally:
+        db.close()
+
+
+def test_new_spawn_tools_return_pending_approval_without_token(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db, approval_token="")
+    box = Toolbox(ctx.settings, db)
+    old_client = runtime.client
+    runtime.client = ctx.client
+    try:
+        ctx.client.chat_postMessage.return_value = SimpleNamespace(data={"ts": "1.1"})
+        with patch(
+            "bot.features.approvals.post",
+            AsyncMock(return_value={"ts": "1.1"}),
+        ):
+            result = asyncio.run(
+                box.execute("spawn_signup", {"title": "Game night"}, ctx)
+            )
+        import json as _json
+
+        data = _json.loads(result)
+        assert data["pending_approval"] is True
+        action = db.pending_action(data["id"])
+        assert action["tool_name"] == "spawn_signup"
+        assert action["status"] == "pending"
+    finally:
+        runtime.client = old_client
+        db.close()
+
+
+def test_spawn_poll_supports_ten_options(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old_db = runtime.db
+    runtime.db = db
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "5.9"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_poll",
+                    {"question": "pick", "options": [f"opt {i}" for i in range(10)]},
+                    ctx,
+                )
+            assert "spawned poll" in result
+            blocks = send.call_args.kwargs["blocks"]
+            action_blocks = [b for b in blocks if b["type"] == "actions"]
+            assert len(action_blocks) == 2  # 5 buttons per row
+            ids = [
+                e["action_id"]
+                for block in action_blocks
+                for e in block["elements"]
+            ]
+            assert ids == [f"poll_vote_{i}" for i in range(10)]
+
+        asyncio.run(run())
+    finally:
+        runtime.db = old_db
+        db.close()

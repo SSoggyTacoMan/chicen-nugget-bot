@@ -39,7 +39,7 @@ def test_parse_poll_supports_quotes_pipes_and_newlines():
 
     question, options = polls._parse_poll("q | 1 | 2 | 3 | 4 | 5 | 6")
     assert question == "q"
-    assert options == ["1", "2", "3", "4", "5"]
+    assert options == ["1", "2", "3", "4", "5", "6"]
 
 
 def test_bar_and_blocks_render_counts_and_buttons():

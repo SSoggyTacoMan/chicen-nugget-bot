@@ -91,6 +91,31 @@ def test_post_chunks_uses_boi_name_for_bot_app_replies():
         runtime.client, runtime.user_client, runtime.user_id, runtime.settings = old
 
 
+def test_post_chunks_keeps_mentions_instead_of_escaping_them():
+    from bot.features.agent import _post_chunks
+
+    old = (runtime.client, runtime.user_client, runtime.user_id, runtime.settings)
+    bot_client = AsyncMock()
+    bot_client.token = "xoxb-test"
+    runtime.client = bot_client
+    runtime.user_client = None
+    runtime.user_id = "U_BOI"
+    runtime.settings = SimpleNamespace(chat_chunk_max=1, chat_chunk_delay=0)
+    try:
+        async def run():
+            with patch("bot.boi_delivery.user_display", AsyncMock(return_value={})), patch(
+                "bot.features.agent.post",
+                AsyncMock(return_value={"ts": "1.1"}),
+            ) as send:
+                await _post_chunks(bot_client, "C1", "hey <@U123>, look")
+            assert "<@U123>" in send.call_args.args[2]
+            assert "&lt;@U123&gt;" not in send.call_args.args[2]
+
+        asyncio.run(run())
+    finally:
+        runtime.client, runtime.user_client, runtime.user_id, runtime.settings = old
+
+
 def test_post_message_tool_defaults_to_boi(tmp_path):
     from bot.ai.tools import ToolContext, Toolbox
     from bot.db import Database

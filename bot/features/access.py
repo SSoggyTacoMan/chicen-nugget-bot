@@ -68,19 +68,12 @@ def access_enabled() -> bool:
 
 
 # --------------------------------------------------------------------- panel
-async def ensure_panel(client, channel: str | None = None) -> str | None:
+def panel_blocks(intro: str | None = None) -> list[dict[str, Any]]:
+    """Block Kit body for the tier-2 request button (shared with spawn tool)."""
     settings = runtime.settings
-    if not access_enabled():
-        return None
-    channel = channel or settings.access_panel_channel_id
-    if not channel and settings.watched_channel_ids:
-        watched = sorted(settings.watched_channel_ids - {"*"})
-        channel = watched[0] if watched else None
-    if not channel:
-        return None
-
-    blocks = [
-        {"type": "section", "text": {"type": "mrkdwn", "text": settings.access_panel_text}},
+    text = settings.access_panel_text if intro is None else intro
+    return [
+        {"type": "section", "text": {"type": "mrkdwn", "text": text[:2900]}},
         {
             "type": "actions",
             "elements": [
@@ -100,6 +93,20 @@ async def ensure_panel(client, channel: str | None = None) -> str | None:
             ],
         },
     ]
+
+
+async def ensure_panel(client, channel: str | None = None) -> str | None:
+    settings = runtime.settings
+    if not access_enabled():
+        return None
+    channel = channel or settings.access_panel_channel_id
+    if not channel and settings.watched_channel_ids:
+        watched = sorted(settings.watched_channel_ids - {"*"})
+        channel = watched[0] if watched else None
+    if not channel:
+        return None
+
+    blocks = panel_blocks()
     text = "tier 2 access: hit the button to request it"
     key = PANEL_KV.format(channel)
     ts = runtime.db.kv_get(key)
@@ -608,4 +615,4 @@ async def _log(text: str) -> None:
     await post(runtime.client, channel, text)
 
 
-__all__ = ["ensure_panel", "register"]
+__all__ = ["access_enabled", "ensure_panel", "panel_blocks", "register"]
