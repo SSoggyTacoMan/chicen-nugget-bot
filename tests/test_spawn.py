@@ -2238,3 +2238,33 @@ def test_refresh_queue_rotates_fairly_and_expires(tmp_path):
         ]
     finally:
         db.close()
+
+
+def test_form_delivery_schema_default_treats_rollback_writes_as_handled(tmp_path):
+    import sqlite3
+
+    from bot.db import Database
+
+    path = tmp_path / "rollback_forms.db"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE spawn_form_submissions ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, form_id TEXT NOT NULL, "
+        "user_id TEXT NOT NULL DEFAULT '', answers_json TEXT NOT NULL DEFAULT '[]', "
+        "summary TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)"
+    )
+    conn.commit()
+    conn.close()
+    db = Database(str(path))
+    db.init()
+    try:
+        # legacy writer omits delivered; default must mark it handled, not queued
+        db._execute(
+            "INSERT INTO spawn_form_submissions (form_id, user_id, answers_json, summary, created_at) "
+            "VALUES ('legacy', 'U1', '[]', 's', '2026-01-01T00:00:00+00:00')"
+        )
+        rows = db.form_submissions("legacy")
+        assert rows[0]["delivered"] == 1
+        assert db.pending_form_deliveries() == []
+    finally:
+        db.close()

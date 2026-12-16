@@ -1741,6 +1741,20 @@ def signup_message(
     )
 
 
+def _signup_state_token(db, signup_id: str) -> str:
+    row = db.signup(signup_id)
+    if row is None:
+        return ""
+    return "|".join(
+        (
+            str(row.get("closed")),
+            str(row.get("closes_at")),
+            ",".join(db.signup_members(signup_id)),
+            ",".join(db.signup_waitlist(signup_id)),
+        )
+    )
+
+
 async def _refresh_signup_for(client, body, signup_id: str) -> bool:
     db = runtime.db
     if db is None:
@@ -1757,6 +1771,7 @@ async def _refresh_signup_for(client, body, signup_id: str) -> bool:
     ts = ((body or {}).get("message") or {}).get("ts") or row.get("message_ts")
     if client is None or not channel or not ts:
         return False
+    before = _signup_state_token(db, signup_id)
     ok = False
     try:
         ok = bool(
@@ -1766,8 +1781,13 @@ async def _refresh_signup_for(client, body, signup_id: str) -> bool:
         )
     except Exception:  # noqa: BLE001 - queue the failed card refresh
         ok = False
-    if ok:
+    after = _signup_state_token(db, signup_id)
+    if ok and after == before:
         db.clear_refresh("signup", signup_id)
+    elif ok:
+        # State changed while this older snapshot was in flight; keep a cleanup
+        # refresh queued so the card catches up with the latest state.
+        db.queue_refresh("signup", signup_id)
     else:
         db.queue_refresh("signup", signup_id)
     return ok
@@ -1855,12 +1875,20 @@ async def _refresh_signup_message(client, signup_id: str) -> bool:
     ts = str(row.get("message_ts") or "")
     if not payload or not channel or not ts:
         return False
+    before = _signup_state_token(db, signup_id)
     try:
-        return bool(
+        ok = bool(
             await update(client, channel, ts, payload[0], blocks=payload[1])
         )
     except Exception:  # noqa: BLE001
         return False
+    if not ok:
+        return False
+    if _signup_state_token(db, signup_id) == before:
+        db.clear_refresh("signup", signup_id)
+    else:
+        db.queue_refresh("signup", signup_id)
+    return True
 
 
 async def _retry_queued_signups(client) -> None:
@@ -1879,9 +1907,7 @@ async def _retry_queued_signups(client) -> None:
         if row is None or not row.get("message_ts") or not row.get("channel_id"):
             db.clear_refresh("signup", signup_id)
             continue
-        if await _refresh_signup_message(client, signup_id):
-            db.clear_refresh("signup", signup_id)
-        else:
+        if not await _refresh_signup_message(client, signup_id):
             db.record_refresh_failure("signup", signup_id)
 
 
@@ -1909,8 +1935,6 @@ async def close_expired_signups(client=None) -> int:
             target_client, signup_id
         ):
             db.queue_refresh("signup", signup_id)
-        else:
-            db.clear_refresh("signup", signup_id)
     await _retry_queued_signups(target_client)
     return closed
 

@@ -239,8 +239,9 @@ CREATE TABLE IF NOT EXISTS spawn_form_submissions (
     user_id TEXT NOT NULL DEFAULT '',
     answers_json TEXT NOT NULL DEFAULT '[]',
     summary TEXT NOT NULL DEFAULT '',
-    delivered INTEGER NOT NULL DEFAULT 0,
+    delivered INTEGER NOT NULL DEFAULT 1,
     delivery_attempts INTEGER NOT NULL DEFAULT 0,
+    next_delivery_at TEXT,
     created_at TEXT NOT NULL
 );
 
@@ -823,6 +824,10 @@ class Database:
             if "delivery_attempts" not in form_submission_columns:
                 conn.execute(
                     "ALTER TABLE spawn_form_submissions ADD COLUMN delivery_attempts INTEGER NOT NULL DEFAULT 0"
+                )
+            if "next_delivery_at" not in form_submission_columns:
+                conn.execute(
+                    "ALTER TABLE spawn_form_submissions ADD COLUMN next_delivery_at TEXT"
                 )
             refresh_columns = {
                 row["name"]
@@ -1417,7 +1422,8 @@ class Database:
         spawn_widgets = 0
         spawn_widgets += self._execute(
             "DELETE FROM spawn_signups WHERE created_at < ? "
-            "AND (closed = 1 OR closes_at IS NULL)",
+            "AND (closed = 1 OR closes_at IS NULL) "
+            "AND id NOT IN (SELECT item_id FROM spawn_refresh_queue WHERE kind = 'signup')",
             (threads_cutoff,),
         )
         for parent, child, column in (
@@ -1448,15 +1454,17 @@ class Database:
                 f"DELETE FROM {table} WHERE created_at < ?", (threads_cutoff,)
             )
         spawn_widgets += self._execute(
-            "DELETE FROM spawn_forms WHERE created_at < ?", (threads_cutoff,)
+            "DELETE FROM spawn_forms WHERE created_at < ? AND id NOT IN "
+            "(SELECT form_id FROM spawn_form_submissions WHERE delivered = 0)",
+            (threads_cutoff,),
         )
         self._execute(
-            "DELETE FROM spawn_form_submissions WHERE created_at < ?",
+            "DELETE FROM spawn_form_submissions WHERE created_at < ? AND delivered = 1",
             (threads_cutoff,),
         )
         self._execute(
             "DELETE FROM spawn_form_submissions WHERE form_id NOT IN "
-            "(SELECT id FROM spawn_forms)"
+            "(SELECT id FROM spawn_forms) AND delivered = 1"
         )
         self._execute(
             "DELETE FROM spawn_refresh_queue WHERE created_at < ?",
@@ -2463,22 +2471,42 @@ class Database:
 
     def mark_form_delivered(self, submission_id: int) -> None:
         self._write(
-            "UPDATE spawn_form_submissions SET delivered = 1 WHERE id = ?",
-            (int(submission_id),),
-        )
-
-    def record_form_delivery_failure(self, submission_id: int) -> None:
-        self._write(
-            "UPDATE spawn_form_submissions SET delivery_attempts = delivery_attempts + 1 "
+            "UPDATE spawn_form_submissions SET delivered = 1, next_delivery_at = NULL "
             "WHERE id = ?",
             (int(submission_id),),
         )
 
+    def record_form_delivery_failure(self, submission_id: int) -> int:
+        with self._write_lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT delivery_attempts FROM spawn_form_submissions WHERE id = ?",
+                    (int(submission_id),),
+                ).fetchone()
+                if row is None:
+                    return 0
+                attempts = int(row["delivery_attempts"] or 0) + 1
+                delays = [0, 30, 120, 600, 3600, 21600, 86400]
+                delay = delays[min(attempts - 1, len(delays) - 1)]
+                next_at = iso(utcnow() + timedelta(seconds=delay))
+                conn.execute(
+                    "UPDATE spawn_form_submissions SET delivery_attempts = ?, "
+                    "delivered = 0, next_delivery_at = ? WHERE id = ?",
+                    (attempts, next_at, int(submission_id)),
+                )
+                conn.commit()
+                return attempts
+            except Exception:
+                conn.rollback()
+                raise
+
     def pending_form_deliveries(self, limit: int = 20) -> list[dict[str, Any]]:
         return self._all(
             "SELECT * FROM spawn_form_submissions WHERE delivered = 0 "
-            "AND delivery_attempts < 40 ORDER BY id LIMIT ?",
-            (max(1, limit),),
+            "AND (next_delivery_at IS NULL OR next_delivery_at <= ?) "
+            "ORDER BY id LIMIT ?",
+            (iso(), max(1, limit)),
         )
 
     def form_submission_count(self, form_id: str) -> int:

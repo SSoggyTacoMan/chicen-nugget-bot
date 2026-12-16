@@ -348,3 +348,30 @@ def test_anchor_without_stored_message_reference_can_be_removed(tmp_path):
             _reset()
 
     asyncio.run(main())
+
+
+def test_anchor_off_failure_still_stops_reposts(tmp_path):
+    async def main():
+        _reset()
+        db = _db(tmp_path)
+        settings = _settings()
+        client = _client()
+        old = (runtime.db, runtime.settings)
+        runtime.db, runtime.settings = db, settings
+        try:
+            db.upsert_anchor("C1", "old", message_ts="1.1", updated_by="U1")
+            db.set_anchor_message("C1", "1.1")
+            client.chat_delete.side_effect = RuntimeError("missing_scope")
+            await anchors.cmd_anchor(
+                AsyncMock(),
+                {"user_id": "U_ADMIN", "channel_id": "C_ADMIN", "text": "off <#C1>"},
+                client,
+            )
+            anchor = db.anchor("C1")
+            assert anchor is not None
+            assert anchor["enabled"] == 0
+        finally:
+            runtime.db, runtime.settings = old
+            _reset()
+
+    asyncio.run(main())

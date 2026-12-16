@@ -463,16 +463,18 @@ async def cmd_anchor(ack, command, client) -> None:
             await post_ephemeral(client, channel_id, user_id, f"<#{target}> has no anchor.")
             return
         if action == "off":
+            db.set_anchor_enabled(target, False)
             cleanup_ok, cleanup_msg = await _remove_message(client, anchor)
             if not cleanup_ok:
                 await post_ephemeral(
                     client,
                     channel_id,
                     user_id,
-                    f"couldn't turn the anchor off: {cleanup_msg}. the anchor was kept.",
+                    f"anchor off in <#{target}> (future reposts stopped), but the "
+                    f"existing message couldn't be removed: {cleanup_msg}. "
+                    "the stored anchor was kept for cleanup.",
                 )
                 return
-            db.set_anchor_enabled(target, False)
             note = " (message was already gone)" if cleanup_msg == "already_missing" else ""
             await post_ephemeral(
                 client, channel_id, user_id, f"anchor off in <#{target}>{note}."
@@ -632,8 +634,10 @@ async def _button(body: dict[str, Any], client: Any, *, approve: bool) -> None:
             await post_ephemeral(client, channel, user_id, message)
         else:
             fresh = db.anchor_proposal(proposal_id) or {}
-            if fresh:
+            if fresh.get("status") == "pending":
                 await _update_review(client, fresh, message)
+            else:
+                await post_ephemeral(client, channel, user_id, message)
 
 
 def register(app) -> None:

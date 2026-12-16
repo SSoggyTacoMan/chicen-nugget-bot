@@ -7182,12 +7182,14 @@ class Toolbox:
         if anchor is None:
             return _error(f"<#{target}> has no anchor.")
         if action == "off":
+            db.set_anchor_enabled(target, False)
             cleanup_ok, cleanup_msg = await anchor_feature._remove_message(client, anchor)
             if not cleanup_ok:
                 return _error(
-                    f"could not remove the anchor message: {cleanup_msg}; the anchor was kept"
+                    f"anchor off in <#{target}> (future reposts stopped), but the "
+                    f"existing message could not be removed: {cleanup_msg}; the stored "
+                    "anchor was kept for cleanup"
                 )
-            db.set_anchor_enabled(target, False)
             note = (
                 " (message was already gone)"
                 if cleanup_msg == "already_missing"

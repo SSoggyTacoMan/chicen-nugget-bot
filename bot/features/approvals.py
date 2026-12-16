@@ -761,9 +761,18 @@ async def _decide(ack, body: dict[str, Any], client, approve: bool) -> None:
         await post_ephemeral(client, channel or user_id, user_id, "denied. nothing ran.")
         return
 
-    from bot.features.bans import is_banned
-
-    if is_banned(str(action.get("user_id") or "")):
+    requester_id = str(action.get("user_id") or "")
+    try:
+        requester_banned = db.ban_for(requester_id) is not None
+    except Exception:  # noqa: BLE001 - fail closed; leave the card pending
+        await post_ephemeral(
+            client,
+            channel or user_id,
+            user_id,
+            "couldn't verify the requester's moderation status; nothing ran.",
+        )
+        return
+    if requester_banned:
         db.finish_pending_action(token, "denied", "requester is banned")
         if _action_is_forget(action):
             db.clear_pending_action_args(token)
