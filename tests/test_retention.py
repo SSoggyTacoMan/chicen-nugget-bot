@@ -354,10 +354,32 @@ def test_prune_aux_tables_prunes_old_spawn_widgets(tmp_path):
         False,
         "U1",
     )
-    db.add_form_submission("old-form", "U2", [{"label": "Q", "value": "a"}], "h")
+    db.add_form_submission(
+        "old-form", "U2", [{"label": "Q", "value": "a"}], "h", delivered=True
+    )
     db.create_counter("old-counter", "C1", "Old counter", "", None, "U1")
     db.create_claim_button("old-claim", "C1", "Old claim", "", "U1")
     db.create_signup("fresh", "C1", "New", "", None, "U1")
+    db.create_signup(
+        "scheduled-signup",
+        "C1",
+        "Scheduled",
+        "",
+        1,
+        "U1",
+        waitlist=True,
+        closes_at=(utcnow() + timedelta(days=30)).timestamp(),
+    )
+    db._execute(
+        "INSERT INTO spawn_signup_members (signup_id, user_id, created_at) "
+        "VALUES ('scheduled-signup', 'U2', ?)",
+        (old,),
+    )
+    db._execute(
+        "INSERT INTO spawn_signup_waitlist (signup_id, user_id, created_at) "
+        "VALUES ('scheduled-signup', 'U3', ?)",
+        (old,),
+    )
     db.create_form(
         "fresh-form",
         "C1",
@@ -371,11 +393,15 @@ def test_prune_aux_tables_prunes_old_spawn_widgets(tmp_path):
         "U1",
     )
     old_submission = db.add_form_submission(
-        "fresh-form", "U2", [{"label": "Q", "value": "old"}], "h"
+        "fresh-form", "U2", [{"label": "Q", "value": "old"}], "h", delivered=True
     )
     db._execute(
         "UPDATE spawn_form_submissions SET created_at = ? WHERE id = ?",
         (old, old_submission),
+    )
+    db._execute(
+        "UPDATE spawn_signups SET created_at = ? WHERE id = 'scheduled-signup'",
+        (old,),
     )
     for table in (
         "spawn_signups",
@@ -409,6 +435,9 @@ def test_prune_aux_tables_prunes_old_spawn_widgets(tmp_path):
     assert db.counter("old-counter") is None
     assert db.claim_button("old-claim") is None
     assert db.signup("fresh") is not None
+    assert db.signup("scheduled-signup") is not None
+    assert db.signup_members("scheduled-signup") == ["U2"]
+    assert db.signup_waitlist("scheduled-signup") == ["U3"]
     assert db.form("fresh-form") is not None
     assert db.form_submissions("fresh-form") == []
 
@@ -444,3 +473,34 @@ def test_add_note_caps_stored_notes_per_user(tmp_path):
     assert "note 5" in texts and "note 204" in texts
     # the cap is per user
     assert [n["text"] for n in db.user_notes("U2")] == ["other user note"]
+
+
+def test_prune_keeps_undelivered_form_and_queued_signup_refresh(tmp_path):
+    from datetime import timedelta
+
+    from bot.db import iso, utcnow
+
+    db = _db(tmp_path)
+    old = iso(utcnow() - timedelta(days=70))
+    db.create_form(
+        "form-pending",
+        "C1",
+        "C1",
+        "Pending form",
+        "",
+        "",
+        "open",
+        [{"label": "Q", "type": "short", "required": True, "placeholder": ""}],
+        False,
+        "U1",
+    )
+    db.add_form_submission("form-pending", "U2", [{"label": "Q", "value": "a"}], "s")
+    db._execute("UPDATE spawn_forms SET created_at = ? WHERE id = 'form-pending'", (old,))
+    db.create_signup("signup-due", "C1", "Due", "", None, "U1")
+    db.close_signup("signup-due")
+    db.queue_refresh("signup", "signup-due")
+    db._execute("UPDATE spawn_signups SET created_at = ? WHERE id = 'signup-due'", (old,))
+    db.prune_aux_tables(5)
+    assert db.form("form-pending") is not None
+    assert len(db.form_submissions("form-pending")) == 1
+    assert db.signup("signup-due") is not None

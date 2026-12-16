@@ -17,7 +17,7 @@ from typing import Any
 from bot.db import iso, utcnow
 from bot.features.access import admin_channel_id
 from bot.runtime import runtime
-from bot.slack_api import all_channels, post, post_ephemeral, update
+from bot.slack_api import all_channels, error_code, post, post_ephemeral, update
 from bot.utils.text import disarm_broadcasts, disarm_mentions, escape_mrkdwn, extract_id
 
 logger = logging.getLogger(__name__)
@@ -97,19 +97,27 @@ async def _resolve_channel(client: Any, ref: str) -> str | None:
     return None
 
 
-async def _remove_message(client: Any, anchor: dict[str, Any]) -> None:
+async def _remove_message(
+    client: Any, anchor: dict[str, Any]
+) -> tuple[bool, str]:
+    """Remove an anchor message; returns (ok, status)."""
     channel = str(anchor.get("channel_id") or "")
     ts = str(anchor.get("message_ts") or "")
     if not channel or not ts:
-        return
-    for action in (
-        lambda: client.pins_remove(channel=channel, timestamp=ts),
-        lambda: client.chat_delete(channel=channel, ts=ts),
-    ):
-        try:
-            await action()
-        except Exception:  # noqa: BLE001 - the message may already be gone
-            logger.debug("anchor cleanup failed for %s/%s", channel, ts, exc_info=True)
+        return True, "already_missing"
+    try:
+        await client.chat_delete(channel=channel, ts=ts)
+    except Exception as exc:  # noqa: BLE001
+        code = error_code(exc)
+        if code in {"message_not_found", "channel_not_found"}:
+            return True, "already_missing"
+        logger.debug("anchor cleanup failed for %s/%s: %s", channel, ts, code)
+        return False, f"could not delete the anchor message ({code})"
+    try:
+        await client.pins_remove(channel=channel, timestamp=ts)
+    except Exception:  # noqa: BLE001 - deleting the message already unpinned it
+        pass
+    return True, "removed"
 
 
 async def _apply(
@@ -149,7 +157,14 @@ async def _apply(
     except Exception:  # noqa: BLE001 - the text is still usable unpinned
         logger.warning("could not pin the anchor in %s", channel, exc_info=True)
     if old_ts and old_ts != str(new_ts):
-        await _remove_message(client, {**old, "channel_id": channel, "message_ts": old_ts})
+        cleanup_ok, cleanup_msg = await _remove_message(
+            client, {**old, "channel_id": channel, "message_ts": old_ts}
+        )
+        if not cleanup_ok:
+            return (
+                True,
+                f"anchor updated in <#{channel}>, but the old message could not be removed: {cleanup_msg}",
+            )
     return True, f"anchor updated in <#{channel}>."
 
 
@@ -237,6 +252,34 @@ async def _update_review(
         await update(client, channel, ts, text)
 
 
+async def _apply_under_lock(
+    client: Any, proposal_id: int, *, applied_by: str
+) -> tuple[bool, str]:
+    db = runtime.db
+    if db is None:
+        return False, "the database isn't ready."
+    fresh = db.anchor_proposal(int(proposal_id))
+    if fresh is None or fresh.get("status") != "pending":
+        return False, "that proposal is no longer pending."
+    if _expired(fresh):
+        db.decide_anchor_proposal(int(proposal_id), "expired", applied_by)
+        await _update_review(
+            client, fresh, "this proposal expired and was not applied."
+        )
+        return False, "that proposal expired."
+    required = _required(db)
+    count = db.anchor_approval_count(int(proposal_id))
+    if count < required:
+        return False, f"{count}/{required} approvals so far."
+    ok, message = await _apply(client, fresh, applied_by=applied_by)
+    if ok:
+        db.finish_anchor_applied(int(proposal_id), applied_by)
+        await _update_review(
+            client, fresh, f"applied by <@{applied_by}>. {message}"
+        )
+    return ok, message
+
+
 async def _apply_if_ready(
     client: Any, proposal: dict[str, Any], *, applied_by: str
 ) -> tuple[bool, str]:
@@ -249,20 +292,61 @@ async def _apply_if_ready(
     _prune_tracking()
     lock = _apply_locks.setdefault(proposal_id, asyncio.Lock())
     async with lock:
-        fresh = db.anchor_proposal(proposal_id)
+        return await _apply_under_lock(client, proposal_id, applied_by=applied_by)
+
+
+async def deny_proposal(
+    client: Any, proposal_id: int, user_id: str
+) -> tuple[bool, str]:
+    """Deny a proposal while holding the same per-proposal apply lock."""
+    db = runtime.db
+    if db is None:
+        return False, "the database isn't ready."
+    _prune_tracking()
+    lock = _apply_locks.setdefault(int(proposal_id), asyncio.Lock())
+    async with lock:
+        fresh = db.anchor_proposal(int(proposal_id))
         if fresh is None or fresh.get("status") != "pending":
-            return False, "that proposal is no longer pending."
-        required = _required(db)
-        count = db.anchor_approval_count(proposal_id)
-        if count < required:
-            return False, f"{count}/{required} approvals so far."
-        ok, message = await _apply(client, fresh, applied_by=applied_by)
-        if ok:
-            db.decide_anchor_proposal(proposal_id, "applied", applied_by)
+            return False, "that proposal is not pending."
+        if _expired(fresh):
+            db.decide_anchor_proposal(int(proposal_id), "expired", user_id)
             await _update_review(
-                client, fresh, f"applied by <@{applied_by}>. {message}"
+                client, fresh, "this proposal expired and was not applied."
             )
-        return ok, message
+            return False, "that proposal expired."
+        db.decide_anchor_proposal(int(proposal_id), "denied", user_id)
+        await _update_review(
+            client, fresh, f"denied by <@{user_id}>. nothing changed."
+        )
+        return True, "denied. nothing changed."
+
+
+async def approve_proposal(
+    client: Any, proposal_id: int, user_id: str
+) -> tuple[bool, str]:
+    """Approve a proposal; an existing approver may retry a ready apply."""
+    db = runtime.db
+    if db is None:
+        return False, "the database isn't ready."
+    _prune_tracking()
+    lock = _apply_locks.setdefault(int(proposal_id), asyncio.Lock())
+    async with lock:
+        proposal = db.anchor_proposal(int(proposal_id))
+        if proposal is None or proposal.get("status") != "pending":
+            return False, "that proposal is not pending."
+        if _expired(proposal):
+            db.decide_anchor_proposal(int(proposal_id), "expired", user_id)
+            await _update_review(
+                client, proposal, "this proposal expired and was not applied."
+            )
+            return False, "that proposal expired."
+        added = db.approve_anchor_proposal(int(proposal_id), user_id)
+        if not added:
+            count = db.anchor_approval_count(int(proposal_id))
+            required = _required(db)
+            if count < required:
+                return False, f"you already approved #{proposal_id} ({count}/{required})."
+        return await _apply_under_lock(client, int(proposal_id), applied_by=user_id)
 
 
 async def cmd_anchor(ack, command, client) -> None:
@@ -361,32 +445,11 @@ async def cmd_anchor(ack, command, client) -> None:
                 client, channel_id, user_id, f"use `/nugget anchor {action} <id>`."
             )
             return
-        proposal = db.anchor_proposal(proposal_id)
-        if proposal is None or proposal.get("status") != "pending":
-            await post_ephemeral(client, channel_id, user_id, "that proposal is not pending.")
-            return
-        if _expired(proposal):
-            db.decide_anchor_proposal(proposal_id, "expired", user_id)
-            await _update_review(client, proposal, "this proposal expired and was not applied.")
-            await post_ephemeral(client, channel_id, user_id, "that proposal expired.")
-            return
         if action == "deny":
-            db.decide_anchor_proposal(proposal_id, "denied", user_id)
-            await _update_review(client, proposal, f"denied by <@{user_id}>. nothing changed.")
-            await post_ephemeral(client, channel_id, user_id, "denied. nothing changed.")
+            _ok, message = await deny_proposal(client, proposal_id, user_id)
+            await post_ephemeral(client, channel_id, user_id, message)
             return
-        added = db.approve_anchor_proposal(proposal_id, user_id)
-        proposal = db.anchor_proposal(proposal_id) or proposal
-        if not added:
-            count = db.anchor_approval_count(proposal_id)
-            await post_ephemeral(
-                client,
-                channel_id,
-                user_id,
-                f"you already approved #{proposal_id} ({count}/{_required(db)}).",
-            )
-            return
-        ok, message = await _apply_if_ready(client, proposal, applied_by=user_id)
+        _ok, message = await approve_proposal(client, proposal_id, user_id)
         await post_ephemeral(client, channel_id, user_id, message)
         return
 
@@ -400,11 +463,23 @@ async def cmd_anchor(ack, command, client) -> None:
             await post_ephemeral(client, channel_id, user_id, f"<#{target}> has no anchor.")
             return
         if action == "off":
-            await _remove_message(client, anchor)
             db.set_anchor_enabled(target, False)
-            await post_ephemeral(client, channel_id, user_id, f"anchor off in <#{target}>.")
+            cleanup_ok, cleanup_msg = await _remove_message(client, anchor)
+            if not cleanup_ok:
+                await post_ephemeral(
+                    client,
+                    channel_id,
+                    user_id,
+                    f"anchor off in <#{target}> (future reposts stopped), but the "
+                    f"existing message couldn't be removed: {cleanup_msg}. "
+                    "the stored anchor was kept for cleanup.",
+                )
+                return
+            note = " (message was already gone)" if cleanup_msg == "already_missing" else ""
+            await post_ephemeral(
+                client, channel_id, user_id, f"anchor off in <#{target}>{note}."
+            )
             return
-        db.set_anchor_enabled(target, True)
         ok, message = await _apply(client, {**anchor, "channel_id": target}, applied_by=user_id)
         await post_ephemeral(client, channel_id, user_id, message)
         return
@@ -415,14 +490,25 @@ async def cmd_anchor(ack, command, client) -> None:
             await post_ephemeral(client, channel_id, user_id, "use `/nugget anchor remove #channel`.")
             return
         anchor = db.anchor(target)
-        if anchor:
-            await _remove_message(client, anchor)
+        if anchor is None:
+            await post_ephemeral(client, channel_id, user_id, f"<#{target}> has no anchor.")
+            return
+        cleanup_ok, cleanup_msg = await _remove_message(client, anchor)
+        if not cleanup_ok:
+            await post_ephemeral(
+                client,
+                channel_id,
+                user_id,
+                f"couldn't remove the anchor message: {cleanup_msg}. the anchor was kept.",
+            )
+            return
         removed = db.delete_anchor(target)
+        note = " (message was already gone)" if cleanup_msg == "already_missing" else ""
         await post_ephemeral(
             client,
             channel_id,
             user_id,
-            f"anchor removed from <#{target}>." if removed else f"<#{target}> has no anchor.",
+            f"anchor removed from <#{target}>{note}." if removed else f"<#{target}> has no anchor.",
         )
         return
 
@@ -534,26 +620,24 @@ async def _button(body: dict[str, Any], client: Any, *, approve: bool) -> None:
     if not _is_staff(user_id):
         await post_ephemeral(client, channel, user_id, "only the owner/admin can approve anchors.")
         return
-    proposal = db.anchor_proposal(proposal_id)
-    if proposal is None or proposal.get("status") != "pending":
-        await post_ephemeral(client, channel, user_id, "that proposal is not pending.")
-        return
-    if _expired(proposal):
-        db.decide_anchor_proposal(proposal_id, "expired", user_id)
-        await _update_review(client, proposal, "this proposal expired and was not applied.")
-        return
     if not approve:
-        db.decide_anchor_proposal(proposal_id, "denied", user_id)
-        await _update_review(client, proposal, f"denied by <@{user_id}>. nothing changed.")
+        _ok, message = await deny_proposal(client, proposal_id, user_id)
+        if message == "that proposal is not pending.":
+            await post_ephemeral(client, channel, user_id, message)
         return
-    added = db.approve_anchor_proposal(proposal_id, user_id)
-    proposal = db.anchor_proposal(proposal_id) or proposal
-    if not added:
-        await post_ephemeral(client, channel, user_id, "you already approved that proposal.")
-        return
-    ok, message = await _apply_if_ready(client, proposal, applied_by=user_id)
+    ok, message = await approve_proposal(client, proposal_id, user_id)
     if not ok:
-        await _update_review(client, proposal, message)
+        if "already approved" in message or message in {
+            "that proposal is not pending.",
+            "that proposal expired.",
+        }:
+            await post_ephemeral(client, channel, user_id, message)
+        else:
+            fresh = db.anchor_proposal(proposal_id) or {}
+            if fresh.get("status") == "pending":
+                await _update_review(client, fresh, message)
+            else:
+                await post_ephemeral(client, channel, user_id, message)
 
 
 def register(app) -> None:
@@ -565,7 +649,9 @@ def register(app) -> None:
 
 __all__ = [
     "MIN_REPOST_SECONDS",
+    "approve_proposal",
     "cmd_anchor",
+    "deny_proposal",
     "on_anchor_message",
     "register",
 ]

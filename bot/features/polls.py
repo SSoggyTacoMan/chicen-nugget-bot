@@ -123,17 +123,19 @@ def _blocks(poll: dict[str, Any], counts: list[int], total: int) -> list[dict[st
     return blocks
 
 
-async def _refresh(client, poll_id: str) -> None:
+async def _refresh(client, poll_id: str) -> bool:
     poll = runtime.db.poll(poll_id)
     if not poll or not poll.get("message_ts"):
-        return
+        return False
     counts, total = runtime.db.poll_counts(poll_id)
-    await update(
-        client,
-        poll["channel_id"],
-        poll["message_ts"],
-        f"poll: {poll['question']}",
-        blocks=_blocks(poll, counts, total),
+    return bool(
+        await update(
+            client,
+            poll["channel_id"],
+            poll["message_ts"],
+            f"poll: {poll['question']}",
+            blocks=_blocks(poll, counts, total),
+        )
     )
 
 
@@ -234,9 +236,6 @@ async def on_close(ack, body, client) -> None:
     poll = runtime.db.poll(poll_id)
     if not poll:
         return
-    if poll.get("closed"):
-        await _ephemeral(body, client, "this poll is already closed.")
-        return
     settings = runtime.settings
     try:
         is_admin = bool(settings.is_admin(user_id))
@@ -247,9 +246,24 @@ async def on_close(ack, body, client) -> None:
     ):
         await _ephemeral(body, client, "only the poll creator or an admin can close it.")
         return
+    if poll.get("closed"):
+        refreshed = await _refresh(client, poll_id)
+        await _ephemeral(
+            body,
+            client,
+            "this poll is already closed. "
+            + ("refreshed the card." if refreshed else "couldn't refresh the card."),
+        )
+        return
     runtime.db.close_poll(poll_id)
-    await _refresh(client, poll_id)
-    await _ephemeral(body, client, "closed this poll.")
+    refreshed = await _refresh(client, poll_id)
+    await _ephemeral(
+        body,
+        client,
+        "closed this poll."
+        if refreshed
+        else "closed this poll, but i couldn't refresh the card.",
+    )
 
 
 async def cmd_pollclose(ack, command, client) -> None:

@@ -241,6 +241,53 @@ def test_wrong_person_cannot_approve(tmp_path):
         runtime.db, runtime.settings, runtime.agent = old
 
 
+def test_banned_requester_cannot_replay_approval(tmp_path):
+    db = _db(tmp_path)
+    db.add_ban("U1", reason="spam", created_by="U_OWNER")
+    token = "tokban"
+    db.create_pending_action(
+        token=token,
+        user_id="U1",
+        channel_id="C1",
+        thread_ts=None,
+        tool_name="forget",
+        args="{}",
+        summary="delete memory",
+        expires_at="2999-01-01T00:00:00+00:00",
+    )
+    db.set_pending_action_message(token, "9.9")
+    called = []
+
+    class FakeToolbox:
+        async def execute(self, *args):
+            called.append(args)
+            return "ran"
+
+    settings = MagicMock()
+    settings.owner_user_id = "U_OWNER"
+    settings.is_admin.return_value = True
+    client = AsyncMock()
+    client.chat_postMessage.return_value = SimpleNamespace(data={"ts": "10.1"})
+    old = (runtime.db, runtime.settings, runtime.agent, runtime.client)
+    runtime.db, runtime.settings = db, settings
+    runtime.agent = SimpleNamespace(toolbox=FakeToolbox())
+    runtime.client = client
+    try:
+        body = {
+            "actions": [{"value": token}],
+            "user": {"id": "U1"},
+            "channel": {"id": "C1"},
+            "message": {"ts": "9.9"},
+        }
+        asyncio.run(approvals.on_approve(AsyncMock(), body, client))
+        assert called == []
+        action = db.pending_action(token)
+        assert action["status"] == "denied"
+        assert "banned" in str(action.get("result") or "")
+    finally:
+        runtime.db, runtime.settings, runtime.agent, runtime.client = old
+
+
 def test_deny_never_runs(tmp_path):
     db = _db(tmp_path)
     token = "tok789"

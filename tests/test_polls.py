@@ -220,16 +220,29 @@ def test_on_close_checks_permissions_and_closes_poll(tmp_path, monkeypatch):
         assert "only the poll creator" in ephemeral.await_args.args[3]
         assert db.poll("abc123")["closed"] == 0
         assert update.await_count == 0
+        note = ephemeral.await_args
+        assert note.args[0] is client and note.args[1] == "C1" and note.args[2] == "U_RANDOM"
 
         asyncio.run(click("U1"))
         assert db.poll("abc123")["closed"] == 1
         assert update.await_count == 1
         assert "closed this poll" in ephemeral.await_args.args[3]
+        upd = update.await_args
+        assert upd.args[0] is client
+        assert upd.args[1] == "C1"
+        assert upd.args[2] == "1.2"
+        assert upd.kwargs["blocks"]
+        assert not any(
+            block["type"] == "actions" for block in upd.kwargs["blocks"]
+        )
+        note = ephemeral.await_args
+        assert note.args[0] is client and note.args[1] == "C1" and note.args[2] == "U1"
 
         update.reset_mock()
         asyncio.run(click("U1"))
         assert "already closed" in ephemeral.await_args.args[3]
-        assert update.await_count == 0
+        assert update.await_count == 1  # authorized retry repairs the closed card
+        assert update.await_args.args[:3] == (client, "C1", "1.2")
     finally:
         runtime.db, runtime.settings = old
 

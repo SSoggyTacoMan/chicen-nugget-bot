@@ -5,6 +5,8 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
 from bot.ai.tools import ToolContext, Toolbox
 from bot.db import Database
 from bot.features import approvals
@@ -15,6 +17,128 @@ def _db(tmp_path):
     db = Database(str(tmp_path / "workspace.db"))
     db.init()
     return db
+
+
+def test_manage_faq_rejects_incomplete_import_without_changing_faq(tmp_path):
+    db = _db(tmp_path)
+    db.add_faq("Keep me", "Keep this answer")
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    try:
+        with patch(
+            "bot.slack_canvas.read_canvas",
+            AsyncMock(return_value={"html": "<p>x</p>"}),
+        ), patch(
+            "bot.slack_canvas.parse_faq_html",
+            return_value=[{"question": "Incomplete", "answer": ""}],
+        ):
+            result = asyncio.run(
+                box.execute(
+                    "manage_faq",
+                    {"action": "import_canvas", "canvas_id": "F1"},
+                    ctx,
+                )
+            )
+        assert "nothing was changed" in result
+        assert [row["question"] for row in db.list_faq()] == ["Keep me"]
+        with pytest.raises(ValueError):
+            db.replace_faq([{"question": "q", "answer": ""}])
+        assert [row["question"] for row in db.list_faq()] == ["Keep me"]
+    finally:
+        db.close()
+
+
+def test_manage_bookmarks_requires_unique_title_and_prefers_id(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    ctx.client.bookmarks_list.return_value = {
+        "bookmarks": [
+            {"id": "Bk1", "title": "Docs", "link": "https://e.x/1", "type": "link"},
+            {"id": "Bk2", "title": "Docs", "link": "https://e.x/2", "type": "link"},
+            {"id": "Docs", "title": "Different", "link": "https://e.x/3", "type": "link"},
+        ]
+    }
+    try:
+        ambiguous = asyncio.run(
+            box.execute(
+                "manage_bookmarks",
+                {"action": "remove", "bookmark_id": "Docs"},
+                ctx,
+            )
+        )
+        # exact id wins over matching titles
+        assert "removed bookmark 'Docs'" in ambiguous
+        ctx.client.bookmarks_remove.assert_awaited_once_with(
+            channel_id="C_HERE", bookmark_id="Docs"
+        )
+        # remove exact id entry so the duplicate titles are ambiguous
+        ctx.client.bookmarks_list.return_value = {
+            "bookmarks": [
+                {"id": "Bk1", "title": "Docs", "link": "https://e.x/1", "type": "link"},
+                {"id": "Bk2", "title": "Docs", "link": "https://e.x/2", "type": "link"},
+            ]
+        }
+        result = asyncio.run(
+            box.execute(
+                "manage_bookmarks",
+                {"action": "edit", "bookmark_id": "docs", "title": "New"},
+                ctx,
+            )
+        )
+        assert "multiple bookmarks are titled" in result
+    finally:
+        db.close()
+
+
+def test_manage_channel_unarchive_resolves_archived_channel_name(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    ctx.client.conversations_list.return_value = {
+        "channels": [{"id": "C_ARCHIVED", "name": "old-channel"}],
+        "response_metadata": {},
+    }
+    box = Toolbox(ctx.settings, db)
+    try:
+        result = asyncio.run(
+            box.execute(
+                "manage_channel",
+                {"action": "unarchive", "channel": "#old-channel"},
+                ctx,
+            )
+        )
+        assert "unarchived <#C_ARCHIVED>" in result
+        ctx.client.conversations_unarchive.assert_awaited_once_with(
+            channel="C_ARCHIVED"
+        )
+    finally:
+        db.close()
+
+
+def test_manage_anchors_failed_enable_keeps_anchor_disabled(tmp_path):
+    db = _db(tmp_path)
+    db.upsert_anchor("C_HERE", "guide", updated_by="U1")
+    db.set_anchor_enabled("C_HERE", False)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old_db = runtime.db
+    runtime.db = db
+    try:
+        with patch(
+            "bot.features.anchors.post", AsyncMock(return_value=None)
+        ):
+            result = asyncio.run(
+                box.execute(
+                    "manage_anchors",
+                    {"action": "on", "channel": "C_HERE"},
+                    ctx,
+                )
+            )
+        assert "could not post" in result
+        assert db.anchor("C_HERE")["enabled"] == 0
+    finally:
+        runtime.db = old_db
+        db.close()
 
 
 def test_find_tools_aliases_find_new_workspace_tools(tmp_path):

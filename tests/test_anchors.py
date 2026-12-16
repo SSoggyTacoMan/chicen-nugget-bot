@@ -243,3 +243,135 @@ def test_prune_tracking_bounds_locks_and_repost_stamps():
     assert len(anchors._apply_locks) <= anchors._APPLY_LOCK_MAX
     assert "old" not in anchors._last_repost
     assert "new" in anchors._last_repost
+
+
+def test_duplicate_approval_retries_pending_apply(tmp_path):
+    async def main():
+        _reset()
+        db = _db(tmp_path)
+        settings = _settings()
+        client = _client()
+        old = (runtime.db, runtime.settings)
+        runtime.db, runtime.settings = db, settings
+        try:
+            pid = db.create_anchor_proposal("C1", "new text", "U_ADMIN", None)
+            db.approve_anchor_proposal(pid, "U_ADMIN")
+            db.approve_anchor_proposal(pid, "U_ADMIN2")
+            assert db.anchor("C1") is None
+            ok, message = await anchors.approve_proposal(client, pid, "U_ADMIN")
+            assert ok is True
+            assert "anchor updated in <#C1>" in message
+            assert db.anchor("C1")["text"] == "new text"
+            assert db.anchor_proposal(pid)["status"] == "applied"
+        finally:
+            runtime.db, runtime.settings = old
+            _reset()
+
+    asyncio.run(main())
+
+
+def test_anchor_cleanup_failure_keeps_reference_and_already_missing_succeeds(tmp_path):
+    async def main():
+        _reset()
+        db = _db(tmp_path)
+        settings = _settings()
+        client = _client()
+        old = (runtime.db, runtime.settings)
+        runtime.db, runtime.settings = db, settings
+        try:
+            db.upsert_anchor("C1", "old", message_ts="1.1", updated_by="U1")
+            db.set_anchor_message("C1", "1.1")
+            client.chat_delete.side_effect = RuntimeError("missing_scope")
+            await anchors.cmd_anchor(
+                AsyncMock(),
+                {"user_id": "U_ADMIN", "channel_id": "C_ADMIN", "text": "remove <#C1>"},
+                client,
+            )
+            assert db.anchor("C1") is not None
+
+            client.chat_delete.side_effect = RuntimeError("message_not_found")
+            await anchors.cmd_anchor(
+                AsyncMock(),
+                {"user_id": "U_ADMIN", "channel_id": "C_ADMIN", "text": "remove <#C1>"},
+                client,
+            )
+            assert db.anchor("C1") is None
+        finally:
+            runtime.db, runtime.settings = old
+            _reset()
+
+    asyncio.run(main())
+
+
+def test_deny_helper_rechecks_status_under_lock(tmp_path):
+    async def main():
+        _reset()
+        db = _db(tmp_path)
+        settings = _settings()
+        client = _client()
+        old = (runtime.db, runtime.settings)
+        runtime.db, runtime.settings = db, settings
+        try:
+            pid = db.create_anchor_proposal("C1", "new", "U_ADMIN", None)
+            db.decide_anchor_proposal(pid, "applied", "U_ADMIN")
+            ok, message = await anchors.deny_proposal(client, pid, "U_ADMIN2")
+            assert ok is False
+            assert "not pending" in message
+            assert db.anchor_proposal(pid)["status"] == "applied"
+        finally:
+            runtime.db, runtime.settings = old
+            _reset()
+
+    asyncio.run(main())
+
+
+def test_anchor_without_stored_message_reference_can_be_removed(tmp_path):
+    async def main():
+        _reset()
+        db = _db(tmp_path)
+        settings = _settings()
+        client = _client()
+        old = (runtime.db, runtime.settings)
+        runtime.db, runtime.settings = db, settings
+        try:
+            db.upsert_anchor("C1", "legacy", updated_by="U1")
+            ok, status = await anchors._remove_message(client, db.anchor("C1"))
+            assert ok is True and status == "already_missing"
+            await anchors.cmd_anchor(
+                AsyncMock(),
+                {"user_id": "U_ADMIN", "channel_id": "C_ADMIN", "text": "remove <#C1>"},
+                client,
+            )
+            assert db.anchor("C1") is None
+        finally:
+            runtime.db, runtime.settings = old
+            _reset()
+
+    asyncio.run(main())
+
+
+def test_anchor_off_failure_still_stops_reposts(tmp_path):
+    async def main():
+        _reset()
+        db = _db(tmp_path)
+        settings = _settings()
+        client = _client()
+        old = (runtime.db, runtime.settings)
+        runtime.db, runtime.settings = db, settings
+        try:
+            db.upsert_anchor("C1", "old", message_ts="1.1", updated_by="U1")
+            db.set_anchor_message("C1", "1.1")
+            client.chat_delete.side_effect = RuntimeError("missing_scope")
+            await anchors.cmd_anchor(
+                AsyncMock(),
+                {"user_id": "U_ADMIN", "channel_id": "C_ADMIN", "text": "off <#C1>"},
+                client,
+            )
+            anchor = db.anchor("C1")
+            assert anchor is not None
+            assert anchor["enabled"] == 0
+        finally:
+            runtime.db, runtime.settings = old
+            _reset()
+
+    asyncio.run(main())

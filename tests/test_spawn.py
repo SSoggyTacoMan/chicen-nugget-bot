@@ -5,6 +5,8 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
 from bot.ai.tools import ToolContext, Toolbox
 from bot.features import approvals, spawn
 from bot.runtime import runtime
@@ -234,8 +236,10 @@ def test_spawn_role_picker_posts_toggle_buttons_and_handler(tmp_path):
             elements = blocks[1]["elements"]
             assert [item["value"] for item in elements] == ["S111", "S222"]
             assert all(
-                item["action_id"] == spawn.ROLE_TOGGLE_ACTION for item in elements
+                item["action_id"].startswith(f"{spawn.ROLE_TOGGLE_ACTION}_")
+                for item in elements
             )
+            assert len({item["action_id"] for item in elements}) == 2
 
             runtime.user_client = AsyncMock()
             respond = AsyncMock()
@@ -851,9 +855,10 @@ def test_form_submission_rate_limit_and_long_answer_storage(tmp_path):
             [{"label": f"Field {i}", "value": long_answer} for i in range(5)],
             "U1",
         )
-        assert len(blocks) == 6  # header + all five answers
-        assert all("Field" in block["text"]["text"] for block in blocks[1:])
-        assert "&amp;" in blocks[1]["text"]["text"]
+        all_text = "\n".join(block["text"]["text"] for block in blocks)
+        assert all(f"*Field {i}*" in all_text for i in range(5))
+        assert "&amp;" in all_text
+        assert "…" not in all_text  # complete content, split instead of dropped
 
         # 10 recent submissions hit the rate limit before the 11th is stored
         for i in range(9):
@@ -876,6 +881,70 @@ def test_form_submission_rate_limit_and_long_answer_storage(tmp_path):
         ack.assert_awaited_once_with()
         assert "too many responses" in ep.call_args.args[3]
         assert len(db.form_submissions(form_id)) == before
+    finally:
+        runtime.db = old_db
+        db.close()
+
+
+def test_form_delivery_failure_reports_and_retries(tmp_path):
+    db = _db(tmp_path)
+    old_db = runtime.db
+    runtime.db = db
+    try:
+        form_id = spawn.create_form(
+            db,
+            channel_id="C1",
+            destination_channel_id="C2",
+            title="Feedback",
+            description="",
+            message_text="",
+            button_label="open",
+            fields=[{"label": "Note", "type": "short", "required": True, "placeholder": ""}],
+            anonymous=False,
+            created_by="U1",
+        )
+        row = db.form(form_id)
+        view = spawn.form_modal_view(row)
+        assert view["blocks"][0]["element"]["max_length"] == 300
+        with pytest.raises(ValueError):
+            spawn.create_form(
+                db,
+                channel_id="C1",
+                destination_channel_id="C1",
+                title="huge",
+                description="",
+                message_text="",
+                button_label="open",
+                fields=[{"label": "x" * 30000, "type": "short", "required": True, "placeholder": ""}],
+                anonymous=False,
+                created_by="U1",
+            )
+        ack = AsyncMock()
+        state = {
+            "private_metadata": view["private_metadata"],
+            "state": {"values": {"f0": {"value": {"value": "hello"}}}},
+        }
+        with patch("bot.features.spawn.post", AsyncMock(return_value=None)), patch(
+            "bot.features.spawn.post_ephemeral", AsyncMock(return_value=True)
+        ) as ephemeral:
+            asyncio.run(
+                spawn.on_form_submit(ack, {"user": {"id": "U1"}}, state, AsyncMock())
+            )
+        assert "response was saved" in ephemeral.call_args.args[3]
+        assert "submitted - thanks!" not in ephemeral.call_args.args[3]
+        rows = db.form_submissions(form_id)
+        assert rows[0]["delivered"] == 0
+        assert rows[0]["delivery_attempts"] == 1
+
+        client = AsyncMock()
+        with patch(
+            "bot.features.spawn.post", AsyncMock(return_value={"ts": "21.1"})
+        ) as posted:
+            assert asyncio.run(spawn.retry_form_deliveries(client)) == 1
+        assert posted.call_args.args[1] == "C2"
+        rows = db.form_submissions(form_id)
+        assert rows[0]["delivered"] == 1
+        assert asyncio.run(spawn.retry_form_deliveries(client)) == 0
     finally:
         runtime.db = old_db
         db.close()
@@ -958,6 +1027,7 @@ def test_spawn_signup_auto_closes_at_deadline(tmp_path):
             assert "spawned signup" in result
             blocks = send.call_args.kwargs["blocks"]
             assert "closes <t:" in blocks[1]["text"]["text"]
+            assert ":f|" in blocks[1]["text"]["text"]  # timestamp, format, fallback
             signup_id = db._one("SELECT id FROM spawn_signups")["id"]
             row = db.signup(signup_id)
             assert row["closes_at"] is not None and row["closed"] == 0
@@ -999,6 +1069,104 @@ def test_spawn_signup_auto_closes_at_deadline(tmp_path):
         asyncio.run(run())
     finally:
         runtime.db = old_db
+        db.close()
+
+
+def test_signup_deadline_enforced_and_refresh_queue_retries(tmp_path):
+    db = _db(tmp_path)
+    old_db, old_settings = runtime.db, runtime.settings
+    runtime.db = db
+    runtime.settings = SimpleNamespace(
+        owner_user_id="U_OWNER", is_admin=lambda user: user == "U_ADMIN"
+    )
+    try:
+        async def run():
+            signup_id = spawn.create_signup(
+                db,
+                channel_id="C1",
+                title="Due",
+                capacity=1,
+                waitlist=True,
+                closes_at=1.0,
+                created_by="U_OWNER",
+            )
+            respond = AsyncMock()
+            with patch(
+                "bot.features.spawn.update", AsyncMock(return_value=True)
+            ), patch(
+                "bot.features.spawn._refresh_signup_message",
+                AsyncMock(return_value=True),
+            ):
+                await spawn.on_signup_join(
+                    AsyncMock(),
+                    {"user": {"id": "U2"}, "channel": {"id": "C1"}},
+                    {"value": signup_id},
+                    AsyncMock(),
+                    respond,
+                )
+            assert "that signup is closed" in respond.call_args.kwargs["text"]
+            assert db.signup(signup_id)["closed"] == 1
+            assert db.signup_members(signup_id) == []
+            # leave at deadline also refuses and doesn't promote
+            signup2 = spawn.create_signup(
+                db,
+                channel_id="C1",
+                title="Due2",
+                capacity=1,
+                waitlist=True,
+                closes_at=1.0,
+                created_by="U_OWNER",
+            )
+            db._execute(
+                "INSERT INTO spawn_signup_members (signup_id, user_id, created_at) "
+                "VALUES (?, 'U1', '2026-01-01T00:00:00+00:00')",
+                (signup2,),
+            )
+            db._execute(
+                "INSERT INTO spawn_signup_waitlist (signup_id, user_id, created_at) "
+                "VALUES (?, 'U3', '2026-01-01T00:00:00+00:00')",
+                (signup2,),
+            )
+            with patch(
+                "bot.features.spawn.update", AsyncMock(return_value=True)
+            ):
+                await spawn.on_signup_leave(
+                    AsyncMock(),
+                    {"user": {"id": "U1"}, "channel": {"id": "C1"}},
+                    {"value": signup2},
+                    AsyncMock(),
+                    respond,
+                )
+            assert "that signup is closed" in respond.call_args.kwargs["text"]
+            assert db.signup_waitlist(signup2) == ["U3"]
+            assert db.signup_members(signup2) == ["U1"]
+
+            # scheduler closes due signup; failed card edit queues and retries
+            signup3 = spawn.create_signup(
+                db,
+                channel_id="C1",
+                title="Due3",
+                closes_at=1.0,
+                created_by="U_OWNER",
+            )
+            db.set_signup_message(signup3, "C1", "3.3")
+            client = AsyncMock()
+            with patch("bot.features.spawn.update", AsyncMock(return_value=False)):
+                assert await spawn.close_expired_signups(client) == 1
+            assert db.signup(signup3)["closed"] == 1
+            assert [row["item_id"] for row in db.queued_refreshes("signup")] == [
+                signup3
+            ]
+            with patch(
+                "bot.features.spawn.update", AsyncMock(return_value=True)
+            ) as edit:
+                await spawn.close_expired_signups(client)
+            assert db.queued_refreshes("signup") == []
+            assert edit.await_count == 1
+
+        asyncio.run(run())
+    finally:
+        runtime.db, runtime.settings = old_db, old_settings
         db.close()
 
 
@@ -1114,6 +1282,16 @@ def test_signup_close_button_permissions_and_closed_state(tmp_path):
                 assert "that signup is closed" in respond.call_args.kwargs["text"]
                 assert db.signup_members(signup_id) == []
 
+            # an authorized repeat close click repairs the card
+            with patch(
+                "bot.features.spawn.update", AsyncMock(return_value=True)
+            ) as edit:
+                await spawn.on_signup_close(
+                    ack, body_owner, {"value": signup_id}, AsyncMock(), respond
+                )
+            assert "already closed" in respond.call_args.kwargs["text"]
+            assert edit.await_count == 1
+
             # open board shows a close button
             signup2 = spawn.create_signup(db, channel_id="C1", title="Open", created_by="U1")
             _, blocks = spawn.signup_message(db, signup2)
@@ -1159,8 +1337,8 @@ def test_spawn_shift_board_and_claim_handlers(tmp_path):
             assert "open" in blocks[2]["text"]["text"]
             claim_buttons = blocks[3]["elements"]
             assert [b["action_id"] for b in claim_buttons] == [
-                spawn.SHIFT_CLAIM_ACTION,
-                spawn.SHIFT_CLAIM_ACTION,
+                f"{spawn.SHIFT_CLAIM_ACTION}_0",
+                f"{spawn.SHIFT_CLAIM_ACTION}_1",
             ]
             assert claim_buttons[0]["value"].endswith(":0")
             board_id = claim_buttons[0]["value"].rsplit(":", 1)[0]
@@ -2008,4 +2186,85 @@ def test_spawn_poll_supports_ten_options(tmp_path):
         asyncio.run(run())
     finally:
         runtime.db = old_db
+        db.close()
+
+
+def test_form_delivery_migration_backfills_existing_rows(tmp_path):
+    import sqlite3
+
+    from bot.db import Database
+
+    path = tmp_path / "old_forms.db"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE spawn_form_submissions ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, form_id TEXT NOT NULL, "
+        "user_id TEXT NOT NULL DEFAULT '', answers_json TEXT NOT NULL DEFAULT '[]', "
+        "summary TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)"
+    )
+    conn.execute(
+        "INSERT INTO spawn_form_submissions (form_id, user_id, answers_json, summary, created_at) "
+        "VALUES ('old-form', 'U1', '[]', 'summary', '2026-01-01T00:00:00+00:00')"
+    )
+    conn.commit()
+    conn.close()
+    db = Database(str(path))
+    db.init()
+    try:
+        rows = db.form_submissions("old-form")
+        assert len(rows) == 1
+        assert rows[0]["delivered"] == 1
+        assert db.pending_form_deliveries() == []
+    finally:
+        db.close()
+
+
+def test_refresh_queue_rotates_fairly_and_expires(tmp_path):
+    db = _db(tmp_path)
+    try:
+        for item in ("a", "b", "c"):
+            db.queue_refresh("signup", item)
+        db.record_refresh_failure("signup", "a")
+        assert [row["item_id"] for row in db.queued_refreshes("signup")] == [
+            "b",
+            "c",
+            "a",
+        ]
+        for _ in range(9):
+            db.record_refresh_failure("signup", "a")
+        assert [row["item_id"] for row in db.queued_refreshes("signup")] == [
+            "b",
+            "c",
+        ]
+    finally:
+        db.close()
+
+
+def test_form_delivery_schema_default_treats_rollback_writes_as_handled(tmp_path):
+    import sqlite3
+
+    from bot.db import Database
+
+    path = tmp_path / "rollback_forms.db"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE spawn_form_submissions ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, form_id TEXT NOT NULL, "
+        "user_id TEXT NOT NULL DEFAULT '', answers_json TEXT NOT NULL DEFAULT '[]', "
+        "summary TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)"
+    )
+    conn.commit()
+    conn.close()
+    db = Database(str(path))
+    db.init()
+    try:
+        # legacy writer omits delivered; default must mark it handled, not queued
+        db._execute(
+            "INSERT INTO spawn_form_submissions (form_id, user_id, answers_json, summary, created_at) "
+            "VALUES ('legacy', 'U1', '[]', 's', '2026-01-01T00:00:00+00:00')"
+        )
+        rows = db.form_submissions("legacy")
+        assert rows[0]["delivered"] == 1
+        assert db.pending_form_deliveries() == []
+    finally:
         db.close()

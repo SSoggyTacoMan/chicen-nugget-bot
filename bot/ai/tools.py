@@ -5019,76 +5019,110 @@ class Toolbox:
             declared = 0
         if declared > limit:
             raise ValueError("that image is too large to edit (max 8MB)")
-        token = str(getattr(ctx.settings, "slack_bot_token", "") or "")
-        if not token:
-            token = str(getattr(ctx.client, "token", "") or "")
-        cookie = getattr(ctx.settings, "slack_user_cookie", None)
+        cookie = getattr(ctx.settings, "slack_user_cookie", None) or getattr(
+            ctx.settings, "slack_web_cookie", None
+        )
+        tokens: list[str] = []
+        for client in (
+            ctx.client,
+            ctx.bot_client,
+            ctx.user_client,
+        ):
+            raw_token = getattr(client, "token", None)
+            if isinstance(raw_token, str) and raw_token and raw_token not in tokens:
+                tokens.append(raw_token)
+        configured = str(getattr(ctx.settings, "slack_bot_token", "") or "")
+        if configured and configured not in tokens:
+            tokens.insert(0, configured)
+        auth_attempts: list[dict[str, str]] = []
+        for token in tokens:
+            for headers in _slack_file_auth(token, cookie):
+                if headers not in auth_attempts:
+                    auth_attempts.append(headers)
+        if not tokens and cookie:
+            auth_attempts = _slack_file_auth(None, cookie)
+        last_error = ""
+        label = str(file.get("name") or "that Slack image")
         async with httpx.AsyncClient(
             timeout=20,
             follow_redirects=True,
             event_hooks={"request": [slack_host_filter]},
         ) as http:
-            for headers in _slack_file_auth(token, cookie):
+            for headers in auth_attempts:
                 try:
                     status, content, _ = await _download_capped(
                         http, url, limit, headers=headers
                     )
                 except Exception as exc:  # noqa: BLE001
+                    last_error = redact_error(str(exc), 160)
                     logger.warning(
-                        "reference image download failed: %s",
-                        redact_error(str(exc), 160),
+                        "reference image download failed: %s", last_error
                     )
                     continue
                 if status == 200 and content is None:
                     raise ValueError("that image is too large to edit (max 8MB)")
                 if status != 200 or not content:
+                    last_error = f"HTTP {status}"
                     continue
-                label = str(file.get("name") or "that Slack image")
                 mime = _sniff_image_mime(content)
                 if mime is None and allow_svg and image_overlay.looks_like_svg(content):
                     try:
                         image_overlay.validate_svg(content)
                     except image_overlay.OverlayError as exc:
-                        raise ValueError(str(exc)) from exc
+                        last_error = str(exc)
+                        continue
                     return content, "image/svg+xml"
                 if mime is None:
-                    raise ValueError(
+                    # Could be Slack's HTML login page for this auth attempt;
+                    # try the next credential (for example the cookie) first.
+                    last_error = (
                         f"{label} isn't a png, jpeg, gif, webp"
                         + (" or svg" if allow_svg else "")
                         + " image"
                     )
+                    continue
                 return content, mime
-        raise ValueError("couldn't download that Slack image")
+        raise ValueError(last_error or "couldn't download that Slack image")
 
     async def _reference_from_slack_file(
         self, file_id: str, ctx: ToolContext, *, allow_svg: bool = False
     ) -> tuple[bytes, str]:
-        client = ctx.bot_client or ctx.client
-        try:
-            response = await client.files_info(file=file_id)
-        except Exception as exc:  # noqa: BLE001
-            raise ValueError(
-                f"couldn't look up Slack file {file_id}: {redact_error(str(exc), 160)}"
-            ) from exc
-        file = response.get("file") if hasattr(response, "get") else None
-        if not isinstance(file, dict):
-            raise ValueError(f"couldn't find Slack file {file_id}")
-        channels: set[str] = set()
-        for key in ("channels", "groups", "ims", "mpims"):
-            channels.update(
-                item for item in (file.get(key) or []) if isinstance(item, str)
+        clients: list[Any] = []
+        for candidate in (ctx.bot_client, ctx.client, ctx.user_client):
+            if candidate is not None and candidate not in clients:
+                clients.append(candidate)
+        last_error = ""
+        verification_error = ""
+        for client in clients:
+            try:
+                response = await client.files_info(file=file_id)
+            except Exception as exc:  # noqa: BLE001
+                last_error = f"couldn't look up Slack file {file_id}: {redact_error(str(exc), 160)}"
+                continue
+            file = response.get("file") if hasattr(response, "get") else None
+            if not isinstance(file, dict):
+                last_error = f"couldn't find Slack file {file_id}"
+                continue
+            channels: set[str] = set()
+            for key in ("channels", "groups", "ims", "mpims"):
+                channels.update(
+                    item for item in (file.get(key) or []) if isinstance(item, str)
+                )
+            if not ctx.channel_id or ctx.channel_id not in channels:
+                verification_error = (
+                    "that Slack file isn't shared in this conversation, or its channel "
+                    "couldn't be verified"
+                )
+                continue
+            mimetype = str(file.get("mimetype") or "")
+            if mimetype and not mimetype.startswith("image/"):
+                raise ValueError("that Slack file isn't an image")
+            return await self._download_reference_slack_file(
+                file, ctx, allow_svg=allow_svg
             )
-        if not ctx.channel_id or ctx.channel_id not in channels:
-            raise ValueError(
-                "that Slack file isn't shared in this conversation, or its channel "
-                "couldn't be verified"
-            )
-        mimetype = str(file.get("mimetype") or "")
-        if mimetype and not mimetype.startswith("image/"):
-            raise ValueError("that Slack file isn't an image")
-        return await self._download_reference_slack_file(
-            file, ctx, allow_svg=allow_svg
-        )
+        if verification_error:
+            raise ValueError(verification_error)
+        raise ValueError(last_error or f"couldn't find Slack file {file_id}")
 
     async def _reference_from_avatar(
         self, query: str, ctx: ToolContext, *, allow_svg: bool = False
@@ -5196,28 +5230,48 @@ class Toolbox:
                     break
         if not files and ctx.thread_ts:
             for client in clients:
-                try:
-                    result = await client.conversations_replies(
-                        channel=channel, ts=ctx.thread_ts, limit=200
-                    )
-                except Exception:  # noqa: BLE001
-                    continue
-                raw_messages = (
-                    result.get("messages") if hasattr(result, "get") else []
-                )
-                messages = (
-                    [message for message in raw_messages if isinstance(message, dict)]
-                    if isinstance(raw_messages, list)
-                    else []
-                )
-                for message in reversed(messages):
-                    found = self._image_files_on_message(
-                        message, allow_svg=allow_svg
-                    )
-                    if found:
-                        files = found
+                cursor: str | None = None
+                seen_cursors: set[str] = set()
+                scanned = 0
+                best_ts = float("-inf")
+                while scanned < 2000:
+                    kwargs: dict[str, Any] = {
+                        "channel": channel,
+                        "ts": ctx.thread_ts,
+                        "limit": 200,
+                    }
+                    if cursor:
+                        kwargs["cursor"] = cursor
+                    try:
+                        result = await client.conversations_replies(**kwargs)
+                    except Exception:  # noqa: BLE001
                         break
-                if files or messages:
+                    raw_messages = (
+                        result.get("messages") if hasattr(result, "get") else []
+                    )
+                    messages = (
+                        [message for message in raw_messages if isinstance(message, dict)]
+                        if isinstance(raw_messages, list)
+                        else []
+                    )
+                    scanned += len(messages)
+                    for message in messages:
+                        try:
+                            message_ts = float(message.get("ts") or 0)
+                        except (TypeError, ValueError):
+                            message_ts = 0.0
+                        found = self._image_files_on_message(
+                            message, allow_svg=allow_svg
+                        )
+                        if found and message_ts >= best_ts:
+                            files = found
+                            best_ts = message_ts
+                    next_cursor = ((result.get("response_metadata") or {}).get("next_cursor")) if hasattr(result, "get") else None
+                    if not next_cursor or next_cursor in seen_cursors:
+                        break
+                    seen_cursors.add(next_cursor)
+                    cursor = str(next_cursor)
+                if files:
                     break
         if not files:
             raise ValueError(
@@ -5639,7 +5693,9 @@ class Toolbox:
                 }
             )
 
-        channel_id = await self._resolve_channel(ctx, raw_channel)
+        channel_id = await self._resolve_channel(
+            ctx, raw_channel, include_archived=action == "unarchive"
+        )
         if not channel_id:
             return _error(f"could not resolve channel {raw_channel!r}")
 
@@ -7092,31 +7148,13 @@ class Toolbox:
                 proposal_id = int(args.get("proposal_id"))
             except (TypeError, ValueError):
                 return _error(f"proposal_id is required to {action} an anchor proposal")
-            proposal = db.anchor_proposal(proposal_id)
-            if proposal is None or proposal.get("status") != "pending":
-                return _error("that proposal is not pending")
-            if anchor_feature._expired(proposal):
-                db.decide_anchor_proposal(proposal_id, "expired", ctx.user_id)
-                await anchor_feature._update_review(
-                    client, proposal, "this proposal expired and was not applied."
-                )
-                return _error("that proposal expired")
             if action == "deny":
-                db.decide_anchor_proposal(proposal_id, "denied", ctx.user_id)
-                await anchor_feature._update_review(
-                    client, proposal, f"denied by <@{ctx.user_id}>. nothing changed."
+                ok, message = await anchor_feature.deny_proposal(
+                    client, proposal_id, ctx.user_id
                 )
-                return "denied. nothing changed."
-            added = db.approve_anchor_proposal(proposal_id, ctx.user_id)
-            proposal = db.anchor_proposal(proposal_id) or proposal
-            if not added:
-                count = db.anchor_approval_count(proposal_id)
-                return (
-                    f"you already approved #{proposal_id} "
-                    f"({count}/{anchor_feature._required(db)})."
-                )
-            ok, message = await anchor_feature._apply_if_ready(
-                client, proposal, applied_by=ctx.user_id
+                return message if ok else _error(message)
+            ok, message = await anchor_feature.approve_proposal(
+                client, proposal_id, ctx.user_id
             )
             return message if ok else _error(message)
         raw_channel = str(args.get("channel") or "here").strip()
@@ -7125,21 +7163,39 @@ class Toolbox:
             return _error(f"could not resolve channel {raw_channel!r}")
         anchor = db.anchor(target)
         if action == "remove":
-            if anchor:
-                await anchor_feature._remove_message(client, anchor)
+            if anchor is None:
+                return _error(f"<#{target}> has no anchor.")
+            cleanup_ok, cleanup_msg = await anchor_feature._remove_message(client, anchor)
+            if not cleanup_ok:
+                return _error(
+                    f"could not remove the anchor message: {cleanup_msg}; the stored anchor was kept"
+                )
             removed = db.delete_anchor(target)
-            return (
-                f"anchor removed from <#{target}>."
-                if removed
-                else _error(f"<#{target}> has no anchor.")
+            if not removed:
+                return _error(f"<#{target}> has no anchor.")
+            note = (
+                " (message was already gone)"
+                if cleanup_msg == "already_missing"
+                else ""
             )
+            return f"anchor removed from <#{target}>{note}."
         if anchor is None:
             return _error(f"<#{target}> has no anchor.")
         if action == "off":
-            await anchor_feature._remove_message(client, anchor)
             db.set_anchor_enabled(target, False)
-            return f"anchor off in <#{target}>."
-        db.set_anchor_enabled(target, True)
+            cleanup_ok, cleanup_msg = await anchor_feature._remove_message(client, anchor)
+            if not cleanup_ok:
+                return _error(
+                    f"anchor off in <#{target}> (future reposts stopped), but the "
+                    f"existing message could not be removed: {cleanup_msg}; the stored "
+                    "anchor was kept for cleanup"
+                )
+            note = (
+                " (message was already gone)"
+                if cleanup_msg == "already_missing"
+                else ""
+            )
+            return f"anchor off in <#{target}>{note}."
         ok, message = await anchor_feature._apply(
             client, {**anchor, "channel_id": target}, applied_by=ctx.user_id
         )
@@ -7214,15 +7270,11 @@ class Toolbox:
                 return _error(
                     "i read the canvas but found no question/answer pairs"
                 )
-            ctx.db.clear_faq()
-            for entry in entries:
-                ctx.db.add_faq(
-                    str(entry.get("question") or ""),
-                    str(entry.get("answer") or ""),
-                    section_id=str(entry.get("section_id") or ""),
-                    created_by=ctx.user_id,
-                )
-            return f"imported {len(entries)} FAQ entries from `{inline_code(canvas_id)}`."
+            try:
+                imported = ctx.db.replace_faq(entries, created_by=ctx.user_id)
+            except ValueError as exc:
+                return _error(f"canvas import rejected; nothing was changed: {exc}")
+            return f"imported {imported} FAQ entries from `{inline_code(canvas_id)}`."
         query = str(args.get("query") or "").strip()
         if action in {"list", "search"}:
             if query:
@@ -7428,12 +7480,29 @@ class Toolbox:
         bookmarks, list_error = await self._list_bookmarks(client, channel_id)
         if list_error:
             return _error(list_error)
-        for item in bookmarks or []:
-            if str(item.get("id") or "") == raw_bookmark or str(
-                item.get("title") or ""
-            ).strip().lower() == raw_bookmark.lower():
-                bookmark_id = str(item.get("id") or raw_bookmark)
-                break
+        exact_id = next(
+            (
+                item
+                for item in bookmarks or []
+                if str(item.get("id") or "") == raw_bookmark
+            ),
+            None,
+        )
+        if exact_id is not None:
+            bookmark_id = str(exact_id.get("id") or raw_bookmark)
+        else:
+            title_matches = [
+                item
+                for item in bookmarks or []
+                if str(item.get("title") or "").strip().lower()
+                == raw_bookmark.lower()
+            ]
+            if len(title_matches) > 1:
+                return _error(
+                    f"multiple bookmarks are titled {raw_bookmark!r}; pass the bookmark id"
+                )
+            if len(title_matches) == 1:
+                bookmark_id = str(title_matches[0].get("id") or raw_bookmark)
         if action == "edit":
             fields: dict[str, Any] = {}
             title = str(args.get("title") or "").strip()
@@ -13802,7 +13871,9 @@ class Toolbox:
         )
 
     # ---------------------------------------------------------------- helpers
-    async def _resolve_channel(self, ctx: ToolContext, value: str) -> str | None:
+    async def _resolve_channel(
+        self, ctx: ToolContext, value: str, *, include_archived: bool = False
+    ) -> str | None:
         value = value.strip()
         if value.lower() in {"here", "this", "current"}:
             return ctx.channel_id
@@ -13820,6 +13891,31 @@ class Toolbox:
             if candidate is not None and candidate not in clients:
                 clients.append(candidate)
         for client in clients:
+            if include_archived:
+                try:
+                    cursor = None
+                    while True:
+                        response = await client.conversations_list(
+                            types="public_channel,private_channel",
+                            exclude_archived=False,
+                            limit=200,
+                            cursor=cursor,
+                        )
+                        for channel in response.get("channels") or []:
+                            if str(channel.get("name", "")).lower() == needle:
+                                return channel.get("id")
+                        cursor = (response.get("response_metadata") or {}).get(
+                            "next_cursor"
+                        )
+                        if not cursor:
+                            break
+                    continue
+                except Exception:
+                    logger.debug(
+                        "could not list archived channels for resolution",
+                        exc_info=True,
+                    )
+                    continue
             try:
                 channels = await all_channels(client)
             except Exception:
