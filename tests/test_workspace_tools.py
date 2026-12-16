@@ -284,8 +284,15 @@ def test_manage_anchors_list_propose_and_remove(tmp_path):
     db = _db(tmp_path)
     ctx = _ctx(db)
     box = Toolbox(ctx.settings, db)
-    old_db, old_client = runtime.db, runtime.client
+    old_db, old_client, old_settings = runtime.db, runtime.client, runtime.settings
     runtime.db = db
+    runtime.settings = SimpleNamespace(
+        owner_user_id="U_OWNER",
+        is_admin=lambda user: user == "U_ADMIN",
+        access_channel_id="C_ADMIN",
+        admin_channel_id="C_ADMIN",
+        logs_channel_id="",
+    )
     try:
         async def run():
             empty = json.loads(
@@ -338,7 +345,7 @@ def test_manage_anchors_list_propose_and_remove(tmp_path):
 
         asyncio.run(run())
     finally:
-        runtime.db, runtime.client = old_db, old_client
+        runtime.db, runtime.client, runtime.settings = old_db, old_client, old_settings
         db.close()
 
 
