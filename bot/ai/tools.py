@@ -2461,11 +2461,11 @@ class Toolbox:
             ),
             tool(
                 "manage_anchors",
-                "Manage pinned channel guide anchors: list/status, propose a new anchor text (goes live after the configured admin approvals), approve/deny a pending proposal, turn an anchor on/off, repost it, or remove it. Owner/admin only; changes ask for approval.",
+                "Manage pinned channel guide anchors: list/status, list pending proposals, propose a new anchor text (goes live after the configured admin approvals), approve/deny a pending proposal, turn an anchor on/off, repost it, or remove it. Owner/admin only; changes ask for approval.",
                 {
                     "action": {
                         "type": "string",
-                        "enum": ["list", "propose", "approve", "deny", "on", "off", "repost", "remove"],
+                        "enum": ["list", "proposals", "propose", "approve", "deny", "on", "off", "repost", "remove"],
                         "description": "Action to perform.",
                     },
                     "channel": {
@@ -6970,6 +6970,7 @@ class Toolbox:
             action = "list"
         if action not in {
             "list",
+            "proposals",
             "propose",
             "approve",
             "deny",
@@ -6979,12 +6980,30 @@ class Toolbox:
             "remove",
         }:
             return _error(
-                "action must be list, propose, approve, deny, on, off, repost, or remove"
+                "action must be list, proposals, propose, approve, deny, on, off, repost, or remove"
             )
         db = runtime.db or ctx.db
         if db is None:
             return _error("the database isn't ready")
         client = ctx.bot_client or ctx.client
+        if action == "proposals":
+            required = anchor_feature._required(db)
+            return _json(
+                [
+                    {
+                        "id": row.get("id"),
+                        "channel_id": row.get("channel_id"),
+                        "text": row.get("text") or "",
+                        "proposed_by": row.get("proposed_by") or "",
+                        "approvals": db.anchor_approval_count(int(row["id"])),
+                        "required": required,
+                        "created_at": row.get("created_at"),
+                        "expires_at": row.get("expires_at"),
+                        "expired": anchor_feature._expired(row),
+                    }
+                    for row in db.pending_anchor_proposals()
+                ]
+            )
         if action == "list":
             rows = db.anchors()
             payload = []

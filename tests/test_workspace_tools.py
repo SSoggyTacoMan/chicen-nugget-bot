@@ -304,6 +304,11 @@ def test_manage_anchors_list_propose_and_remove(tmp_path):
             )
             assert "proposal #1 created" in proposed
             assert db.anchor_proposal(1)["status"] == "pending"
+            pending_list = json.loads(
+                await box.execute("manage_anchors", {"action": "proposals"}, ctx)
+            )
+            assert pending_list[0]["id"] == 1
+            assert pending_list[0]["approvals"] == 1
             approved = await box.execute(
                 "manage_anchors",
                 {

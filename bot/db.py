@@ -3104,6 +3104,12 @@ class Database:
             "SELECT * FROM anchor_proposals WHERE id = ?", (proposal_id,)
         )
 
+    def pending_anchor_proposals(self) -> list[dict[str, Any]]:
+        return self._all(
+            "SELECT * FROM anchor_proposals WHERE status = 'pending' "
+            "ORDER BY created_at, id"
+        )
+
     def pending_anchor_proposal(self, channel_id: str) -> dict[str, Any] | None:
         return self._one(
             "SELECT * FROM anchor_proposals WHERE channel_id = ? AND status = 'pending' "
