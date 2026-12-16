@@ -1389,6 +1389,10 @@ class Database:
                 f"DELETE FROM {child} WHERE {column} NOT IN "
                 f"(SELECT id FROM {parent})"
             )
+        self._execute(
+            "DELETE FROM spawn_signup_waitlist WHERE signup_id NOT IN "
+            "(SELECT id FROM spawn_signups)"
+        )
         for table in (
             "spawn_info_buttons",
             "spawn_reminder_buttons",
