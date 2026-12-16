@@ -859,6 +859,80 @@ def test_spawn_claim_button_and_toggle_handler(tmp_path):
         db.close()
 
 
+def test_signup_waitlist_adds_and_promotes(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old_db = runtime.db
+    runtime.db = db
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "19.1"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_signup",
+                    {"title": "Workshop", "capacity": 1, "waitlist": True},
+                    ctx,
+                )
+            assert "waitlist" in result
+            signup_id = db._one("SELECT id FROM spawn_signups")["id"]
+            assert db.signup(signup_id)["waitlist"] == 1
+
+            respond = AsyncMock()
+            body1 = {"user": {"id": "U1"}, "channel": {"id": "C_HERE"}}
+            body2 = {"user": {"id": "U2"}, "channel": {"id": "C_HERE"}}
+            with patch("bot.features.spawn.update", AsyncMock(return_value=True)) as edit:
+                await spawn.on_signup_join(
+                    AsyncMock(), body1, {"value": signup_id}, AsyncMock(), respond
+                )
+                assert "you're signed up" in respond.call_args.kwargs["text"]
+                await spawn.on_signup_join(
+                    AsyncMock(), body2, {"value": signup_id}, AsyncMock(), respond
+                )
+                assert "you're on the waitlist" in respond.call_args.kwargs["text"]
+                blocks = edit.call_args.kwargs["blocks"]
+                assert "Waitlist (1)" in blocks[2]["text"]["text"]
+                assert "<@U2>" in blocks[2]["text"]["text"]
+                assert db.signup_members(signup_id) == ["U1"]
+                assert db.signup_waitlist(signup_id) == ["U2"]
+                # duplicate waitlist join is refused
+                await spawn.on_signup_join(
+                    AsyncMock(), body2, {"value": signup_id}, AsyncMock(), respond
+                )
+                assert "already on the waitlist" in respond.call_args.kwargs["text"]
+                # U1 leaves -> U2 auto-promoted
+                await spawn.on_signup_leave(
+                    AsyncMock(), body1, {"value": signup_id}, AsyncMock(), respond
+                )
+                assert "removed you from *Workshop*" in respond.call_args.kwargs["text"]
+                assert db.signup_members(signup_id) == ["U2"]
+                assert db.signup_waitlist(signup_id) == []
+                # U2 joins waitlist for another? U3 waitlists then leaves
+                await spawn.on_signup_join(
+                    AsyncMock(),
+                    {"user": {"id": "U3"}, "channel": {"id": "C_HERE"}},
+                    {"value": signup_id},
+                    AsyncMock(),
+                    respond,
+                )
+                assert db.signup_waitlist(signup_id) == ["U3"]
+                await spawn.on_signup_leave(
+                    AsyncMock(),
+                    {"user": {"id": "U3"}, "channel": {"id": "C_HERE"}},
+                    {"value": signup_id},
+                    AsyncMock(),
+                    respond,
+                )
+                assert "removed you from the waitlist" in respond.call_args.kwargs["text"]
+                assert db.signup_waitlist(signup_id) == []
+
+        asyncio.run(run())
+    finally:
+        runtime.db = old_db
+        db.close()
+
+
 def test_signup_close_button_permissions_and_closed_state(tmp_path):
     db = _db(tmp_path)
     signup_id = spawn.create_signup(

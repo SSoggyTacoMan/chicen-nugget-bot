@@ -1474,19 +1474,32 @@ def create_signup(
     title: str,
     description: str = "",
     capacity: int | None = None,
+    waitlist: bool = False,
     created_by: str = "",
 ) -> str:
     signup_id = new_signup_id(db)
     db.create_signup(
-        signup_id, channel_id, title, description, capacity, created_by
+        signup_id,
+        channel_id,
+        title,
+        description,
+        capacity,
+        created_by,
+        waitlist=waitlist,
     )
     return signup_id
 
 
-def _signup_blocks(row: dict[str, Any], members: list[str]) -> list[dict[str, Any]]:
+def _signup_blocks(
+    row: dict[str, Any],
+    members: list[str],
+    waitlist_members: list[str] | None = None,
+) -> list[dict[str, Any]]:
     title = escape_mrkdwn(str(row.get("title") or "sign up"))
     description = escape_mrkdwn(str(row.get("description") or "")).strip()
     closed = bool(row.get("closed"))
+    waitlist_on = bool(row.get("waitlist"))
+    waiting = list(waitlist_members or [])
     head = f"*{title}*"
     if description:
         head += f"\n{description}"
@@ -1506,7 +1519,8 @@ def _signup_blocks(row: dict[str, Any], members: list[str]) -> list[dict[str, An
         )
     buttons: list[dict[str, Any]] = []
     if not closed:
-        if capacity is None or len(members) < int(capacity):
+        is_full = capacity is not None and len(members) >= int(capacity)
+        if not is_full:
             buttons.append(
                 {
                     "type": "button",
@@ -1516,7 +1530,17 @@ def _signup_blocks(row: dict[str, Any], members: list[str]) -> list[dict[str, An
                     "value": str(row["id"]),
                 }
             )
-        if members:
+        elif waitlist_on:
+            buttons.append(
+                {
+                    "type": "button",
+                    "text": {"type": "plain_text", "text": "join waitlist", "emoji": True},
+                    "style": "primary",
+                    "action_id": SIGNUP_JOIN_ACTION,
+                    "value": str(row["id"]),
+                }
+            )
+        if members or waiting:
             buttons.append(
                 {
                     "type": "button",
@@ -1537,6 +1561,19 @@ def _signup_blocks(row: dict[str, Any], members: list[str]) -> list[dict[str, An
         {"type": "section", "text": {"type": "mrkdwn", "text": head[:2900]}},
         {"type": "section", "text": {"type": "mrkdwn", "text": roster[:2900]}},
     ]
+    if waitlist_on and waiting:
+        shown_wait = ", ".join(f"<@{user_id}>" for user_id in waiting[:40])
+        if len(waiting) > 40:
+            shown_wait += f" and {len(waiting) - 40} more"
+        blocks.append(
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": f"*Waitlist ({len(waiting)})*\n{shown_wait}"[:2900],
+                },
+            }
+        )
     if buttons:
         blocks.append({"type": "actions", "elements": buttons})
     return blocks
@@ -1549,7 +1586,9 @@ def signup_message(
     if row is None:
         return None
     text = f"signup: {escape_mrkdwn(str(row.get('title') or signup_id))}"
-    return text, _signup_blocks(row, db.signup_members(signup_id))
+    return text, _signup_blocks(
+        row, db.signup_members(signup_id), db.signup_waitlist(signup_id)
+    )
 
 
 async def _refresh_signup_for(client, body, signup_id: str) -> None:
@@ -1592,6 +1631,13 @@ async def on_signup_join(ack, body, action, client, respond) -> None:
     if result == "added":
         await _refresh_signup_for(client, body, signup_id)
         await _reply(body, respond, client, f"you're signed up for *{title}*.")
+    elif result == "waitlisted":
+        await _refresh_signup_for(client, body, signup_id)
+        await _reply(body, respond, client, f"*{title}* is full - you're on the waitlist.")
+    elif result == "already_waitlisted":
+        await _reply(
+            body, respond, client, f"you're already on the waitlist for *{title}*."
+        )
     elif result == "already":
         await _reply(body, respond, client, f"you're already signed up for *{title}*.")
     elif result == "full":
@@ -1620,6 +1666,9 @@ async def on_signup_leave(ack, body, action, client, respond) -> None:
     if result == "removed":
         await _refresh_signup_for(client, body, signup_id)
         await _reply(body, respond, client, f"removed you from *{title}*.")
+    elif result == "removed_waitlist":
+        await _refresh_signup_for(client, body, signup_id)
+        await _reply(body, respond, client, f"removed you from the waitlist for *{title}*.")
     else:
         await _reply(body, respond, client, f"you weren't signed up for *{title}*.")
 

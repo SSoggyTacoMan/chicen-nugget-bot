@@ -2339,6 +2339,10 @@ class Toolbox:
                         "type": "integer",
                         "description": "Optional max number of signups (1-1000).",
                     },
+                    "waitlist": {
+                        "type": "boolean",
+                        "description": "With capacity, allow people to join a waitlist when full and auto-promote the first waitlisted when someone leaves. Default false.",
+                    },
                     "channel": {
                         "type": "string",
                         "description": "Channel id, #name, or 'here' (default: this channel).",
@@ -6523,6 +6527,16 @@ class Toolbox:
                 return _error("capacity must be a whole number")
             if capacity < 1 or capacity > 1000:
                 return _error("capacity must be between 1 and 1000")
+        waitlist = bool(args.get("waitlist", False))
+        if isinstance(args.get("waitlist"), str):
+            waitlist = str(args.get("waitlist")).strip().lower() not in {
+                "false",
+                "0",
+                "no",
+                "off",
+            }
+        if waitlist and capacity is None:
+            return _error("waitlist requires a capacity")
         channel_id, thread_ts, target_error = await self._spawn_target(args, ctx)
         if target_error or not channel_id:
             return _error(target_error or "could not resolve channel")
@@ -6535,6 +6549,7 @@ class Toolbox:
             title=title,
             description=description,
             capacity=capacity,
+            waitlist=waitlist,
             created_by=ctx.user_id,
         )
         payload = spawn.signup_message(db, signup_id)
@@ -6557,6 +6572,8 @@ class Toolbox:
             else f"<#{channel_id}>"
         )
         cap = f", cap {capacity}" if capacity else ""
+        if waitlist:
+            cap += ", waitlist"
         return f"spawned signup `#{signup_id}` in {loc}{cap} (ts {result.get('ts')})."
 
     async def _tool_spawn_reminder_button(

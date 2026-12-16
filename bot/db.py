@@ -141,12 +141,20 @@ CREATE TABLE IF NOT EXISTS spawn_signups (
     title TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     capacity INTEGER,
+    waitlist INTEGER NOT NULL DEFAULT 0,
     closed INTEGER NOT NULL DEFAULT 0,
     created_by TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS spawn_signup_members (
+    signup_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (signup_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS spawn_signup_waitlist (
     signup_id TEXT NOT NULL,
     user_id TEXT NOT NULL,
     created_at TEXT NOT NULL,
@@ -779,6 +787,10 @@ class Database:
             if "closed" not in signup_columns:
                 conn.execute(
                     "ALTER TABLE spawn_signups ADD COLUMN closed INTEGER NOT NULL DEFAULT 0"
+                )
+            if "waitlist" not in signup_columns:
+                conn.execute(
+                    "ALTER TABLE spawn_signups ADD COLUMN waitlist INTEGER NOT NULL DEFAULT 0"
                 )
             self._encrypt_existing_secrets(conn)
             conn.commit()
@@ -1824,16 +1836,18 @@ class Database:
         description: str,
         capacity: int | None,
         created_by: str,
+        waitlist: bool = False,
     ) -> None:
         self._write(
             "INSERT INTO spawn_signups (id, channel_id, title, description, "
-            "capacity, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "capacity, waitlist, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 signup_id,
                 channel_id,
                 title[:200],
                 description[:1000],
                 capacity,
+                1 if waitlist else 0,
                 (created_by or "")[:100],
                 iso(),
             ),
@@ -1860,6 +1874,7 @@ class Database:
         self._execute_many(
             [
                 ("DELETE FROM spawn_signup_members WHERE signup_id = ?", (signup_id,)),
+                ("DELETE FROM spawn_signup_waitlist WHERE signup_id = ?", (signup_id,)),
                 ("DELETE FROM spawn_signups WHERE id = ?", (signup_id,)),
             ]
         )
@@ -1872,12 +1887,21 @@ class Database:
         )
         return [str(row["user_id"]) for row in rows]
 
+    def signup_waitlist(self, signup_id: str) -> list[str]:
+        rows = self._all(
+            "SELECT user_id FROM spawn_signup_waitlist WHERE signup_id = ? "
+            "ORDER BY created_at, rowid",
+            (signup_id,),
+        )
+        return [str(row["user_id"]) for row in rows]
+
     def join_signup(self, signup_id: str, user_id: str) -> str:
-        """Add a user under the write lock; returns added/already/full/missing."""
+        """Add a user under the write lock; returns added/waitlisted/already/already_waitlisted/full/missing."""
         with self._write_lock:
             conn = self._connect()
             row = conn.execute(
-                "SELECT capacity FROM spawn_signups WHERE id = ?", (signup_id,)
+                "SELECT capacity, waitlist FROM spawn_signups WHERE id = ?",
+                (signup_id,),
             ).fetchone()
             if row is None:
                 return "missing"
@@ -1894,21 +1918,68 @@ class Database:
                     (signup_id,),
                 ).fetchone()["n"]
                 if int(count) >= int(capacity):
-                    return "full"
+                    if not row["waitlist"]:
+                        return "full"
+                    waiting = conn.execute(
+                        "SELECT 1 FROM spawn_signup_waitlist WHERE signup_id = ? AND user_id = ?",
+                        (signup_id, user_id),
+                    ).fetchone()
+                    if waiting is not None:
+                        return "already_waitlisted"
+                    conn.execute(
+                        "INSERT INTO spawn_signup_waitlist (signup_id, user_id, created_at) "
+                        "VALUES (?, ?, ?)",
+                        (signup_id, user_id, iso()),
+                    )
+                    conn.commit()
+                    return "waitlisted"
             conn.execute(
                 "INSERT INTO spawn_signup_members (signup_id, user_id, created_at) "
                 "VALUES (?, ?, ?)",
                 (signup_id, user_id, iso()),
             )
+            conn.execute(
+                "DELETE FROM spawn_signup_waitlist WHERE signup_id = ? AND user_id = ?",
+                (signup_id, user_id),
+            )
             conn.commit()
             return "added"
 
     def leave_signup(self, signup_id: str, user_id: str) -> str:
-        removed = self._execute(
-            "DELETE FROM spawn_signup_members WHERE signup_id = ? AND user_id = ?",
-            (signup_id, user_id),
-        )
-        return "removed" if removed else "not_member"
+        with self._write_lock:
+            conn = self._connect()
+            removed_wait = conn.execute(
+                "DELETE FROM spawn_signup_waitlist WHERE signup_id = ? AND user_id = ?",
+                (signup_id, user_id),
+            ).rowcount
+            if removed_wait:
+                conn.commit()
+                return "removed_waitlist"
+            removed = conn.execute(
+                "DELETE FROM spawn_signup_members WHERE signup_id = ? AND user_id = ?",
+                (signup_id, user_id),
+            ).rowcount
+            if not removed:
+                conn.commit()
+                return "not_member"
+            waiting = conn.execute(
+                "SELECT user_id FROM spawn_signup_waitlist WHERE signup_id = ? "
+                "ORDER BY created_at, rowid LIMIT 1",
+                (signup_id,),
+            ).fetchone()
+            if waiting is not None:
+                promoted = str(waiting["user_id"])
+                conn.execute(
+                    "INSERT OR IGNORE INTO spawn_signup_members "
+                    "(signup_id, user_id, created_at) VALUES (?, ?, ?)",
+                    (signup_id, promoted, iso()),
+                )
+                conn.execute(
+                    "DELETE FROM spawn_signup_waitlist WHERE signup_id = ? AND user_id = ?",
+                    (signup_id, promoted),
+                )
+            conn.commit()
+            return "removed"
 
     # ----------------------------------------------------------- spawned checkins
     def create_checkin(
