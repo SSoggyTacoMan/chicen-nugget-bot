@@ -423,6 +423,23 @@ def test_manage_faq_add_list_update_remove_clear(tmp_path):
             cleared = await box.execute("manage_faq", {"action": "clear"}, ctx)
             assert "removed 1 FAQ entries" in cleared
 
+            with patch(
+                "bot.slack_canvas.read_canvas",
+                AsyncMock(return_value={"html": "<p>c</p>"}),
+            ), patch(
+                "bot.slack_canvas.parse_faq_html",
+                return_value=[
+                    {"question": "Canvas q", "answer": "Canvas a", "section_id": "s1"}
+                ],
+            ):
+                imported = await box.execute(
+                    "manage_faq",
+                    {"action": "import_canvas", "canvas_id": "F123"},
+                    ctx,
+                )
+            assert "imported 1 FAQ entries from `F123`" in imported
+            assert db.list_faq()[0]["question"] == "Canvas q"
+
         asyncio.run(run())
     finally:
         db.close()

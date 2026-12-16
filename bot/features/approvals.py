@@ -166,7 +166,7 @@ def approval_reason(
             return f"change workspace snippets ({action})"
         return None
     if name == "manage_faq":
-        if action in {"add", "update", "remove", "clear"}:
+        if action in {"add", "update", "remove", "clear", "import_canvas"}:
             return f"change the workspace FAQ ({action})"
         return None
     if name == "manage_help_channels":

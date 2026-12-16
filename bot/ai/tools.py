@@ -2500,17 +2500,18 @@ class Toolbox:
             ),
             tool(
                 "manage_faq",
-                "Manage the workspace FAQ entries used by help channels and faq_lookup: list/search, add, update, remove, or clear entries. e.g. 'add this to the FAQ: how do I ... | ...'. Owner/admin only; changes ask for approval.",
+                "Manage the workspace FAQ entries used by help channels and faq_lookup: list/search, add, update, remove, clear, or import entries from a Slack canvas. e.g. 'add this to the FAQ: how do I ... | ...'. Owner/admin only; changes ask for approval.",
                 {
                     "action": {
                         "type": "string",
-                        "enum": ["list", "search", "add", "update", "remove", "clear"],
+                        "enum": ["list", "search", "add", "update", "remove", "clear", "import_canvas"],
                         "description": "Action to perform.",
                     },
                     "question": {"type": "string", "description": "Question for add, or optional new question for update."},
                     "answer": {"type": "string", "description": "Answer for add, or optional new answer for update."},
                     "entry_id": {"type": "integer", "description": "FAQ entry id for update/remove."},
                     "query": {"type": "string", "description": "Search/filter text for list/search."},
+                    "canvas_id": {"type": "string", "description": "Canvas id for import_canvas."},
                 },
                 ["action"],
             ),
@@ -7132,8 +7133,46 @@ class Toolbox:
         if not _need_owner(ctx):
             return _error("only the owner/admin can manage the FAQ")
         action = str(args.get("action") or "list").strip().lower()
-        if action not in {"list", "search", "add", "update", "remove", "clear"}:
-            return _error("action must be list, search, add, update, remove, or clear")
+        if action not in {
+            "list",
+            "search",
+            "add",
+            "update",
+            "remove",
+            "clear",
+            "import_canvas",
+        }:
+            return _error(
+                "action must be list, search, add, update, remove, clear, or import_canvas"
+            )
+        if action == "import_canvas":
+            canvas_id = str(args.get("canvas_id") or "").strip()
+            if not canvas_id:
+                return _error("canvas_id is required to import FAQ entries")
+            from bot.slack_canvas import CanvasError, parse_faq_html, read_canvas
+
+            try:
+                data = await read_canvas(
+                    ctx.bot_client or ctx.client,
+                    canvas_id,
+                    token=self._canvas_token(ctx),
+                )
+            except CanvasError as exc:
+                return _error(str(exc))
+            entries = parse_faq_html(str(data.get("html") or ""))
+            if not entries:
+                return _error(
+                    "i read the canvas but found no question/answer pairs"
+                )
+            ctx.db.clear_faq()
+            for entry in entries:
+                ctx.db.add_faq(
+                    str(entry.get("question") or ""),
+                    str(entry.get("answer") or ""),
+                    section_id=str(entry.get("section_id") or ""),
+                    created_by=ctx.user_id,
+                )
+            return f"imported {len(entries)} FAQ entries from `{inline_code(canvas_id)}`."
         query = str(args.get("query") or "").strip()
         if action in {"list", "search"}:
             if query:
