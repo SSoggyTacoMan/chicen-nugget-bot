@@ -225,6 +225,18 @@ CREATE TABLE IF NOT EXISTS spawn_form_submissions (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS spawn_counters (
+    id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL,
+    message_ts TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    count INTEGER NOT NULL DEFAULT 0,
+    goal INTEGER,
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS spawn_reminder_buttons (
     id TEXT PRIMARY KEY,
     when_text TEXT NOT NULL,
@@ -1346,6 +1358,7 @@ class Database:
             "spawn_info_buttons",
             "spawn_reminder_buttons",
             "spawn_claim_buttons",
+            "spawn_counters",
         ):
             spawn_widgets += self._execute(
                 f"DELETE FROM {table} WHERE created_at < ?", (threads_cutoff,)
@@ -2190,6 +2203,66 @@ class Database:
             "SELECT * FROM spawn_form_submissions WHERE form_id = ? "
             "ORDER BY id DESC LIMIT ?",
             (form_id, max(1, limit)),
+        )
+
+    # ----------------------------------------------------------- spawned counters
+    def create_counter(
+        self,
+        counter_id: str,
+        channel_id: str,
+        title: str,
+        description: str,
+        goal: int | None,
+        created_by: str = "",
+    ) -> None:
+        self._write(
+            "INSERT INTO spawn_counters (id, channel_id, title, description, goal, "
+            "created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                counter_id,
+                channel_id,
+                title[:200],
+                description[:1000],
+                goal,
+                (created_by or "")[:100],
+                iso(),
+            ),
+        )
+
+    def set_counter_message(self, counter_id: str, channel_id: str, ts: str) -> None:
+        self._write(
+            "UPDATE spawn_counters SET channel_id = ?, message_ts = ? WHERE id = ?",
+            (channel_id, ts, counter_id),
+        )
+
+    def counter(self, counter_id: str) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM spawn_counters WHERE id = ?", (counter_id,))
+
+    def delete_counter(self, counter_id: str) -> None:
+        self._execute("DELETE FROM spawn_counters WHERE id = ?", (counter_id,))
+
+    def increment_counter(self, counter_id: str) -> int | None:
+        with self._write_lock:
+            conn = self._connect()
+            row = conn.execute(
+                "SELECT count FROM spawn_counters WHERE id = ?", (counter_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            new_count = int(row["count"] or 0) + 1
+            conn.execute(
+                "UPDATE spawn_counters SET count = ? WHERE id = ?",
+                (new_count, counter_id),
+            )
+            conn.commit()
+            return new_count
+
+    def reset_counter(self, counter_id: str) -> bool:
+        return (
+            self._execute(
+                "UPDATE spawn_counters SET count = 0 WHERE id = ?", (counter_id,)
+            )
+            > 0
         )
 
     # ------------------------------------------------- spawned reminder buttons

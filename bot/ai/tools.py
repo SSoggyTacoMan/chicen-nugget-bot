@@ -1340,6 +1340,7 @@ class Toolbox:
             "spawn_group_button",
             "spawn_role_picker",
             "spawn_poll",
+            "spawn_counter",
             "spawn_suggestion_box",
             "spawn_form_button",
             "spawn_claim_button",
@@ -2157,6 +2158,28 @@ class Toolbox:
                     },
                 },
                 [],
+            ),
+            tool(
+                "spawn_counter",
+                "Spawn a live counter button message in a channel (root/top-level by default): anyone can press to add 1, the count updates live (with an optional goal and progress bar), and the creator/admin can reset it. e.g. 'spawn a counter here for how many people are coming'. Owner/admin only. This asks for approval.",
+                {
+                    "title": {"type": "string", "description": "What the counter is counting."},
+                    "description": {"type": "string", "description": "Optional details shown under the title."},
+                    "goal": {"type": "integer", "description": "Optional goal count (1-1000000)."},
+                    "channel": {
+                        "type": "string",
+                        "description": "Channel id, #name, or 'here' (default: this channel).",
+                    },
+                    "thread": {
+                        "type": "boolean",
+                        "description": "Reply in the current thread instead of posting at the channel root. Default false.",
+                    },
+                    "thread_ts": {
+                        "type": "string",
+                        "description": "Optional explicit parent message timestamp.",
+                    },
+                },
+                ["title"],
             ),
             tool(
                 "spawn_suggestion_box",
@@ -6075,6 +6098,57 @@ class Toolbox:
                 client, channel_id, text, blocks=blocks, thread_ts=thread_ts
             )
         return result
+
+    async def _tool_spawn_counter(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can spawn counters")
+        title = str(args.get("title") or "").strip()
+        if not title:
+            return _error("title is required")
+        description = str(args.get("description") or "").strip()
+        goal: int | None = None
+        raw_goal = args.get("goal")
+        if raw_goal is not None and str(raw_goal).strip() != "":
+            try:
+                goal = int(raw_goal)
+            except (TypeError, ValueError):
+                return _error("goal must be a whole number")
+            if goal < 1 or goal > 1_000_000:
+                return _error("goal must be between 1 and 1000000")
+        channel_id, thread_ts, target_error = await self._spawn_target(args, ctx)
+        if target_error or not channel_id:
+            return _error(target_error or "could not resolve channel")
+        db = runtime.db or ctx.db
+        if db is None:
+            return _error("the database isn't ready")
+        counter_id = spawn.create_counter(
+            db,
+            channel_id=channel_id,
+            title=title,
+            description=description,
+            goal=goal,
+            created_by=ctx.user_id,
+        )
+        payload = spawn.counter_message(db, counter_id)
+        if payload is None:
+            db.delete_counter(counter_id)
+            return _error("could not create the counter")
+        text, blocks = payload
+        result = await self._post_spawn_message(
+            ctx, channel_id, text, blocks, thread_ts=thread_ts
+        )
+        if not result:
+            db.delete_counter(counter_id)
+            return _error(
+                "slack rejected the counter. make sure the bot is in that channel."
+            )
+        db.set_counter_message(counter_id, channel_id, str(result.get("ts") or ""))
+        loc = (
+            f"<#{channel_id}> (thread {thread_ts})"
+            if thread_ts
+            else f"<#{channel_id}>"
+        )
+        return f"spawned counter `#{counter_id}` in {loc} (ts {result.get('ts')})."
 
     async def _tool_spawn_suggestion_box(
         self, args: dict[str, Any], ctx: ToolContext

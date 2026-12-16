@@ -453,6 +453,81 @@ def test_manage_usergroups_approval_gate():
     )
 
 
+def test_spawn_counter_add_increment_reset_and_permissions(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old_db, old_settings = runtime.db, runtime.settings
+    runtime.db = db
+    runtime.settings = SimpleNamespace(
+        owner_user_id="U_OWNER", is_admin=lambda user: user == "U_ADMIN"
+    )
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "17.1"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_counter",
+                    {"title": "Hackers signed up", "goal": 5},
+                    ctx,
+                )
+            assert "spawned counter" in result
+            blocks = send.call_args.kwargs["blocks"]
+            assert "0* / 5" in blocks[1]["text"]["text"]
+            add_el = blocks[2]["elements"][0]
+            assert add_el["action_id"] == spawn.COUNTER_ADD_ACTION
+            counter_id = add_el["value"]
+            assert blocks[2]["elements"][1]["action_id"] == spawn.COUNTER_RESET_ACTION
+
+            respond = AsyncMock()
+            body = {"user": {"id": "U1"}, "channel": {"id": "C_HERE"}}
+            with patch("bot.features.spawn.update", AsyncMock(return_value=True)) as edit:
+                await spawn.on_counter_add(
+                    AsyncMock(), body, {"value": counter_id}, AsyncMock(), respond
+                )
+                await spawn.on_counter_add(
+                    AsyncMock(), body, {"value": counter_id}, AsyncMock(), respond
+                )
+            assert "counted - *2* total" in respond.call_args.kwargs["text"]
+            updated = edit.call_args.kwargs["blocks"][1]["text"]["text"]
+            assert "*2* / 5" in updated
+
+            # random user can't reset; creator/admin can
+            await spawn.on_counter_reset(
+                AsyncMock(), body, {"value": counter_id}, AsyncMock(), respond
+            )
+            assert "only the counter creator or an admin" in respond.call_args.kwargs["text"]
+            assert db.counter(counter_id)["count"] == 2
+            await spawn.on_counter_reset(
+                AsyncMock(),
+                {"user": {"id": "U_ADMIN"}, "channel": {"id": "C_HERE"}},
+                {"value": counter_id},
+                AsyncMock(),
+                respond,
+            )
+            assert "reset the counter to 0" in respond.call_args.kwargs["text"]
+            assert db.counter(counter_id)["count"] == 0
+            db.add_ban("U_BANNED")
+            await spawn.on_counter_add(
+                AsyncMock(),
+                {"user": {"id": "U_BANNED"}, "channel": {"id": "C_HERE"}},
+                {"value": counter_id},
+                AsyncMock(),
+                respond,
+            )
+            assert db.counter(counter_id)["count"] == 0
+
+        asyncio.run(run())
+        assert (
+            approvals.approval_reason("spawn_counter", {"title": "x"})
+            == "spawn a live counter message"
+        )
+    finally:
+        runtime.db, runtime.settings = old_db, old_settings
+        db.close()
+
+
 def test_spawn_suggestion_box_posts_anonymous_submission(tmp_path):
     db = _db(tmp_path)
     ctx = _ctx(db)

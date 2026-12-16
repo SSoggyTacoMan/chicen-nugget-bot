@@ -57,6 +57,8 @@ SHIFT_LEAVE_ACTION = "spawn_shift_leave"
 CLAIM_TOGGLE_ACTION = "spawn_claim_toggle"
 FORM_OPEN_ACTION = "spawn_form_open"
 FORM_MODAL_CALLBACK = "spawn_form_modal"
+COUNTER_ADD_ACTION = "spawn_counter_add"
+COUNTER_RESET_ACTION = "spawn_counter_reset"
 
 
 def register(app) -> None:
@@ -68,6 +70,8 @@ def register(app) -> None:
     app.action(CLAIM_TOGGLE_ACTION)(on_claim_toggle)
     app.action(FORM_OPEN_ACTION)(on_form_open)
     app.view(FORM_MODAL_CALLBACK)(on_form_submit)
+    app.action(COUNTER_ADD_ACTION)(on_counter_add)
+    app.action(COUNTER_RESET_ACTION)(on_counter_reset)
     app.action(SIGNUP_JOIN_ACTION)(on_signup_join)
     app.action(SIGNUP_LEAVE_ACTION)(on_signup_leave)
     app.action(SIGNUP_CLOSE_ACTION)(on_signup_close)
@@ -587,6 +591,148 @@ async def on_group_leave(ack, body, action, client, respond) -> None:
         return
     result = await ensure_usergroup_not_member(runtime.user_client, group, user_id)
     await _reply(body, respond, client, group_leave_text(result))
+
+
+# --------------------------------------------------------------- live counters
+def new_counter_id(db) -> str:
+    for _ in range(10):
+        candidate = secrets.token_hex(3)
+        if db.counter(candidate) is None:
+            return candidate
+    return secrets.token_hex(5)
+
+
+def create_counter(
+    db,
+    *,
+    channel_id: str,
+    title: str,
+    description: str = "",
+    goal: int | None = None,
+    created_by: str = "",
+) -> str:
+    counter_id = new_counter_id(db)
+    db.create_counter(
+        counter_id, channel_id, title, description, goal, created_by
+    )
+    return counter_id
+
+
+def _counter_bar(count: int, goal: int, width: int = 10) -> str:
+    if goal <= 0:
+        return "░" * width
+    filled = max(0, min(width, round(width * count / goal)))
+    return "█" * filled + "░" * (width - filled)
+
+
+def counter_blocks(row: dict[str, Any]) -> list[dict[str, Any]]:
+    title = escape_mrkdwn(str(row.get("title") or "counter"))
+    description = escape_mrkdwn(str(row.get("description") or "")).strip()
+    head = f"*{title}*"
+    if description:
+        head += f"\n{description}"
+    count = int(row.get("count") or 0)
+    goal = row.get("goal")
+    if goal:
+        progress = (
+            f"`{_counter_bar(count, int(goal))}` *{count}* / {int(goal)}"
+        )
+    else:
+        progress = f"*{count}* press{'es' if count != 1 else ''}"
+    return [
+        {"type": "section", "text": {"type": "mrkdwn", "text": head[:2900]}},
+        {"type": "section", "text": {"type": "mrkdwn", "text": progress}},
+        {
+            "type": "actions",
+            "elements": [
+                {
+                    "type": "button",
+                    "text": {
+                        "type": "plain_text",
+                        "text": str(row.get("label") or "count +1")[:75],
+                        "emoji": True,
+                    },
+                    "style": "primary",
+                    "action_id": COUNTER_ADD_ACTION,
+                    "value": str(row["id"]),
+                },
+                {
+                    "type": "button",
+                    "text": {"type": "plain_text", "text": "reset"},
+                    "action_id": COUNTER_RESET_ACTION,
+                    "value": str(row["id"]),
+                },
+            ],
+        },
+    ]
+
+
+def counter_message(db, counter_id: str) -> tuple[str, list[dict[str, Any]]] | None:
+    row = db.counter(counter_id)
+    if row is None:
+        return None
+    text = f"counter: {escape_mrkdwn(str(row.get('title') or counter_id))}"
+    return text, counter_blocks(row)
+
+
+async def _refresh_counter_for(client, body, counter_id: str) -> None:
+    db = runtime.db
+    if db is None:
+        return
+    row = db.counter(counter_id)
+    if row is None:
+        return
+    channel = ((body or {}).get("channel") or {}).get("id") or row.get("channel_id")
+    ts = ((body or {}).get("message") or {}).get("ts") or row.get("message_ts")
+    if client is not None and channel and ts:
+        await update(
+            client, str(channel), str(ts), f"counter: {row.get('title') or ''}",
+            blocks=counter_blocks(row),
+        )
+
+
+async def on_counter_add(ack, body, action, client, respond) -> None:
+    await ack()
+    user_id = (body.get("user") or {}).get("id")
+    counter_id = str(action.get("value") or "").strip()
+    if not user_id or not counter_id or runtime.db is None:
+        return
+    if is_banned(user_id):
+        return
+    count = runtime.db.increment_counter(counter_id)
+    if count is None:
+        await _reply(body, respond, client, "that counter is no longer available.")
+        return
+    await _refresh_counter_for(client, body, counter_id)
+    await _reply(body, respond, client, f"counted - *{count}* total.")
+
+
+async def on_counter_reset(ack, body, action, client, respond) -> None:
+    await ack()
+    user_id = (body.get("user") or {}).get("id")
+    counter_id = str(action.get("value") or "").strip()
+    if not user_id or not counter_id or runtime.db is None:
+        return
+    if is_banned(user_id):
+        return
+    row = runtime.db.counter(counter_id)
+    if row is None:
+        await _reply(body, respond, client, "that counter is no longer available.")
+        return
+    settings = runtime.settings
+    try:
+        is_admin = bool(settings.is_admin(user_id))
+    except Exception:  # noqa: BLE001 - mock settings in tests
+        is_admin = False
+    is_staff = user_id == getattr(settings, "owner_user_id", "") or is_admin
+    if row.get("created_by") != user_id and not is_staff:
+        await _reply(
+            body, respond, client, "only the counter creator or an admin can reset it."
+        )
+        return
+    runtime.db.reset_counter(counter_id)
+    await _refresh_counter_for(client, body, counter_id)
+    await _reply(body, respond, client, "reset the counter to 0.")
 
 
 # --------------------------------------------------------------- modal forms
@@ -1439,6 +1585,8 @@ async def on_checkin_toggle(ack, body, action, client, respond) -> None:
 __all__ = [
     "CHECKIN_ACTION",
     "CLAIM_TOGGLE_ACTION",
+    "COUNTER_ADD_ACTION",
+    "COUNTER_RESET_ACTION",
     "FORM_MODAL_CALLBACK",
     "FORM_OPEN_ACTION",
     "GROUP_JOIN_ACTION",
@@ -1457,7 +1605,10 @@ __all__ = [
     "claim_button_blocks",
     "claim_button_message",
     "create_checkin",
+    "counter_blocks",
+    "counter_message",
     "create_claim_button",
+    "create_counter",
     "create_form",
     "create_info_button",
     "create_reminder_button",
@@ -1475,6 +1626,7 @@ __all__ = [
     "match_usergroup",
     "new_checkin_id",
     "new_claim_button_id",
+    "new_counter_id",
     "new_form_id",
     "new_info_id",
     "new_reminder_button_id",
@@ -1482,6 +1634,8 @@ __all__ = [
     "new_signup_id",
     "on_checkin_toggle",
     "on_claim_toggle",
+    "on_counter_add",
+    "on_counter_reset",
     "on_form_open",
     "on_form_submit",
     "on_group_join",
