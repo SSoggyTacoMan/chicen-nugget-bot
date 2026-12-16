@@ -11,6 +11,7 @@ def test_manifest_enables_the_surfaces_the_code_uses():
 
     assert "chat:write" in bot_scopes
     assert {"canvases:read", "canvases:write"} <= bot_scopes
+    assert {"bookmarks:read", "bookmarks:write"} <= bot_scopes
     assert {"app_home_opened", "reaction_removed"} <= events
     assert data["features"]["app_home"]["home_tab_enabled"] is True
     assert {"nugget_explain", "nugget_summarize"} <= {

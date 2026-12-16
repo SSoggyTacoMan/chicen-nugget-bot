@@ -121,6 +121,36 @@ def approval_reason(
         return "run code on the host" if getattr(ctx, "is_dm", False) else None
     if name in {"post_message", "send_dm"}:
         return "post a message as the bot/owner"
+    if name == "spawn_group_button":
+        return "spawn a ping-group button message"
+    if name == "spawn_poll":
+        return "spawn a poll message"
+    if name == "spawn_signup":
+        return "spawn a signup button message"
+    if name == "spawn_checkin":
+        return "spawn a check-in button message"
+    if name == "spawn_link_button":
+        return "spawn a link button message"
+    if name == "spawn_info_button":
+        return "spawn an info button message"
+    if name == "spawn_access_button":
+        return "spawn an access-request button message"
+    if name == "spawn_invite_button":
+        return "spawn a channel-invite button message"
+    if name == "spawn_reminder_button":
+        return "spawn a reminder button message"
+    if name == "manage_usergroups":
+        if action in {"create", "update", "add_member", "remove_member", "delete"}:
+            return f"manage Slack ping groups ({action})"
+        return None
+    if name == "manage_bookmarks":
+        if action in {"add", "remove"}:
+            return f"change channel bookmarks ({action})"
+        return None
+    if name == "manage_snippet":
+        if action in {"add", "remove"}:
+            return f"change workspace snippets ({action})"
+        return None
     if name == "mac_control":
         if action in {"run", "applescript", "open", "notify", "lock", "sleep", "say"}:
             return f"control the Mac ({action})"
@@ -308,6 +338,42 @@ def _summary(name: str, args: dict[str, Any]) -> str:
         return f"{args.get('action') or 'change'} {args.get('user') or ''}".strip()
     if name == "manage_channel":
         return f"{args.get('action') or 'change'} {args.get('channel') or ''}".strip()
+    if name == "spawn_group_button":
+        return (
+            f"spawn a {args.get('mode') or 'join'} button for "
+            f"{args.get('group') or 'ping group'}"
+        ).strip()
+    if name == "spawn_poll":
+        return f"spawn poll {args.get('question') or ''}".strip()
+    if name == "spawn_signup":
+        return f"spawn signup {args.get('title') or ''}".strip()
+    if name == "spawn_checkin":
+        return f"spawn check-in {args.get('title') or ''}".strip()
+    if name == "spawn_link_button":
+        return f"spawn link button {args.get('label') or ''}".strip()
+    if name == "spawn_info_button":
+        return f"spawn info button {args.get('label') or ''}".strip()
+    if name == "spawn_access_button":
+        return "spawn an access-request button"
+    if name == "spawn_invite_button":
+        return f"spawn invite button for {args.get('target_channel') or ''}".strip()
+    if name == "spawn_reminder_button":
+        return f"spawn reminder button ({args.get('when') or ''})".strip()
+    if name == "manage_usergroups":
+        return (
+            f"{args.get('action') or 'manage'} ping group "
+            f"{args.get('group') or args.get('name') or ''}"
+        ).strip()
+    if name == "manage_bookmarks":
+        return (
+            f"{args.get('action') or 'manage'} bookmark "
+            f"{args.get('title') or args.get('bookmark_id') or ''}"
+        ).strip()
+    if name == "manage_snippet":
+        return (
+            f"{args.get('action') or 'manage'} snippet "
+            f"{args.get('name') or ''}"
+        ).strip()
     return name
 
 

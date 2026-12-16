@@ -1,0 +1,824 @@
+"""Interactive messages spawned from chat by the agent.
+
+Each ``spawn_*`` tool posts a message with buttons in a channel. The button
+handlers live here so anyone who clicks gets their own ephemeral reply while
+the original message stays usable for everyone else.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import secrets
+from typing import Any
+
+from bot.boi_delivery import post_as_boi
+from bot.features.bans import is_banned
+from bot.reminders import confirmation_text, create_reminder, dm_target
+from bot.runtime import runtime
+from bot.slack_api import (
+    all_usergroups,
+    ensure_public_member,
+    ensure_usergroup_member,
+    ensure_usergroup_not_member,
+    invite_to_channel,
+    is_channel_member,
+    post_ephemeral,
+    update,
+)
+from bot.utils.text import (
+    disarm_broadcasts,
+    disarm_mentions,
+    escape_mrkdwn,
+    format_mrkdwn,
+)
+from bot.utils.timeparse import parse_when
+from bot.utils.tz import tzinfo
+
+logger = logging.getLogger(__name__)
+
+GROUP_JOIN_ACTION = "spawn_group_join"
+GROUP_LEAVE_ACTION = "spawn_group_leave"
+SIGNUP_JOIN_ACTION = "spawn_signup_join"
+SIGNUP_LEAVE_ACTION = "spawn_signup_leave"
+CHECKIN_ACTION = "spawn_checkin_toggle"
+LINK_ACTION = "spawn_link_open"
+INFO_ACTION = "spawn_info_open"
+INVITE_ACTION = "spawn_invite_join"
+REMINDER_ACTION = "spawn_reminder_set"
+
+
+def register(app) -> None:
+    app.action(GROUP_JOIN_ACTION)(on_group_join)
+    app.action(GROUP_LEAVE_ACTION)(on_group_leave)
+    app.action(SIGNUP_JOIN_ACTION)(on_signup_join)
+    app.action(SIGNUP_LEAVE_ACTION)(on_signup_leave)
+    app.action(CHECKIN_ACTION)(on_checkin_toggle)
+    app.action(LINK_ACTION)(on_link_ack)
+    app.action(INFO_ACTION)(on_info_open)
+    app.action(INVITE_ACTION)(on_invite_join)
+    app.action(REMINDER_ACTION)(on_reminder_set)
+
+
+# ----------------------------------------------------------- group resolution
+def _group_needle(query: str) -> str:
+    text = (query or "").strip()
+    # Slack renders usergroup mentions as <!subteam^S123|@handle> or
+    # <@subteam^S123>; pull out the id, then fall back to @handle/name.
+    match = re.search(r"subteam\^([A-Z0-9]+)", text, re.IGNORECASE)
+    if match:
+        return match.group(1).upper()
+    return text.strip("<>").lstrip("@").strip()
+
+
+def match_usergroup(
+    groups: list[dict[str, Any]], query: str
+) -> dict[str, Any] | None:
+    """Find a usergroup by id, @handle, name, or a unique substring."""
+    needle = _group_needle(query).lower()
+    if not needle:
+        return None
+    for group in groups:
+        if str(group.get("id") or "").lower() == needle:
+            return group
+    for group in groups:
+        handle = str(group.get("handle") or "").lstrip("@").lower()
+        name = str(group.get("name") or "").strip().lstrip("@").lower()
+        if needle in {handle, name}:
+            return group
+    matches = [
+        group
+        for group in groups
+        if needle
+        in " ".join(
+            str(group.get(key) or "")
+            for key in ("id", "handle", "name", "description")
+        ).lower()
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+async def resolve_ping_group(
+    client, query: str, *, default_id: str | None = None
+) -> tuple[dict[str, Any] | None, str]:
+    """Resolve a ping group name/id to its Slack usergroup record."""
+    raw = (query or "").strip()
+    groups = await all_usergroups(client)
+    if groups is None:
+        return None, (
+            "couldn't list ping groups: the user token needs the "
+            "`usergroups:read` scope (reinstall the app from the manifest)."
+        )
+    if not raw:
+        if default_id:
+            for group in groups:
+                if str(group.get("id") or "") == default_id:
+                    return group, ""
+            return {"id": default_id, "handle": "", "name": default_id}, ""
+        if len(groups) == 1:
+            return groups[0], ""
+        if not groups:
+            return None, "this workspace has no ping groups yet. create one first."
+        names = ", ".join(
+            "@" + str(group.get("handle") or group.get("id")) for group in groups[:12]
+        )
+        return None, f"which ping group? available: {names}"
+    group = match_usergroup(groups, raw)
+    if group is None:
+        return None, f"could not find a ping group matching {raw!r}."
+    return group, ""
+
+
+def group_label(group: dict[str, Any]) -> str:
+    handle = str(group.get("handle") or "").strip()
+    if handle:
+        return "@" + handle.lstrip("@")
+    return str(group.get("name") or group.get("id") or "ping group")
+
+
+# ----------------------------------------------------------------- link buttons
+def link_button_blocks(label: str, url: str) -> list[dict[str, Any]]:
+    return [
+        {
+            "type": "actions",
+            "elements": [
+                {
+                    "type": "button",
+                    "text": {
+                        "type": "plain_text",
+                        "text": (label.strip() or "open link")[:75],
+                        "emoji": True,
+                    },
+                    "url": url,
+                    "action_id": LINK_ACTION,
+                }
+            ],
+        }
+    ]
+
+
+async def on_link_ack(ack) -> None:
+    await ack()
+
+
+# ----------------------------------------------------------------- info buttons
+def new_info_id(db) -> str:
+    for _ in range(10):
+        candidate = secrets.token_hex(4)
+        if db.info_button(candidate) is None:
+            return candidate
+    return secrets.token_hex(6)
+
+
+def create_info_button(
+    db,
+    *,
+    body: str = "",
+    snippet_name: str = "",
+    created_by: str = "",
+) -> str:
+    info_id = new_info_id(db)
+    db.create_info_button(info_id, body, snippet_name, created_by)
+    return info_id
+
+
+def info_button_blocks(info_id: str, label: str) -> list[dict[str, Any]]:
+    return [
+        {
+            "type": "actions",
+            "elements": [
+                {
+                    "type": "button",
+                    "text": {
+                        "type": "plain_text",
+                        "text": (label.strip() or "open info")[:75],
+                        "emoji": True,
+                    },
+                    "style": "primary",
+                    "action_id": INFO_ACTION,
+                    "value": info_id,
+                }
+            ],
+        }
+    ]
+
+
+async def on_info_open(ack, body, action, client, respond) -> None:
+    await ack()
+    user_id = (body.get("user") or {}).get("id")
+    channel = (
+        (body.get("container") or {}).get("channel_id")
+        or (body.get("channel") or {}).get("id")
+        or ""
+    )
+    info_id = str(action.get("value") or "").strip()
+    if not user_id or not info_id or runtime.db is None:
+        return
+    if is_banned(user_id):
+        return
+    row = runtime.db.info_button(info_id)
+    if row is None:
+        await _reply(body, respond, client, "that info button is no longer available.")
+        return
+    raw_body = str(row.get("body") or "")
+    if not raw_body.strip():
+        await _reply(body, respond, client, "nothing is attached to that button yet.")
+        return
+    # Neutralize mentions in stored text like snippet replies do, then expand
+    # the intentional user/channel placeholders.
+    text = disarm_mentions(disarm_broadcasts(format_mrkdwn(raw_body)))
+    text = text.replace("{user}", f"<@{user_id}>")
+    if channel:
+        text = text.replace("{channel}", f"<#{channel}>")
+    if not await post_as_boi(client, user_id, text):
+        await _reply(body, respond, client, text)
+        return
+    await _reply(body, respond, client, "sent it to your DMs.")
+
+
+# ------------------------------------------------------------- reminder buttons
+def new_reminder_button_id(db) -> str:
+    for _ in range(10):
+        candidate = secrets.token_hex(4)
+        if db.reminder_button(candidate) is None:
+            return candidate
+    return secrets.token_hex(6)
+
+
+def create_reminder_button(
+    db,
+    *,
+    when_text: str,
+    reminder_text: str,
+    created_by: str = "",
+) -> str:
+    button_id = new_reminder_button_id(db)
+    db.create_reminder_button(
+        button_id, when_text, reminder_text, created_by
+    )
+    return button_id
+
+
+def reminder_button_blocks(button_id: str, label: str) -> list[dict[str, Any]]:
+    return [
+        {
+            "type": "actions",
+            "elements": [
+                {
+                    "type": "button",
+                    "text": {
+                        "type": "plain_text",
+                        "text": (label.strip() or "remind me")[:75],
+                        "emoji": True,
+                    },
+                    "style": "primary",
+                    "action_id": REMINDER_ACTION,
+                    "value": button_id,
+                }
+            ],
+        }
+    ]
+
+
+async def on_reminder_set(ack, body, action, client, respond) -> None:
+    await ack()
+    user_id = (body.get("user") or {}).get("id")
+    button_id = str(action.get("value") or "").strip()
+    if not user_id or not button_id or runtime.db is None:
+        return
+    if is_banned(user_id):
+        return
+    row = runtime.db.reminder_button(button_id)
+    if row is None:
+        await _reply(body, respond, client, "that reminder button is no longer available.")
+        return
+    tz = tzinfo()
+    parsed = parse_when(
+        str(row.get("when_text") or ""), tz=tz, require_rest=False
+    )
+    if parsed is None:
+        await _reply(
+            body, respond, client, "that reminder timing isn't valid anymore."
+        )
+        return
+    target = dm_target(user_id)
+    reminder = create_reminder(
+        runtime.db,
+        runtime.settings,
+        user_id=user_id,
+        target=target,
+        parsed=parsed,
+        text=str(row.get("reminder_text") or ""),
+        tz=tz,
+    )
+    if reminder is None:
+        await _reply(
+            body,
+            respond,
+            client,
+            "you already have too many active reminders. remove one first.",
+        )
+        return
+    await _reply(
+        body, respond, client, confirmation_text(reminder, tz, target)
+    )
+
+
+# --------------------------------------------------------------- invite buttons
+def invite_button_blocks(label: str, channel_id: str) -> list[dict[str, Any]]:
+    return [
+        {
+            "type": "actions",
+            "elements": [
+                {
+                    "type": "button",
+                    "text": {
+                        "type": "plain_text",
+                        "text": (label.strip() or "join channel")[:75],
+                        "emoji": True,
+                    },
+                    "style": "primary",
+                    "action_id": INVITE_ACTION,
+                    "value": channel_id,
+                }
+            ],
+        }
+    ]
+
+
+async def on_invite_join(ack, body, action, client, respond) -> None:
+    await ack()
+    user_id = (body.get("user") or {}).get("id")
+    channel_id = str(action.get("value") or "").strip()
+    if not user_id or not channel_id:
+        return
+    if is_banned(user_id):
+        return
+    if user_id in {runtime.bot_user_id, runtime.user_id}:
+        return
+    actors = []
+    for actor in (runtime.user_client, runtime.client, client):
+        if actor is not None and actor not in actors:
+            actors.append(actor)
+    if not actors:
+        await _reply(
+            body, respond, client, "i can't add people to channels right now."
+        )
+        return
+    last_error: str | None = None
+    saw_missing_scope = False
+    for actor in actors:
+        already = await is_channel_member(actor, channel_id, user_id)
+        if already is True:
+            await _reply(
+                body, respond, client, f"you're already in <#{channel_id}>."
+            )
+            return
+        ok, err = await invite_to_channel(actor, channel_id, user_id)
+        if not ok and err == "not_in_channel":
+            token = getattr(actor, "token", "")
+            if isinstance(token, str) and token.startswith("xoxb-"):
+                status = await ensure_public_member(actor, channel_id)
+                if status in {"joined", "member"}:
+                    ok, err = await invite_to_channel(actor, channel_id, user_id)
+        if ok:
+            await _reply(body, respond, client, f"added you to <#{channel_id}>.")
+            return
+        last_error = err
+        if err == "missing_scope":
+            saw_missing_scope = True
+        # The user session might not be in the channel (or can't invite
+        # itself); try the next available identity before giving up.
+        continue
+    if last_error in {"not_in_channel", "channel_not_found"}:
+        text = f"couldn't add you to <#{channel_id}>: i can't access that channel."
+    elif last_error == "missing_scope" or saw_missing_scope:
+        text = (
+            f"couldn't add you to <#{channel_id}>: the account needs the "
+            "`channels:write.invites`/`groups:write.invites` scope."
+        )
+    elif last_error in {"cant_invite_self", "user_is_restricted"}:
+        text = f"couldn't add you to <#{channel_id}>: slack won't let me invite you."
+    else:
+        text = (
+            f"couldn't add you to <#{channel_id}>: "
+            f"{escape_mrkdwn(str(last_error or 'unknown error'))}."
+        )
+    await _reply(body, respond, client, text)
+
+
+# --------------------------------------------------------------- group buttons
+def group_button_blocks(
+    group_id: str,
+    *,
+    mode: str = "join",
+    label: str = "",
+) -> list[dict[str, Any]]:
+    """Action block for join/leave/panel user-group buttons."""
+    elements: list[dict[str, Any]] = []
+    suffix = f" {label}" if label else ""
+    if mode in {"join", "panel"}:
+        elements.append(
+            {
+                "type": "button",
+                "text": {
+                    "type": "plain_text",
+                    "text": f":bell: join{suffix}"[:75],
+                    "emoji": True,
+                },
+                "style": "primary",
+                "action_id": GROUP_JOIN_ACTION,
+                "value": group_id,
+            }
+        )
+    if mode in {"leave", "panel"}:
+        elements.append(
+            {
+                "type": "button",
+                "text": {
+                    "type": "plain_text",
+                    "text": f":wave: leave{suffix}"[:75],
+                    "emoji": True,
+                },
+                "action_id": GROUP_LEAVE_ACTION,
+                "value": group_id,
+            }
+        )
+    return [{"type": "actions", "elements": elements}]
+
+
+async def _reply(
+    body: dict[str, Any] | None,
+    respond,
+    client,
+    text: str,
+) -> None:
+    """Send a clicker-only response without touching the original message."""
+    if respond is not None:
+        try:
+            await respond(text=text, replace_original=False)
+            return
+        except Exception:  # noqa: BLE001 - fall back to an ephemeral post
+            logger.debug("respond failed for a spawned button", exc_info=True)
+    body = body or {}
+    channel = (body.get("container") or {}).get("channel_id") or (
+        body.get("channel") or {}
+    ).get("id")
+    user_id = (body.get("user") or {}).get("id")
+    if channel and user_id and client is not None:
+        await post_ephemeral(client, channel, user_id, text)
+
+
+def group_join_text(result: str) -> str:
+    if result == "added":
+        return ":bell: you're in the ping group."
+    if result == "already":
+        return ":bell: you're already in the ping group."
+    return (
+        "couldn't add you to the ping group: my user token may be missing the "
+        "`usergroups:write` scope."
+    )
+
+
+def group_leave_text(result: str) -> str:
+    if result == "removed":
+        return ":wave: removed you from the ping group."
+    if result == "not_member":
+        return "you weren't in the ping group anyway."
+    return (
+        "couldn't remove you from the ping group: check my `usergroups:write` "
+        "scope, or Slack refused to leave the group empty."
+    )
+
+
+async def on_group_join(ack, body, action, client, respond) -> None:
+    await ack()
+    user_id = (body.get("user") or {}).get("id")
+    group = str(action.get("value") or "").strip()
+    if not user_id or not group:
+        return
+    if is_banned(user_id):
+        return
+    if runtime.user_client is None:
+        await _reply(body, respond, client, group_join_text("failed"))
+        return
+    result = await ensure_usergroup_member(runtime.user_client, group, user_id)
+    await _reply(body, respond, client, group_join_text(result))
+
+
+async def on_group_leave(ack, body, action, client, respond) -> None:
+    await ack()
+    user_id = (body.get("user") or {}).get("id")
+    group = str(action.get("value") or "").strip()
+    if not user_id or not group:
+        return
+    if is_banned(user_id):
+        return
+    if runtime.user_client is None:
+        await _reply(body, respond, client, group_leave_text("failed"))
+        return
+    result = await ensure_usergroup_not_member(runtime.user_client, group, user_id)
+    await _reply(body, respond, client, group_leave_text(result))
+
+
+# --------------------------------------------------------------- signup boards
+def new_signup_id(db) -> str:
+    for _ in range(10):
+        candidate = secrets.token_hex(3)
+        if db.signup(candidate) is None:
+            return candidate
+    return secrets.token_hex(5)
+
+
+def create_signup(
+    db,
+    *,
+    channel_id: str,
+    title: str,
+    description: str = "",
+    capacity: int | None = None,
+    created_by: str = "",
+) -> str:
+    signup_id = new_signup_id(db)
+    db.create_signup(
+        signup_id, channel_id, title, description, capacity, created_by
+    )
+    return signup_id
+
+
+def _signup_blocks(row: dict[str, Any], members: list[str]) -> list[dict[str, Any]]:
+    title = escape_mrkdwn(str(row.get("title") or "sign up"))
+    description = escape_mrkdwn(str(row.get("description") or "")).strip()
+    head = f"*{title}*"
+    if description:
+        head += f"\n{description}"
+    capacity = row.get("capacity")
+    capacity_text = f"/{capacity}" if capacity else ""
+    if members:
+        shown = ", ".join(f"<@{user_id}>" for user_id in members[:40])
+        if len(members) > 40:
+            shown += f" and {len(members) - 40} more"
+        roster = f"*{len(members)}{capacity_text} signed up*\n{shown}"
+    else:
+        roster = (
+            f"*0{capacity_text} signed up*\nno one yet - be first!"
+            if capacity
+            else "*0 signed up*\nno one yet - be first!"
+        )
+    buttons: list[dict[str, Any]] = []
+    if capacity is None or len(members) < int(capacity):
+        buttons.append(
+            {
+                "type": "button",
+                "text": {"type": "plain_text", "text": "sign me up", "emoji": True},
+                "style": "primary",
+                "action_id": SIGNUP_JOIN_ACTION,
+                "value": str(row["id"]),
+            }
+        )
+    if members:
+        buttons.append(
+            {
+                "type": "button",
+                "text": {"type": "plain_text", "text": "leave", "emoji": True},
+                "action_id": SIGNUP_LEAVE_ACTION,
+                "value": str(row["id"]),
+            }
+        )
+    blocks: list[dict[str, Any]] = [
+        {"type": "section", "text": {"type": "mrkdwn", "text": head[:2900]}},
+        {"type": "section", "text": {"type": "mrkdwn", "text": roster[:2900]}},
+    ]
+    if buttons:
+        blocks.append({"type": "actions", "elements": buttons})
+    return blocks
+
+
+def signup_message(
+    db, signup_id: str
+) -> tuple[str, list[dict[str, Any]]] | None:
+    row = db.signup(signup_id)
+    if row is None:
+        return None
+    text = f"signup: {escape_mrkdwn(str(row.get('title') or signup_id))}"
+    return text, _signup_blocks(row, db.signup_members(signup_id))
+
+
+async def _refresh_signup_for(client, body, signup_id: str) -> None:
+    db = runtime.db
+    if db is None:
+        return
+    row = db.signup(signup_id)
+    if row is None:
+        return
+    payload = signup_message(db, signup_id)
+    if payload is None:
+        return
+    channel = (
+        (body or {}).get("channel") or {}
+    ).get("id") or row.get("channel_id")
+    ts = ((body or {}).get("message") or {}).get("ts") or row.get("message_ts")
+    if client is not None and channel and ts:
+        await update(
+            client, str(channel), str(ts), payload[0], blocks=payload[1]
+        )
+
+
+async def on_signup_join(ack, body, action, client, respond) -> None:
+    await ack()
+    user_id = (body.get("user") or {}).get("id")
+    signup_id = str(action.get("value") or "").strip()
+    if not user_id or not signup_id or runtime.db is None:
+        return
+    if is_banned(user_id):
+        return
+    row = runtime.db.signup(signup_id)
+    if row is None:
+        await _reply(body, respond, client, "that signup is no longer available.")
+        return
+    result = runtime.db.join_signup(signup_id, user_id)
+    title = escape_mrkdwn(str(row.get("title") or "the signup"))
+    if result == "added":
+        await _refresh_signup_for(client, body, signup_id)
+        await _reply(body, respond, client, f"you're signed up for *{title}*.")
+    elif result == "already":
+        await _reply(body, respond, client, f"you're already signed up for *{title}*.")
+    elif result == "full":
+        await _reply(body, respond, client, f"*{title}* is full right now.")
+    else:
+        await _reply(body, respond, client, "that signup is no longer available.")
+
+
+async def on_signup_leave(ack, body, action, client, respond) -> None:
+    await ack()
+    user_id = (body.get("user") or {}).get("id")
+    signup_id = str(action.get("value") or "").strip()
+    if not user_id or not signup_id or runtime.db is None:
+        return
+    if is_banned(user_id):
+        return
+    row = runtime.db.signup(signup_id)
+    if row is None:
+        await _reply(body, respond, client, "that signup is no longer available.")
+        return
+    result = runtime.db.leave_signup(signup_id, user_id)
+    title = escape_mrkdwn(str(row.get("title") or "the signup"))
+    if result == "removed":
+        await _refresh_signup_for(client, body, signup_id)
+        await _reply(body, respond, client, f"removed you from *{title}*.")
+    else:
+        await _reply(body, respond, client, f"you weren't signed up for *{title}*.")
+
+
+# --------------------------------------------------------------- check-in boards
+def new_checkin_id(db) -> str:
+    for _ in range(10):
+        candidate = secrets.token_hex(3)
+        if db.checkin(candidate) is None:
+            return candidate
+    return secrets.token_hex(5)
+
+
+def create_checkin(
+    db,
+    *,
+    channel_id: str,
+    title: str,
+    description: str = "",
+    created_by: str = "",
+) -> str:
+    checkin_id = new_checkin_id(db)
+    db.create_checkin(
+        checkin_id, channel_id, title, description, created_by
+    )
+    return checkin_id
+
+
+def _checkin_blocks(row: dict[str, Any], members: list[str]) -> list[dict[str, Any]]:
+    title = escape_mrkdwn(str(row.get("title") or "check in"))
+    description = escape_mrkdwn(str(row.get("description") or "")).strip()
+    head = f"*{title}*"
+    if description:
+        head += f"\n{description}"
+    if members:
+        shown = ", ".join(f"<@{user_id}>" for user_id in members[:60])
+        if len(members) > 60:
+            shown += f" and {len(members) - 60} more"
+        roster = f"*{len(members)} checked in*\n{shown}"
+    else:
+        roster = "*0 checked in*\nnobody yet - press below."
+    return [
+        {"type": "section", "text": {"type": "mrkdwn", "text": head[:2900]}},
+        {"type": "section", "text": {"type": "mrkdwn", "text": roster[:2900]}},
+        {
+            "type": "actions",
+            "elements": [
+                {
+                    "type": "button",
+                    "text": {
+                        "type": "plain_text",
+                        "text": ":white_check_mark: check in / undo",
+                        "emoji": True,
+                    },
+                    "style": "primary",
+                    "action_id": CHECKIN_ACTION,
+                    "value": str(row["id"]),
+                }
+            ],
+        },
+    ]
+
+
+def checkin_message(
+    db, checkin_id: str
+) -> tuple[str, list[dict[str, Any]]] | None:
+    row = db.checkin(checkin_id)
+    if row is None:
+        return None
+    text = f"check-in: {escape_mrkdwn(str(row.get('title') or checkin_id))}"
+    return text, _checkin_blocks(row, db.checkin_members(checkin_id))
+
+
+async def _refresh_checkin_for(client, body, checkin_id: str) -> None:
+    db = runtime.db
+    if db is None:
+        return
+    row = db.checkin(checkin_id)
+    if row is None:
+        return
+    payload = checkin_message(db, checkin_id)
+    if payload is None:
+        return
+    channel = ((body or {}).get("channel") or {}).get("id") or row.get("channel_id")
+    ts = ((body or {}).get("message") or {}).get("ts") or row.get("message_ts")
+    if client is not None and channel and ts:
+        await update(
+            client, str(channel), str(ts), payload[0], blocks=payload[1]
+        )
+
+
+async def on_checkin_toggle(ack, body, action, client, respond) -> None:
+    await ack()
+    user_id = (body.get("user") or {}).get("id")
+    checkin_id = str(action.get("value") or "").strip()
+    if not user_id or not checkin_id or runtime.db is None:
+        return
+    if is_banned(user_id):
+        return
+    row = runtime.db.checkin(checkin_id)
+    if row is None:
+        await _reply(body, respond, client, "that check-in is no longer available.")
+        return
+    result = runtime.db.toggle_checkin(checkin_id, user_id)
+    title = escape_mrkdwn(str(row.get("title") or "the check-in"))
+    if result == "added":
+        await _refresh_checkin_for(client, body, checkin_id)
+        await _reply(body, respond, client, f"checked in for *{title}*.")
+    elif result == "removed":
+        await _refresh_checkin_for(client, body, checkin_id)
+        await _reply(body, respond, client, f"removed your check-in for *{title}*.")
+    else:
+        await _reply(body, respond, client, "that check-in is no longer available.")
+
+
+__all__ = [
+    "CHECKIN_ACTION",
+    "GROUP_JOIN_ACTION",
+    "GROUP_LEAVE_ACTION",
+    "INFO_ACTION",
+    "INVITE_ACTION",
+    "LINK_ACTION",
+    "REMINDER_ACTION",
+    "SIGNUP_JOIN_ACTION",
+    "SIGNUP_LEAVE_ACTION",
+    "checkin_message",
+    "create_checkin",
+    "create_info_button",
+    "create_reminder_button",
+    "create_signup",
+    "group_button_blocks",
+    "group_join_text",
+    "group_label",
+    "group_leave_text",
+    "info_button_blocks",
+    "invite_button_blocks",
+    "link_button_blocks",
+    "match_usergroup",
+    "new_checkin_id",
+    "new_info_id",
+    "new_reminder_button_id",
+    "new_signup_id",
+    "on_checkin_toggle",
+    "on_group_join",
+    "on_group_leave",
+    "on_info_open",
+    "on_invite_join",
+    "on_link_ack",
+    "on_reminder_set",
+    "on_signup_join",
+    "on_signup_leave",
+    "register",
+    "reminder_button_blocks",
+    "resolve_ping_group",
+    "signup_message",
+]

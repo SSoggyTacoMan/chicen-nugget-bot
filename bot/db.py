@@ -134,6 +134,57 @@ CREATE TABLE IF NOT EXISTS poll_votes (
     PRIMARY KEY (poll_id, user_id)
 );
 
+CREATE TABLE IF NOT EXISTS spawn_signups (
+    id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL,
+    message_ts TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    capacity INTEGER,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS spawn_signup_members (
+    signup_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (signup_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS spawn_checkins (
+    id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL,
+    message_ts TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS spawn_checkin_users (
+    checkin_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (checkin_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS spawn_reminder_buttons (
+    id TEXT PRIMARY KEY,
+    when_text TEXT NOT NULL,
+    reminder_text TEXT NOT NULL,
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS spawn_info_buttons (
+    id TEXT PRIMARY KEY,
+    body TEXT NOT NULL DEFAULT '',
+    snippet_name TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS bot_threads (
     channel_id TEXT NOT NULL,
     thread_ts TEXT NOT NULL,
@@ -1184,6 +1235,7 @@ class Database:
                 "closed_polls": 0,
                 "emoji_uploads": 0,
                 "notes": 0,
+                "spawn_widgets": 0,
             }
         stats_days = max(days, 30)
         events_cutoff = iso(utcnow() - timedelta(days=stats_days))
@@ -1213,6 +1265,22 @@ class Database:
         notes = self._execute(
             "DELETE FROM notes WHERE created_at < ?", (threads_cutoff,)
         )
+        spawn_widgets = 0
+        for parent, child, column in (
+            ("spawn_signups", "spawn_signup_members", "signup_id"),
+            ("spawn_checkins", "spawn_checkin_users", "checkin_id"),
+        ):
+            spawn_widgets += self._execute(
+                f"DELETE FROM {parent} WHERE created_at < ?", (threads_cutoff,)
+            )
+            self._execute(
+                f"DELETE FROM {child} WHERE {column} NOT IN "
+                f"(SELECT id FROM {parent})"
+            )
+        for table in ("spawn_info_buttons", "spawn_reminder_buttons"):
+            spawn_widgets += self._execute(
+                f"DELETE FROM {table} WHERE created_at < ?", (threads_cutoff,)
+            )
         return {
             "member_events": member_events,
             "message_counts": message_counts,
@@ -1220,6 +1288,7 @@ class Database:
             "closed_polls": closed_polls,
             "emoji_uploads": emoji_uploads,
             "notes": notes,
+            "spawn_widgets": spawn_widgets,
         }
 
     def prune_ephemeral_kv(self, days: int) -> int:
@@ -1595,6 +1664,12 @@ class Database:
     def set_poll_message(self, poll_id: str, ts: str) -> None:
         self._write("UPDATE polls SET message_ts = ? WHERE id = ?", (ts, poll_id))
 
+    def bind_poll_message(self, poll_id: str, channel_id: str, ts: str) -> None:
+        self._write(
+            "UPDATE polls SET channel_id = ?, message_ts = ? WHERE id = ?",
+            (channel_id, ts, poll_id),
+        )
+
     def poll(self, poll_id: str) -> dict[str, Any] | None:
         row = self._one("SELECT * FROM polls WHERE id = ?", (poll_id,))
         if row:
@@ -1630,6 +1705,224 @@ class Database:
             if 0 <= idx < len(counts):
                 counts[idx] = row["n"]
         return counts, sum(counts)
+
+    # ---------------------------------------------------------- spawned signups
+    def create_signup(
+        self,
+        signup_id: str,
+        channel_id: str,
+        title: str,
+        description: str,
+        capacity: int | None,
+        created_by: str,
+    ) -> None:
+        self._write(
+            "INSERT INTO spawn_signups (id, channel_id, title, description, "
+            "capacity, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                signup_id,
+                channel_id,
+                title[:200],
+                description[:1000],
+                capacity,
+                (created_by or "")[:100],
+                iso(),
+            ),
+        )
+
+    def set_signup_message(self, signup_id: str, channel_id: str, ts: str) -> None:
+        self._write(
+            "UPDATE spawn_signups SET channel_id = ?, message_ts = ? WHERE id = ?",
+            (channel_id, ts, signup_id),
+        )
+
+    def signup(self, signup_id: str) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM spawn_signups WHERE id = ?", (signup_id,))
+
+    def delete_signup(self, signup_id: str) -> None:
+        self._execute_many(
+            [
+                ("DELETE FROM spawn_signup_members WHERE signup_id = ?", (signup_id,)),
+                ("DELETE FROM spawn_signups WHERE id = ?", (signup_id,)),
+            ]
+        )
+
+    def signup_members(self, signup_id: str) -> list[str]:
+        rows = self._all(
+            "SELECT user_id FROM spawn_signup_members WHERE signup_id = ? "
+            "ORDER BY created_at, rowid",
+            (signup_id,),
+        )
+        return [str(row["user_id"]) for row in rows]
+
+    def join_signup(self, signup_id: str, user_id: str) -> str:
+        """Add a user under the write lock; returns added/already/full/missing."""
+        with self._write_lock:
+            conn = self._connect()
+            row = conn.execute(
+                "SELECT capacity FROM spawn_signups WHERE id = ?", (signup_id,)
+            ).fetchone()
+            if row is None:
+                return "missing"
+            existing = conn.execute(
+                "SELECT 1 FROM spawn_signup_members WHERE signup_id = ? AND user_id = ?",
+                (signup_id, user_id),
+            ).fetchone()
+            if existing is not None:
+                return "already"
+            capacity = row["capacity"]
+            if capacity is not None:
+                count = conn.execute(
+                    "SELECT COUNT(*) AS n FROM spawn_signup_members WHERE signup_id = ?",
+                    (signup_id,),
+                ).fetchone()["n"]
+                if int(count) >= int(capacity):
+                    return "full"
+            conn.execute(
+                "INSERT INTO spawn_signup_members (signup_id, user_id, created_at) "
+                "VALUES (?, ?, ?)",
+                (signup_id, user_id, iso()),
+            )
+            conn.commit()
+            return "added"
+
+    def leave_signup(self, signup_id: str, user_id: str) -> str:
+        removed = self._execute(
+            "DELETE FROM spawn_signup_members WHERE signup_id = ? AND user_id = ?",
+            (signup_id, user_id),
+        )
+        return "removed" if removed else "not_member"
+
+    # ----------------------------------------------------------- spawned checkins
+    def create_checkin(
+        self,
+        checkin_id: str,
+        channel_id: str,
+        title: str,
+        description: str,
+        created_by: str,
+    ) -> None:
+        self._write(
+            "INSERT INTO spawn_checkins (id, channel_id, title, description, "
+            "created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                checkin_id,
+                channel_id,
+                title[:200],
+                description[:1000],
+                (created_by or "")[:100],
+                iso(),
+            ),
+        )
+
+    def set_checkin_message(self, checkin_id: str, channel_id: str, ts: str) -> None:
+        self._write(
+            "UPDATE spawn_checkins SET channel_id = ?, message_ts = ? WHERE id = ?",
+            (channel_id, ts, checkin_id),
+        )
+
+    def checkin(self, checkin_id: str) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM spawn_checkins WHERE id = ?", (checkin_id,))
+
+    def delete_checkin(self, checkin_id: str) -> None:
+        self._execute_many(
+            [
+                ("DELETE FROM spawn_checkin_users WHERE checkin_id = ?", (checkin_id,)),
+                ("DELETE FROM spawn_checkins WHERE id = ?", (checkin_id,)),
+            ]
+        )
+
+    def checkin_members(self, checkin_id: str) -> list[str]:
+        rows = self._all(
+            "SELECT user_id FROM spawn_checkin_users WHERE checkin_id = ? "
+            "ORDER BY created_at, rowid",
+            (checkin_id,),
+        )
+        return [str(row["user_id"]) for row in rows]
+
+    def toggle_checkin(self, checkin_id: str, user_id: str) -> str:
+        """Toggle one user's check-in under the write lock."""
+        with self._write_lock:
+            conn = self._connect()
+            row = conn.execute(
+                "SELECT 1 FROM spawn_checkins WHERE id = ?", (checkin_id,)
+            ).fetchone()
+            if row is None:
+                return "missing"
+            existing = conn.execute(
+                "SELECT 1 FROM spawn_checkin_users WHERE checkin_id = ? AND user_id = ?",
+                (checkin_id, user_id),
+            ).fetchone()
+            if existing is not None:
+                conn.execute(
+                    "DELETE FROM spawn_checkin_users WHERE checkin_id = ? AND user_id = ?",
+                    (checkin_id, user_id),
+                )
+                conn.commit()
+                return "removed"
+            conn.execute(
+                "INSERT INTO spawn_checkin_users (checkin_id, user_id, created_at) "
+                "VALUES (?, ?, ?)",
+                (checkin_id, user_id, iso()),
+            )
+            conn.commit()
+            return "added"
+
+    # ------------------------------------------------- spawned reminder buttons
+    def create_reminder_button(
+        self,
+        button_id: str,
+        when_text: str,
+        reminder_text: str,
+        created_by: str = "",
+    ) -> None:
+        self._write(
+            "INSERT INTO spawn_reminder_buttons (id, when_text, reminder_text, "
+            "created_by, created_at) VALUES (?, ?, ?, ?, ?)",
+            (
+                button_id,
+                when_text[:100],
+                reminder_text[:1000],
+                (created_by or "")[:100],
+                iso(),
+            ),
+        )
+
+    def reminder_button(self, button_id: str) -> dict[str, Any] | None:
+        return self._one(
+            "SELECT * FROM spawn_reminder_buttons WHERE id = ?", (button_id,)
+        )
+
+    def delete_reminder_button(self, button_id: str) -> None:
+        self._execute(
+            "DELETE FROM spawn_reminder_buttons WHERE id = ?", (button_id,)
+        )
+
+    # ----------------------------------------------------- spawned info buttons
+    def create_info_button(
+        self,
+        info_id: str,
+        body: str,
+        snippet_name: str = "",
+        created_by: str = "",
+    ) -> None:
+        self._write(
+            "INSERT INTO spawn_info_buttons (id, body, snippet_name, created_by, created_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (
+                info_id,
+                body[:4000],
+                snippet_name[:100],
+                (created_by or "")[:100],
+                iso(),
+            ),
+        )
+
+    def info_button(self, info_id: str) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM spawn_info_buttons WHERE id = ?", (info_id,))
+
+    def delete_info_button(self, info_id: str) -> None:
+        self._execute("DELETE FROM spawn_info_buttons WHERE id = ?", (info_id,))
 
     # ---------------------------------------------------------------- ai usage
     def record_ai_usage(

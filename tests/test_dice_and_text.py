@@ -374,13 +374,17 @@ def test_logging_filter_redacts_key_shaped_tokens(tmp_path):
     assert record2.getMessage() == "hello world"
 
 
-def test_format_mrkdwn_disarms_mentions_broadcasts_and_odd_schemes():
+def test_format_mrkdwn_keeps_live_mentions_and_disarms_broadcasts_and_odd_schemes():
     res = format_mrkdwn("ping <@U123> in <#C456> via <!channel> and <javascript:alert(1)>")
-    assert "&lt;@U123&gt;" in res
-    assert "&lt;#C456&gt;" in res
+    assert "<@U123>" in res  # real user mentions must render as pings
+    assert "<#C456>" in res  # channel mentions render too
     assert "@channel" in res  # broadcasts render as a harmless name, never a ping
     assert "<!channel>" not in res
     assert "&lt;javascript:alert(1)&gt;" in res
+    # display labels on real mentions are valid Slack mrkdwn
+    assert "<@U123|alice>" in format_mrkdwn("hi <@U123|alice>")
+    # malformed/unknown mention shapes stay inert
+    assert "&lt;@not-a-user&gt;" in format_mrkdwn("bad <@not-a-user>")
     # web links survive
     assert "<https://example.com|x>" in format_mrkdwn("see <https://example.com|x>")
     assert "<mailto:a@b.c>" in format_mrkdwn("mail <mailto:a@b.c>")
@@ -388,6 +392,15 @@ def test_format_mrkdwn_disarms_mentions_broadcasts_and_odd_schemes():
     assert "`<@U123>`" in format_mrkdwn("run `<@U123>`")
     # markdown links still convert
     assert "<https://a.b|site>" in format_mrkdwn("[site](https://a.b)")
+
+
+def test_disarm_mentions_still_neutralizes_untrusted_text():
+    from bot.utils.text import disarm_mentions
+
+    out = disarm_mentions("ping <@U123> in <#C456> via <!channel>")
+    assert "<@U123>" not in out and "&lt;@U123&gt;" in out
+    assert "<#C456>" not in out and "&lt;#C456&gt;" in out
+    assert "<!channel>" not in out
 
 
 def test_chunk_text_never_cuts_inside_an_inline_code_span():

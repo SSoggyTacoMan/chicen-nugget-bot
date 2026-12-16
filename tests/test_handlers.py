@@ -62,6 +62,17 @@ def test_register_wires_events_actions_views_and_the_error_handler():
     assert "access_request" in app.actions
     assert "poll_vote" in app.actions
     assert "send_thread_msg" in app.actions
+    assert {
+        "spawn_group_join",
+        "spawn_group_leave",
+        "spawn_signup_join",
+        "spawn_signup_leave",
+        "spawn_checkin_toggle",
+        "spawn_link_open",
+        "spawn_info_open",
+        "spawn_invite_join",
+        "spawn_reminder_set",
+    } <= set(app.actions)
     assert "access_request_modal" in app.views
     assert "access_deny_modal" in app.views
     assert app.error_handler is handlers._on_error

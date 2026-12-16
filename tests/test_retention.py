@@ -267,6 +267,7 @@ def test_prune_aux_tables_clamps_stats_window(tmp_path):
         "closed_polls": 1,
         "emoji_uploads": 0,
         "notes": 0,
+        "spawn_widgets": 0,
     }
     assert db.poll(closed_poll) is None
     assert db.poll(open_poll) is not None
@@ -280,6 +281,7 @@ def test_prune_aux_tables_clamps_stats_window(tmp_path):
         "closed_polls": 0,
         "emoji_uploads": 0,
         "notes": 0,
+        "spawn_widgets": 0,
     }
 
 
@@ -318,6 +320,38 @@ def test_prune_history_also_prunes_old_feedback(tmp_path):
     assert counts["feedback"] == 1
     assert db.feedback_count() == 1
     assert db.prune_history(0)["feedback"] == 0
+
+
+def test_prune_aux_tables_prunes_old_spawn_widgets(tmp_path):
+    from datetime import timedelta
+
+    from bot.db import iso, utcnow
+
+    db = _db(tmp_path)
+    old = iso(utcnow() - timedelta(days=70))
+    db.create_signup("old-signup", "C1", "Old", "", None, "U1")
+    db.join_signup("old-signup", "U2")
+    db.create_checkin("old-checkin", "C1", "Old", "", "U1")
+    db.toggle_checkin("old-checkin", "U2")
+    db.create_info_button("old-info", "text", "", "U1")
+    db.create_reminder_button("old-remind", "in 1h", "text", "U1")
+    db.create_signup("fresh", "C1", "New", "", None, "U1")
+    for table in (
+        "spawn_signups",
+        "spawn_checkins",
+        "spawn_info_buttons",
+        "spawn_reminder_buttons",
+    ):
+        db._execute(f"UPDATE {table} SET created_at = ? WHERE id LIKE 'old-%'", (old,))
+    result = db.prune_aux_tables(5)
+    assert result["spawn_widgets"] == 4
+    assert db.signup("old-signup") is None
+    assert db.signup_members("old-signup") == []
+    assert db.checkin("old-checkin") is None
+    assert db.checkin_members("old-checkin") == []
+    assert db.info_button("old-info") is None
+    assert db.reminder_button("old-remind") is None
+    assert db.signup("fresh") is not None
 
 
 def test_prune_aux_tables_prunes_old_notes(tmp_path):
