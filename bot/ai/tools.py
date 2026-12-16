@@ -1347,6 +1347,7 @@ class Toolbox:
             "spawn_reminder_button",
             "manage_bookmarks",
             "manage_faq",
+            "manage_help_channels",
             "manage_snippet",
             "spawn_checkin",
             "manage_usergroups",
@@ -2211,6 +2212,27 @@ class Toolbox:
                     },
                 },
                 ["reminder", "when"],
+            ),
+            tool(
+                "manage_help_channels",
+                "Configure help channels for the asker-triggered AI first pass: list, enable a channel in ask or suggest mode, or disable it. e.g. 'make #help a help channel' / 'turn off suggest mode in #help'. Owner/admin only; changes ask for approval.",
+                {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "add", "remove"],
+                        "description": "Action to perform.",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Channel id, #name, or 'here' (default: this channel for add/remove).",
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["ask", "suggest"],
+                        "description": "First-pass mode for add: 'ask' (offer button) or 'suggest' (private FAQ hint). Default ask.",
+                    },
+                },
+                ["action"],
             ),
             tool(
                 "manage_faq",
@@ -5957,6 +5979,40 @@ class Toolbox:
             f"spawned a reminder button ({escape_mrkdwn(when_text)}) in {loc} "
             f"(ts {result.get('ts')})."
         )
+
+    async def _tool_manage_help_channels(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can configure help channels")
+        action = str(args.get("action") or "list").strip().lower()
+        if action not in {"list", "add", "remove"}:
+            return _error("action must be list, add, or remove")
+        if action == "list":
+            return _json(
+                [
+                    {
+                        "channel_id": row.get("channel_id"),
+                        "mode": row.get("mode") or "ask",
+                        "created_by": row.get("created_by") or "",
+                    }
+                    for row in ctx.db.list_help_channels()
+                ]
+            )
+        raw_channel = str(args.get("channel") or "here").strip()
+        channel_id = await self._resolve_channel(ctx, raw_channel)
+        if not channel_id:
+            return _error(f"could not resolve channel {raw_channel!r}")
+        if action == "add":
+            mode = str(args.get("mode") or "ask").strip().lower()
+            if mode not in {"ask", "suggest"}:
+                return _error("mode must be ask or suggest")
+            ctx.db.add_help_channel(channel_id, mode=mode, created_by=ctx.user_id)
+            return f"help first-pass enabled in <#{channel_id}> (`{mode}`)."
+        removed = ctx.db.remove_help_channel(channel_id)
+        if removed:
+            return f"removed <#{channel_id}> from help channels."
+        return _error(f"<#{channel_id}> was not configured as a help channel.")
 
     async def _tool_manage_faq(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_owner(ctx):

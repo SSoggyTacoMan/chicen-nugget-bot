@@ -155,6 +155,10 @@ def approval_reason(
         if action in {"add", "update", "remove", "clear"}:
             return f"change the workspace FAQ ({action})"
         return None
+    if name == "manage_help_channels":
+        if action in {"add", "remove"}:
+            return f"change help channels ({action})"
+        return None
     if name == "mac_control":
         if action in {"run", "applescript", "open", "notify", "lock", "sleep", "say"}:
             return f"control the Mac ({action})"
@@ -382,6 +386,11 @@ def _summary(name: str, args: dict[str, Any]) -> str:
         return (
             f"{args.get('action') or 'manage'} FAQ "
             f"{args.get('entry_id') or ''}"
+        ).strip()
+    if name == "manage_help_channels":
+        return (
+            f"{args.get('action') or 'manage'} help channel "
+            f"{args.get('channel') or ''}"
         ).strip()
     return name
 

@@ -42,6 +42,44 @@ def _ctx(db, **overrides):
     return ToolContext(**values)
 
 
+def test_manage_help_channels_list_add_remove(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    try:
+        async def run():
+            added = await box.execute(
+                "manage_help_channels",
+                {"action": "add", "channel": "C_HERE", "mode": "suggest"},
+                ctx,
+            )
+            assert "help first-pass enabled in <#C_HERE>" in added
+            listed = json.loads(
+                await box.execute("manage_help_channels", {"action": "list"}, ctx)
+            )
+            assert listed == [
+                {"channel_id": "C_HERE", "mode": "suggest", "created_by": "U_OWNER"}
+            ]
+            bad = await box.execute(
+                "manage_help_channels",
+                {"action": "add", "channel": "C_HERE", "mode": "nope"},
+                ctx,
+            )
+            assert "mode must be ask or suggest" in bad
+            removed = await box.execute(
+                "manage_help_channels", {"action": "remove", "channel": "C_HERE"}, ctx
+            )
+            assert "removed <#C_HERE> from help channels" in removed
+            again = await box.execute(
+                "manage_help_channels", {"action": "remove", "channel": "C_HERE"}, ctx
+            )
+            assert "was not configured" in again
+
+        asyncio.run(run())
+    finally:
+        db.close()
+
+
 def test_manage_faq_add_list_update_remove_clear(tmp_path):
     db = _db(tmp_path)
     ctx = _ctx(db)
