@@ -1953,7 +1953,7 @@ class Toolbox:
             ),
             tool(
                 "manage_channel",
-                "List, inspect, join, leave, create, list members, invite or remove people from Slack channels. Owner/admin only. Invite and kick join a public channel first when the acting account is not already in it. Joining, leaving and kicking are public actions, so confirm with the owner first.",
+                "List, inspect, join, leave, create, rename, archive/unarchive, list members, invite or remove people, set topic/purpose, or pin/unpin messages in Slack channels. Owner/admin only. Invite and kick join a public channel first when the acting account is not already in it. Joining, leaving, kicking, archiving and renaming are public actions, so confirm with the owner first.",
                 {
                     "action": {
                         "type": "string",
@@ -1964,6 +1964,9 @@ class Toolbox:
                             "leave",
                             "members",
                             "create",
+                            "rename",
+                            "archive",
+                            "unarchive",
                             "set_topic",
                             "set_purpose",
                             "invite",
@@ -1984,6 +1987,10 @@ class Toolbox:
                     "purpose": {
                         "type": "string",
                         "description": "For action='set_purpose': new channel purpose.",
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "For action='rename': new channel name (lowercase letters, numbers, - or _).",
                     },
                     "user": {
                         "type": "string",
@@ -5643,6 +5650,35 @@ class Toolbox:
             client = ctx.bot_client or ctx.client
         if client is None:
             return _error("slack client not available")
+
+        if action == "rename":
+            raw_name = str(args.get("name") or "").strip()
+            clean_name = re.sub(r"[^a-z0-9_-]+", "-", raw_name.lower()).strip("-")[:80]
+            if not clean_name:
+                return _error("name is required for action='rename'")
+            try:
+                await client.conversations_rename(channel=channel_id, name=clean_name)
+            except Exception as exc:  # noqa: BLE001
+                code = error_code(exc)
+                if code == "missing_scope":
+                    return _error("i need the channel manage scope to rename channels")
+                return _error(f"could not rename <#{channel_id}>: {code}")
+            return f"renamed <#{channel_id}> to #{clean_name}."
+
+        if action in {"archive", "unarchive"}:
+            try:
+                if action == "archive":
+                    await client.conversations_archive(channel=channel_id)
+                else:
+                    await client.conversations_unarchive(channel=channel_id)
+            except Exception as exc:  # noqa: BLE001
+                code = error_code(exc)
+                if code == "missing_scope":
+                    return _error(
+                        f"i need the channel manage scope to {action} channels"
+                    )
+                return _error(f"could not {action} <#{channel_id}>: {code}")
+            return f"{'archived' if action == 'archive' else 'unarchived'} <#{channel_id}>."
 
         if action == "set_topic":
             if "topic" not in args:

@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 from bot.ai.tools import ToolContext, Toolbox
 from bot.db import Database
+from bot.features import approvals
 from bot.runtime import runtime
 
 
@@ -40,6 +41,61 @@ def _ctx(db, **overrides):
     )
     values.update(overrides)
     return ToolContext(**values)
+
+
+def test_manage_channel_rename_archive_unarchive(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    try:
+        async def run():
+            renamed = await box.execute(
+                "manage_channel",
+                {"action": "rename", "channel": "C_HERE", "name": "New Name!"},
+                ctx,
+            )
+            assert "renamed <#C_HERE> to #new-name" in renamed
+            ctx.client.conversations_rename.assert_awaited_once_with(
+                channel="C_HERE", name="new-name"
+            )
+            archived = await box.execute(
+                "manage_channel",
+                {"action": "archive", "channel": "C_HERE"},
+                ctx,
+            )
+            assert "archived <#C_HERE>" in archived
+            ctx.client.conversations_archive.assert_awaited_once_with(channel="C_HERE")
+            unarchived = await box.execute(
+                "manage_channel",
+                {"action": "unarchive", "channel": "C_HERE"},
+                ctx,
+            )
+            assert "unarchived <#C_HERE>" in unarchived
+            ctx.client.conversations_unarchive.assert_awaited_once_with(
+                channel="C_HERE"
+            )
+            missing = await box.execute(
+                "manage_channel",
+                {"action": "rename", "channel": "C_HERE", "name": "!!!"},
+                ctx,
+            )
+            assert "name is required" in missing
+
+        asyncio.run(run())
+        assert (
+            approvals.approval_reason(
+                "manage_channel", {"action": "archive", "channel": "C1"}
+            )
+            == "channel archive"
+        )
+        assert (
+            approvals.approval_reason(
+                "manage_channel", {"action": "rename", "channel": "C1"}
+            )
+            == "channel rename"
+        )
+    finally:
+        db.close()
 
 
 def test_manage_bans_add_list_remove(tmp_path):
