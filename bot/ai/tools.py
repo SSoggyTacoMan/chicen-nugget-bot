@@ -1346,6 +1346,7 @@ class Toolbox:
             "spawn_invite_button",
             "spawn_reminder_button",
             "manage_bookmarks",
+            "manage_faq",
             "manage_snippet",
             "spawn_checkin",
             "manage_usergroups",
@@ -2210,6 +2211,22 @@ class Toolbox:
                     },
                 },
                 ["reminder", "when"],
+            ),
+            tool(
+                "manage_faq",
+                "Manage the workspace FAQ entries used by help channels and faq_lookup: list/search, add, update, remove, or clear entries. e.g. 'add this to the FAQ: how do I ... | ...'. Owner/admin only; changes ask for approval.",
+                {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "search", "add", "update", "remove", "clear"],
+                        "description": "Action to perform.",
+                    },
+                    "question": {"type": "string", "description": "Question for add, or optional new question for update."},
+                    "answer": {"type": "string", "description": "Answer for add, or optional new answer for update."},
+                    "entry_id": {"type": "integer", "description": "FAQ entry id for update/remove."},
+                    "query": {"type": "string", "description": "Search/filter text for list/search."},
+                },
+                ["action"],
             ),
             tool(
                 "manage_snippet",
@@ -5940,6 +5957,60 @@ class Toolbox:
             f"spawned a reminder button ({escape_mrkdwn(when_text)}) in {loc} "
             f"(ts {result.get('ts')})."
         )
+
+    async def _tool_manage_faq(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can manage the FAQ")
+        action = str(args.get("action") or "list").strip().lower()
+        if action not in {"list", "search", "add", "update", "remove", "clear"}:
+            return _error("action must be list, search, add, update, remove, or clear")
+        query = str(args.get("query") or "").strip()
+        if action in {"list", "search"}:
+            if query:
+                rows = ctx.db.search_faq(query, limit=50)
+            else:
+                rows = ctx.db.list_faq(100)
+            return _json(
+                [
+                    {
+                        "id": row.get("id"),
+                        "question": row.get("question"),
+                        "answer": row.get("answer"),
+                        "section_id": row.get("section_id") or "",
+                    }
+                    for row in rows
+                ]
+            )
+        if action == "add":
+            question = str(args.get("question") or "").strip()
+            answer = str(args.get("answer") or "").strip()
+            if not question or not answer:
+                return _error("question and answer are required to add an FAQ entry")
+            faq_id = ctx.db.add_faq(question, answer, created_by=ctx.user_id)
+            return f"added FAQ entry `#{faq_id}`."
+        if action == "update":
+            raw_id = args.get("entry_id")
+            try:
+                faq_id = int(raw_id)
+            except (TypeError, ValueError):
+                return _error("entry_id is required to update an FAQ entry")
+            question = str(args.get("question") or "").strip()
+            answer = str(args.get("answer") or "").strip()
+            if not question and not answer:
+                return _error("provide a new question or answer to update")
+            if not ctx.db.update_faq(faq_id, question=question, answer=answer):
+                return _error(f"no FAQ entry `#{faq_id}`")
+            return f"updated FAQ entry `#{faq_id}`."
+        if action == "remove":
+            try:
+                faq_id = int(args.get("entry_id"))
+            except (TypeError, ValueError):
+                return _error("entry_id is required to remove an FAQ entry")
+            if not ctx.db.delete_faq(faq_id):
+                return _error(f"no FAQ entry `#{faq_id}`")
+            return f"removed FAQ entry `#{faq_id}`."
+        count = ctx.db.clear_faq()
+        return f"removed {count} FAQ entries."
 
     async def _tool_manage_snippet(
         self, args: dict[str, Any], ctx: ToolContext

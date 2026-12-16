@@ -151,6 +151,10 @@ def approval_reason(
         if action in {"add", "remove"}:
             return f"change workspace snippets ({action})"
         return None
+    if name == "manage_faq":
+        if action in {"add", "update", "remove", "clear"}:
+            return f"change the workspace FAQ ({action})"
+        return None
     if name == "mac_control":
         if action in {"run", "applescript", "open", "notify", "lock", "sleep", "say"}:
             return f"control the Mac ({action})"
@@ -373,6 +377,11 @@ def _summary(name: str, args: dict[str, Any]) -> str:
         return (
             f"{args.get('action') or 'manage'} snippet "
             f"{args.get('name') or ''}"
+        ).strip()
+    if name == "manage_faq":
+        return (
+            f"{args.get('action') or 'manage'} FAQ "
+            f"{args.get('entry_id') or ''}"
         ).strip()
     return name
 

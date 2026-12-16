@@ -2177,6 +2177,28 @@ class Database:
             "SELECT * FROM faq_entries ORDER BY id LIMIT ?", (max(1, limit),)
         )
 
+    def update_faq(
+        self,
+        faq_id: int,
+        *,
+        question: str = "",
+        answer: str = "",
+        section_id: str = "",
+    ) -> bool:
+        row = self._one("SELECT * FROM faq_entries WHERE id = ?", (faq_id,))
+        if not row:
+            return False
+        new_question = question.strip()[:500] if question.strip() else str(row["question"])
+        new_answer = answer.strip()[:4000] if answer.strip() else str(row["answer"])
+        new_section = section_id if section_id else str(row["section_id"] or "")
+        return (
+            self._execute(
+                "UPDATE faq_entries SET question = ?, answer = ?, section_id = ? WHERE id = ?",
+                (new_question, new_answer, new_section, faq_id),
+            )
+            > 0
+        )
+
     def delete_faq(self, faq_id: int) -> bool:
         return self._execute("DELETE FROM faq_entries WHERE id = ?", (faq_id,)) > 0
 
