@@ -42,6 +42,62 @@ def _ctx(db, **overrides):
     return ToolContext(**values)
 
 
+def test_manage_bans_add_list_remove(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old_db = runtime.db
+    runtime.db = db
+    target = "U012345678"
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.user_info",
+                AsyncMock(return_value={"id": target, "name": "trouble"}),
+            ):
+                banned = await box.execute(
+                    "manage_bans",
+                    {"action": "add", "user": target, "reason": "spam"},
+                    ctx,
+                )
+                assert f"banned <@{target}>" in banned
+            row = db.ban_for(target)
+            assert row and row["reason"] == "spam"
+            listed = json.loads(
+                await box.execute("manage_bans", {"action": "list"}, ctx)
+            )
+            assert listed[0]["user_id"] == target
+            with patch(
+                "bot.ai.tools.user_info",
+                AsyncMock(return_value={"id": target, "name": "trouble"}),
+            ):
+                removed = await box.execute(
+                    "manage_bans",
+                    {"action": "remove", "user": target},
+                    ctx,
+                )
+            assert f"unbanned <@{target}>" in removed
+            assert db.ban_for(target) is None
+
+            owner_id = "U0OWNER01"
+            ctx.settings.owner_user_id = owner_id
+            with patch(
+                "bot.ai.tools.user_info",
+                AsyncMock(return_value={"id": owner_id}),
+            ):
+                refused = await box.execute(
+                    "manage_bans",
+                    {"action": "add", "user": owner_id},
+                    ctx,
+                )
+            assert "won't ban the owner" in refused
+
+        asyncio.run(run())
+    finally:
+        runtime.db = old_db
+        db.close()
+
+
 def test_manage_scheduled_messages_schedule_list_cancel(tmp_path):
     db = _db(tmp_path)
     ctx = _ctx(db)

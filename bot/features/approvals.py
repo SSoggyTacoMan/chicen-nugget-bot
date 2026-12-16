@@ -185,6 +185,10 @@ def approval_reason(
         if action in {"schedule", "cancel"}:
             return f"change scheduled Slack messages ({action})"
         return None
+    if name == "manage_bans":
+        if action in {"add", "ban", "remove", "unban"}:
+            return f"change bot bans ({action})"
+        return None
     if name == "mac_control":
         if action in {"run", "applescript", "open", "notify", "lock", "sleep", "say"}:
             return f"control the Mac ({action})"
@@ -446,6 +450,11 @@ def _summary(name: str, args: dict[str, Any]) -> str:
         return (
             f"{args.get('action') or 'manage'} scheduled Slack message "
             f"{args.get('channel') or ''}"
+        ).strip()
+    if name == "manage_bans":
+        return (
+            f"{args.get('action') or 'manage'} ban "
+            f"{args.get('user') or ''}"
         ).strip()
     return name
 

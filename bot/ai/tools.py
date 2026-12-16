@@ -1356,6 +1356,7 @@ class Toolbox:
             "manage_faq",
             "manage_scheduled_messages",
             "manage_scheduled_tasks",
+            "manage_bans",
             "manage_anchors",
             "manage_help_channels",
             "manage_snippet",
@@ -2427,6 +2428,27 @@ class Toolbox:
                         "description": "Action to perform.",
                     },
                     "task_id": {"type": "integer", "description": "Scheduled task id for pause/resume/remove."},
+                },
+                ["action"],
+            ),
+            tool(
+                "manage_bans",
+                "List active bot bans, ban someone (optional duration like 7d/12h or perm, and reason), or unban them. Owner/admin only; add/remove ask for approval.",
+                {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "add", "remove"],
+                        "description": "Action to perform.",
+                    },
+                    "user": {
+                        "type": "string",
+                        "description": "User id, @name, display name, or email for add/remove.",
+                    },
+                    "duration": {
+                        "type": "string",
+                        "description": "Optional ban duration for add, e.g. 90m, 12h, 7d, or perm (default permanent).",
+                    },
+                    "reason": {"type": "string", "description": "Optional ban reason for add."},
                 },
                 ["action"],
             ),
@@ -6653,6 +6675,65 @@ class Toolbox:
         return (
             f"spawned a reminder button ({escape_mrkdwn(when_text)}) in {loc} "
             f"(ts {result.get('ts')})."
+        )
+
+    async def _tool_manage_bans(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can manage bans")
+        action = str(args.get("action") or "list").strip().lower()
+        if action == "unban":
+            action = "remove"
+        if action == "ban":
+            action = "add"
+        if action not in {"list", "add", "remove"}:
+            return _error("action must be list, add, or remove")
+        db = runtime.db or ctx.db
+        if db is None:
+            return _error("the database isn't ready")
+        if action == "list":
+            return _json(
+                [
+                    {
+                        "user_id": row.get("user_id"),
+                        "reason": row.get("reason") or "",
+                        "created_by": row.get("created_by") or "",
+                        "created_at": row.get("created_at"),
+                        "expires_at": row.get("expires_at"),
+                    }
+                    for row in db.bans()
+                ]
+            )
+        query = str(args.get("user") or "").strip()
+        if not query:
+            return _error(f"user is required to {action} a ban")
+        user = await self._find_user(ctx, query)
+        if not user or not user.get("id"):
+            return _error(f"could not find a user matching {query!r}")
+        target = str(user["id"])
+        if action == "remove":
+            removed = db.remove_ban(target)
+            if not removed:
+                return _error(f"<@{target}> wasn't banned.")
+            return f"unbanned <@{target}>."
+        if target == ctx.settings.owner_user_id:
+            return _error("i won't ban the owner")
+        duration = str(args.get("duration") or "").strip()
+        expires_at = None
+        if duration and duration.lower() not in {"perm", "permanent", "forever"}:
+            from bot.db import iso
+
+            parsed = parse_when(duration, tz=tzinfo(), require_rest=False)
+            if parsed is None:
+                return _error(
+                    f"couldn't read that duration {duration!r}; try 90m, 12h, 7d, or perm"
+                )
+            expires_at = iso(parsed.when)
+        reason = str(args.get("reason") or "").strip()[:500]
+        db.add_ban(target, reason=reason, created_by=ctx.user_id, expires_at=expires_at)
+        suffix = f" for {duration}" if duration else ""
+        return (
+            f"banned <@{target}>{suffix}. "
+            + (escape_mrkdwn(reason) or "no reason given.")
         )
 
     async def _tool_manage_scheduled_messages(
