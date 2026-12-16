@@ -1560,13 +1560,14 @@ def test_spawn_poll_supports_ten_options(tmp_path):
             assert "spawned poll" in result
             blocks = send.call_args.kwargs["blocks"]
             action_blocks = [b for b in blocks if b["type"] == "actions"]
-            assert len(action_blocks) == 2  # 5 buttons per row
+            assert len(action_blocks) == 3  # 5 vote buttons per row + close poll
             ids = [
                 e["action_id"]
-                for block in action_blocks
+                for block in action_blocks[:-1]
                 for e in block["elements"]
             ]
             assert ids == [f"poll_vote_{i}" for i in range(10)]
+            assert action_blocks[-1]["elements"][0]["action_id"] == "poll_close"
 
         asyncio.run(run())
     finally:

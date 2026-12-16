@@ -31,6 +31,7 @@ def register(app) -> None:
     app.action("poll_vote")(on_vote)
     app.action(re.compile(r"^poll_vote_"))(on_vote)
     app.action("poll_unvote")(on_unvote)
+    app.action("poll_close")(on_close)
 
 
 def _new_id() -> str:
@@ -90,26 +91,34 @@ def _blocks(poll: dict[str, Any], counts: list[int], total: int) -> list[dict[st
         ]
         for start in range(0, len(buttons), 5):
             blocks.append({"type": "actions", "elements": buttons[start : start + 5]})
+        close_and_clear = []
         if total:
-            blocks.append(
+            close_and_clear.append(
                 {
-                    "type": "actions",
-                    "elements": [
-                        {
-                            "type": "button",
-                            "text": {"type": "plain_text", "text": "Clear my vote"},
-                            "action_id": "poll_unvote",
-                            "value": poll["id"],
-                        }
-                    ],
+                    "type": "button",
+                    "text": {"type": "plain_text", "text": "Clear my vote"},
+                    "action_id": "poll_unvote",
+                    "value": poll["id"],
                 }
             )
+        close_and_clear.append(
+            {
+                "type": "button",
+                "text": {"type": "plain_text", "text": "Close poll"},
+                "action_id": "poll_close",
+                "value": poll["id"],
+            }
+        )
+        blocks.append({"type": "actions", "elements": close_and_clear})
 
     footer = f"`#{poll['id']}` · {total} vote{'s' if total != 1 else ''}"
     if poll.get("closed"):
         footer += " · poll closed"
     else:
-        footer += " · click an option to vote, click another to change it · `/nugget pollclose #" + poll["id"] + "` to close"
+        footer += (
+            " · click an option to vote, click another to change it · "
+            "creator/admin can press Close poll"
+        )
     blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": footer}]})
     return blocks
 
@@ -213,6 +222,27 @@ async def on_unvote(ack, body, client) -> None:
         return
     runtime.db.unvote_poll(poll_id, user_id)
     await _refresh(client, poll_id)
+
+
+async def on_close(ack, body, client) -> None:
+    await ack()
+    action = (body.get("actions") or [{}])[0]
+    user_id = (body.get("user") or {}).get("id")
+    poll_id = str(action.get("value") or "").strip()
+    if not user_id or not poll_id or is_banned(user_id):
+        return
+    poll = runtime.db.poll(poll_id)
+    if not poll:
+        return
+    if poll.get("closed"):
+        await _ephemeral(body, client, "this poll is already closed.")
+        return
+    if poll["creator"] != user_id and not runtime.settings.is_admin(user_id):
+        await _ephemeral(body, client, "only the poll creator or an admin can close it.")
+        return
+    runtime.db.close_poll(poll_id)
+    await _refresh(client, poll_id)
+    await _ephemeral(body, client, "closed this poll.")
 
 
 async def cmd_pollclose(ack, command, client) -> None:
