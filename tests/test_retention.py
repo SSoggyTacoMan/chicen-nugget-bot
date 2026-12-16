@@ -329,29 +329,88 @@ def test_prune_aux_tables_prunes_old_spawn_widgets(tmp_path):
 
     db = _db(tmp_path)
     old = iso(utcnow() - timedelta(days=70))
-    db.create_signup("old-signup", "C1", "Old", "", None, "U1")
+    db.create_signup("old-signup", "C1", "Old", "", 1, "U1", waitlist=True)
     db.join_signup("old-signup", "U2")
+    db.join_signup("old-signup", "U3")
     db.create_checkin("old-checkin", "C1", "Old", "", "U1")
     db.toggle_checkin("old-checkin", "U2")
     db.create_info_button("old-info", "text", "", "U1")
     db.create_reminder_button("old-remind", "in 1h", "text", "U1")
+    db.create_shift_board(
+        "old-shift", "C1", "Old shift", "", [{"label": "Setup", "capacity": 1}], "U1"
+    )
+    db.claim_shift("old-shift", 0, "U2")
+    db.create_raffle("old-raffle", "C1", "Old raffle", "", "U1")
+    db.toggle_raffle_entry("old-raffle", "U2")
+    db.create_form(
+        "old-form",
+        "C1",
+        "C1",
+        "Old form",
+        "",
+        "",
+        "open",
+        [{"label": "Q", "type": "short", "required": True, "placeholder": ""}],
+        False,
+        "U1",
+    )
+    db.add_form_submission("old-form", "U2", [{"label": "Q", "value": "a"}], "h")
+    db.create_counter("old-counter", "C1", "Old counter", "", None, "U1")
+    db.create_claim_button("old-claim", "C1", "Old claim", "", "U1")
     db.create_signup("fresh", "C1", "New", "", None, "U1")
+    db.create_form(
+        "fresh-form",
+        "C1",
+        "C1",
+        "Fresh form",
+        "",
+        "",
+        "open",
+        [{"label": "Q", "type": "short", "required": True, "placeholder": ""}],
+        False,
+        "U1",
+    )
+    old_submission = db.add_form_submission(
+        "fresh-form", "U2", [{"label": "Q", "value": "old"}], "h"
+    )
+    db._execute(
+        "UPDATE spawn_form_submissions SET created_at = ? WHERE id = ?",
+        (old, old_submission),
+    )
     for table in (
         "spawn_signups",
         "spawn_checkins",
         "spawn_info_buttons",
         "spawn_reminder_buttons",
+        "spawn_shift_boards",
+        "spawn_raffles",
+        "spawn_forms",
+        "spawn_counters",
+        "spawn_claim_buttons",
     ):
-        db._execute(f"UPDATE {table} SET created_at = ? WHERE id LIKE 'old-%'", (old,))
+        db._execute(
+            f"UPDATE {table} SET created_at = ? WHERE id LIKE 'old-%'", (old,)
+        )
     result = db.prune_aux_tables(5)
-    assert result["spawn_widgets"] == 4
+    assert result["spawn_widgets"] == 9
     assert db.signup("old-signup") is None
     assert db.signup_members("old-signup") == []
+    assert db.signup_waitlist("old-signup") == []
     assert db.checkin("old-checkin") is None
     assert db.checkin_members("old-checkin") == []
     assert db.info_button("old-info") is None
     assert db.reminder_button("old-remind") is None
+    assert db.shift_board("old-shift") is None
+    assert db.shift_claims("old-shift") == []
+    assert db.raffle("old-raffle") is None
+    assert db.raffle_entries("old-raffle") == []
+    assert db.form("old-form") is None
+    assert db.form_submissions("old-form") == []
+    assert db.counter("old-counter") is None
+    assert db.claim_button("old-claim") is None
     assert db.signup("fresh") is not None
+    assert db.form("fresh-form") is not None
+    assert db.form_submissions("fresh-form") == []
 
 
 def test_prune_aux_tables_prunes_old_notes(tmp_path):

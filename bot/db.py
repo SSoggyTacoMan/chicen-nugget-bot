@@ -1406,6 +1406,10 @@ class Database:
             "DELETE FROM spawn_forms WHERE created_at < ?", (threads_cutoff,)
         )
         self._execute(
+            "DELETE FROM spawn_form_submissions WHERE created_at < ?",
+            (threads_cutoff,),
+        )
+        self._execute(
             "DELETE FROM spawn_form_submissions WHERE form_id NOT IN "
             "(SELECT id FROM spawn_forms)"
         )
@@ -2292,17 +2296,41 @@ class Database:
         answers: list[dict[str, Any]],
         summary: str,
     ) -> int:
+        safe_answers = [
+            {
+                "label": str(item.get("label") or "")[:200],
+                "value": str(item.get("value") or "")[:4000],
+            }
+            for item in answers[:20]
+            if isinstance(item, dict)
+        ]
         return self._write(
             "INSERT INTO spawn_form_submissions (form_id, user_id, answers_json, "
             "summary, created_at) VALUES (?, ?, ?, ?, ?)",
             (
                 form_id,
                 (user_id or "")[:100],
-                json.dumps(answers)[:20000],
+                json.dumps(safe_answers, ensure_ascii=False),
                 summary[:20000],
                 iso(),
             ),
         )
+
+    def form_submission_count(self, form_id: str) -> int:
+        row = self._one(
+            "SELECT COUNT(*) AS n FROM spawn_form_submissions WHERE form_id = ?",
+            (form_id,),
+        )
+        return int((row or {}).get("n") or 0)
+
+    def recent_form_submission_count(self, form_id: str, seconds: int = 60) -> int:
+        cutoff = iso(utcnow() - timedelta(seconds=max(1, seconds)))
+        row = self._one(
+            "SELECT COUNT(*) AS n FROM spawn_form_submissions "
+            "WHERE form_id = ? AND created_at >= ?",
+            (form_id, cutoff),
+        )
+        return int((row or {}).get("n") or 0)
 
     def form_submissions(
         self, form_id: str, limit: int = 50

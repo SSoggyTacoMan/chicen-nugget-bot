@@ -714,10 +714,14 @@ async def all_users(client: AsyncWebClient) -> list[dict[str, Any]]:
 _USERGROUP_LOCK = asyncio.Lock()
 
 
-async def all_usergroups(client: AsyncWebClient) -> list[dict[str, Any]] | None:
+async def all_usergroups(
+    client: AsyncWebClient, *, include_disabled: bool = False
+) -> list[dict[str, Any]] | None:
     """List workspace user groups (ping groups), or None when it fails."""
     try:
-        response = await client.usergroups_list(include_disabled=False, include_count=True)
+        response = await client.usergroups_list(
+            include_disabled=include_disabled, include_count=True
+        )
     except Exception as exc:  # noqa: BLE001
         logger.warning("usergroups_list failed: %s", error_code(exc))
         return None
@@ -794,7 +798,7 @@ async def toggle_usergroup_member(
                 return "removed"
             except Exception as exc:  # noqa: BLE001
                 logger.warning("usergroups_users_update failed: %s", error_code(exc))
-                return "failed"
+                return "failed_remove"
         try:
             await client.usergroups_users_update(
                 usergroup=group_id, users=",".join(members + [user_id])
@@ -802,7 +806,7 @@ async def toggle_usergroup_member(
             return "added"
         except Exception as exc:  # noqa: BLE001
             logger.warning("usergroups_users_update failed: %s", error_code(exc))
-            return "failed"
+            return "failed_add"
 
 
 async def is_channel_member(

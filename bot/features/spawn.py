@@ -127,11 +127,15 @@ def match_usergroup(
 
 
 async def resolve_ping_group(
-    client, query: str, *, default_id: str | None = None
+    client,
+    query: str,
+    *,
+    default_id: str | None = None,
+    include_disabled: bool = False,
 ) -> tuple[dict[str, Any] | None, str]:
     """Resolve a ping group name/id to its Slack usergroup record."""
     raw = (query or "").strip()
-    groups = await all_usergroups(client)
+    groups = await all_usergroups(client, include_disabled=include_disabled)
     if groups is None:
         return None, (
             "couldn't list ping groups: the user token needs the "
@@ -473,8 +477,10 @@ async def on_role_toggle(ack, body, action, client, respond) -> None:
     result = await toggle_usergroup_member(runtime.user_client, group_id, user_id)
     if result == "removed":
         text = group_leave_text("removed")
-    elif result == "failed_empty":
-        text = group_leave_text("failed_empty")
+    elif result in {"failed_empty", "failed_remove"}:
+        text = group_leave_text(result)
+    elif result == "failed_add":
+        text = group_join_text("failed")
     else:
         text = group_join_text(result)
     await _reply(body, respond, client, text)
@@ -703,7 +709,7 @@ async def _refresh_raffle_for(client, body, raffle_id: str) -> None:
             client,
             str(channel),
             str(ts),
-            f"raffle: {row.get('title') or ''}",
+            f"raffle: {escape_mrkdwn(str(row.get('title') or ''))}",
             blocks=raffle_blocks(row, db.raffle_entries(raffle_id)),
         )
 
@@ -873,7 +879,10 @@ async def _refresh_counter_for(client, body, counter_id: str) -> None:
     ts = ((body or {}).get("message") or {}).get("ts") or row.get("message_ts")
     if client is not None and channel and ts:
         await update(
-            client, str(channel), str(ts), f"counter: {row.get('title') or ''}",
+            client,
+            str(channel),
+            str(ts),
+            f"counter: {escape_mrkdwn(str(row.get('title') or ''))}",
             blocks=counter_blocks(row),
         )
 
@@ -1077,18 +1086,17 @@ def _form_response_blocks(
     blocks: list[dict[str, Any]] = [
         {"type": "section", "text": {"type": "mrkdwn", "text": header[:2900]}}
     ]
-    lines: list[str] = []
     for answer in answers:
-        label = escape_mrkdwn(str(answer.get("label") or "Answer"))
-        value = escape_mrkdwn(str(answer.get("value") or "")) or "_empty_"
-        line = f"*{label}*\n{value[:800]}"
-        lines.append(line)
-    for start in range(0, len(lines), 10):
-        chunk = "\n\n".join(lines[start : start + 10])
-        if len(chunk) > 2900:
-            chunk = chunk[:2899] + "…"
+        raw_label = str(answer.get("label") or "Answer")[:200]
+        raw_value = str(answer.get("value") or "")
+        truncated = len(raw_value) > 600
+        value = escape_mrkdwn(raw_value[:600])
+        if truncated:
+            value += "…"
+        label = escape_mrkdwn(raw_label)
+        block_text = f"*{label}*\n{value or '_empty_'}"
         blocks.append(
-            {"type": "section", "text": {"type": "mrkdwn", "text": chunk}}
+            {"type": "section", "text": {"type": "mrkdwn", "text": block_text[:2900]}}
         )
     return header, blocks
 
@@ -1127,6 +1135,24 @@ async def on_form_submit(ack, body, view, client) -> None:
         answers.append({"label": field["label"], "value": text})
     if errors:
         await ack(response_action="errors", errors=errors)
+        return
+    if db.form_submission_count(form_id) >= 1000:
+        await ack()
+        await post_ephemeral(
+            client,
+            str(row.get("channel_id") or "") or user_id,
+            user_id,
+            "this form isn't accepting more responses right now.",
+        )
+        return
+    if db.recent_form_submission_count(form_id, seconds=60) >= 10:
+        await ack()
+        await post_ephemeral(
+            client,
+            str(row.get("channel_id") or "") or user_id,
+            user_id,
+            "too many responses in the last minute - try again shortly.",
+        )
         return
     await ack()
     anonymous = bool(row.get("anonymous"))

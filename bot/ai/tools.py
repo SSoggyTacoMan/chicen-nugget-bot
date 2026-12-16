@@ -929,7 +929,13 @@ _TOOL_ALIASES: dict[str, tuple[str, ...]] = {
     "free slot": ("google_calendar",),
     "availability": ("google_calendar",),
     "meet link": ("google_calendar",),
-    "schedule": ("google_calendar", "remind", "schedule_task"),
+    "schedule": (
+        "google_calendar",
+        "remind",
+        "schedule_task",
+        "manage_scheduled_messages",
+        "manage_scheduled_tasks",
+    ),
     "email": ("gmail", "check_emails"),
     "mail": ("gmail", "check_emails"),
     "inbox": ("gmail", "check_emails"),
@@ -972,7 +978,28 @@ _TOOL_ALIASES: dict[str, tuple[str, ...]] = {
     "page": ("browser",),
     "website": ("browser", "http_status"),
     "click": ("browser",),
-    "form": ("browser",),
+    "form": ("browser", "spawn_form_button"),
+    "modal": ("spawn_form_button",),
+    "suggestion": ("spawn_suggestion_box",),
+    "anonymous": ("spawn_suggestion_box",),
+    "counter": ("spawn_counter",),
+    "raffle": ("spawn_raffle",),
+    "giveaway": ("spawn_raffle",),
+    "claim": ("spawn_claim_button", "spawn_shift_board"),
+    "shift": ("spawn_shift_board",),
+    "slot": ("spawn_shift_board",),
+    "role": ("spawn_role_picker", "manage_usergroups"),
+    "manage roles": ("spawn_role_picker",),
+    "roles": ("spawn_role_picker",),
+    "ping group": ("spawn_group_button", "spawn_role_picker", "manage_usergroups"),
+    "anchor": ("manage_anchors",),
+    "help channel": ("manage_help_channels",),
+    "unban": ("manage_bans",),
+    "ban": ("manage_bans",),
+    "scheduled message": ("manage_scheduled_messages",),
+    "scheduled task": ("manage_scheduled_tasks",),
+    "rename": ("manage_channel",),
+    "archive": ("manage_channel",),
     "scrape": ("browser",),
     "webpage": ("browser", "fetch_url"),
     "merge": ("github_write",),
@@ -1011,6 +1038,8 @@ _TOOL_ALIASES: dict[str, tuple[str, ...]] = {
     "channel": ("manage_channel",),
     "topic": ("manage_channel",),
     "invite": ("manage_channel",),
+    "bookmark": ("manage_bookmarks",),
+    "faq": ("faq_lookup", "manage_faq"),
     "briefing": ("daily_briefing",),
     "setup": ("integration_setup",),
     "connect": ("integration_setup",),
@@ -1028,8 +1057,7 @@ _TOOL_ALIASES: dict[str, tuple[str, ...]] = {
     "freedom": ("freedom",),
     "scheduled": ("schedule_task",),
     "model context protocol": ("mcp_list", "mcp_call"),
-    "faq": ("faq_lookup",),
-    "snippet": ("get_snippet", "list_snippets"),
+    "snippet": ("get_snippet", "list_snippets", "manage_snippet"),
     "macro": ("get_snippet", "list_snippets"),
     "canned": ("get_snippet", "list_snippets"),
     "skill": ("skill_search", "skill_read"),
@@ -6760,11 +6788,13 @@ class Toolbox:
         if duration and duration.lower() not in {"perm", "permanent", "forever"}:
             from bot.db import iso
 
-            parsed = parse_when(duration, tz=tzinfo(), require_rest=False)
-            if parsed is None:
+            if not re.fullmatch(r"\d+(?:m|h|d|w)", duration, re.IGNORECASE):
                 return _error(
-                    f"couldn't read that duration {duration!r}; try 90m, 12h, 7d, or perm"
+                    f"duration must look like 90m, 12h, 7d, or perm (got {duration!r})"
                 )
+            parsed = parse_when(duration, tz=tzinfo(), require_rest=False)
+            if parsed is None or parsed.when <= datetime.now(tzinfo()):
+                return _error("that ban duration is not valid; use 90m, 12h, 7d, or perm")
             expires_at = iso(parsed.when)
         reason = str(args.get("reason") or "").strip()[:500]
         db.add_ban(target, reason=reason, created_by=ctx.user_id, expires_at=expires_at)
@@ -6848,7 +6878,7 @@ class Toolbox:
                     return _error(f"could not resolve channel {raw_channel!r}")
                 kwargs["channel"] = channel_id
             try:
-                response = await client.scheduledMessages_list(**kwargs)
+                response = await client.chat_scheduledMessages_list(**kwargs)
             except Exception as exc:  # noqa: BLE001
                 code = error_code(exc)
                 if code == "missing_scope":
@@ -6888,7 +6918,7 @@ class Toolbox:
             channel_id = resolved
         else:
             try:
-                response = await client.scheduledMessages_list(limit=100)
+                response = await client.chat_scheduledMessages_list(limit=100)
                 data = (
                     response
                     if isinstance(response, dict)
@@ -7774,7 +7804,9 @@ class Toolbox:
         raw_group = str(args.get("group") or "").strip()
         if not raw_group:
             return _error("group is required")
-        group, group_error = await spawn.resolve_ping_group(group_client, raw_group)
+        group, group_error = await spawn.resolve_ping_group(
+            group_client, raw_group, include_disabled=action == "enable"
+        )
         if group is None:
             return _error(group_error or "could not resolve ping group")
         group_id = str(group.get("id") or "").strip()

@@ -17,6 +17,36 @@ def _db(tmp_path):
     return db
 
 
+def test_find_tools_aliases_find_new_workspace_tools(tmp_path):
+    db = _db(tmp_path)
+    box = Toolbox(_ctx(db).settings, db)
+    try:
+        expected = {
+            "unban": "manage_bans",
+            "ban user": "manage_bans",
+            "manage roles": "spawn_role_picker",
+            "spawn a counter": "spawn_counter",
+            "create a form": "spawn_form_button",
+            "anonymous suggestion": "spawn_suggestion_box",
+            "shift slots": "spawn_shift_board",
+            "raffle giveaway": "spawn_raffle",
+            "import faq canvas": "manage_faq",
+            "pending anchor proposals": "manage_anchors",
+            "schedule a message": "manage_scheduled_messages",
+            "scheduled tasks": "manage_scheduled_tasks",
+            "help channel": "manage_help_channels",
+            "bookmark": "manage_bookmarks",
+        }
+        for query, tool_name in expected.items():
+            ctx = _ctx(db)
+            result = json.loads(
+                asyncio.run(box.execute("find_tools", {"query": query}, ctx))
+            )
+            assert tool_name in result["loaded"], (query, result["loaded"])
+    finally:
+        db.close()
+
+
 def _ctx(db, **overrides):
     client = AsyncMock()
     client.token = "xoxb-test"
@@ -82,6 +112,13 @@ def test_manage_channel_rename_archive_unarchive(tmp_path):
             assert "name is required" in missing
 
         asyncio.run(run())
+        assert approvals.approval_reason("manage_anchors", {}) is None
+        assert (
+            approvals.approval_reason(
+                "manage_anchors", {"action": "propose", "channel": "C1"}
+            )
+            == "change channel anchors (propose)"
+        )
         assert (
             approvals.approval_reason(
                 "manage_channel", {"action": "archive", "channel": "C1"}
@@ -119,10 +156,31 @@ def test_manage_bans_add_list_remove(tmp_path):
                 assert f"banned <@{target}>" in banned
             row = db.ban_for(target)
             assert row and row["reason"] == "spam"
+            with patch(
+                "bot.ai.tools.user_info",
+                AsyncMock(return_value={"id": target, "name": "trouble"}),
+            ):
+                bad_duration = await box.execute(
+                    "manage_bans",
+                    {"action": "add", "user": target, "duration": "someday"},
+                    ctx,
+                )
+            assert "duration must look like" in bad_duration
+            with patch(
+                "bot.ai.tools.user_info",
+                AsyncMock(return_value={"id": target, "name": "trouble"}),
+            ):
+                past_duration = await box.execute(
+                    "manage_bans",
+                    {"action": "add", "user": target, "duration": "7d"},
+                    ctx,
+                )
+            assert "banned <@" in past_duration
             listed = json.loads(
                 await box.execute("manage_bans", {"action": "list"}, ctx)
             )
             assert listed[0]["user_id"] == target
+            assert listed[0]["expires_at"] is not None
             with patch(
                 "bot.ai.tools.user_info",
                 AsyncMock(return_value={"id": target, "name": "trouble"}),
@@ -161,7 +219,7 @@ def test_manage_scheduled_messages_schedule_list_cancel(tmp_path):
     ctx.client.chat_scheduleMessage.return_value = SimpleNamespace(
         data={"scheduled_message_id": "Q123"}
     )
-    ctx.client.scheduledMessages_list.return_value = SimpleNamespace(
+    ctx.client.chat_scheduledMessages_list.return_value = SimpleNamespace(
         data={
             "scheduled_messages": [
                 {

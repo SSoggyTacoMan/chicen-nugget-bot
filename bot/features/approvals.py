@@ -181,7 +181,7 @@ def approval_reason(
             return f"change help channels ({action})"
         return None
     if name == "manage_anchors":
-        if action not in {"list", "status", "proposals"}:
+        if action not in {"", "list", "status", "proposals"}:
             return f"change channel anchors ({action})"
         return None
     if name == "manage_scheduled_tasks":

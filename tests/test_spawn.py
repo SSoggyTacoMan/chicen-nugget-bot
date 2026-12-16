@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 from bot.ai.tools import ToolContext, Toolbox
 from bot.features import approvals, spawn
@@ -391,12 +392,24 @@ def test_manage_usergroups_list_create_update_and_delete(tmp_path):
             )
             assert "U1" in members
 
+            group_client.usergroups_list.side_effect = lambda **kw: {
+                "usergroups": GROUPS
+                + (
+                    [{"id": "S999", "handle": "old-group", "name": "Old Group"}]
+                    if kw.get("include_disabled")
+                    else []
+                )
+            }
             group_client.usergroups_enable.return_value = {"ok": True}
             enabled = await box.execute(
-                "manage_usergroups", {"action": "enable", "group": "events"}, ctx
+                "manage_usergroups",
+                {"action": "enable", "group": "@old-group"},
+                ctx,
             )
-            assert "enabled ping group @events" in enabled
-            group_client.usergroups_enable.assert_awaited_once_with(usergroup="S222")
+            assert "enabled ping group @old-group" in enabled
+            group_client.usergroups_enable.assert_awaited_once_with(usergroup="S999")
+            group_client.usergroups_list.side_effect = None
+            group_client.usergroups_list.return_value = {"usergroups": GROUPS}
 
             deleted = await box.execute(
                 "manage_usergroups", {"action": "delete", "group": "events"}, ctx
@@ -795,7 +808,7 @@ def test_spawn_form_button_open_submit_validation_and_storage(tmp_path):
             blocks = posted.call_args.kwargs["blocks"]
             assert "from <@U1>" in blocks[0]["text"]["text"]
             assert "Alice" in blocks[1]["text"]["text"]
-            assert "looks good" in blocks[1]["text"]["text"]
+            assert "looks good" in blocks[2]["text"]["text"]
             assert "submitted - thanks!" in ephemeral.call_args.args[3]
 
         asyncio.run(run())
@@ -803,6 +816,66 @@ def test_spawn_form_button_open_submit_validation_and_storage(tmp_path):
             approvals.approval_reason("spawn_form_button", {"title": "Feedback"})
             == "spawn a modal form button message"
         )
+    finally:
+        runtime.db = old_db
+        db.close()
+
+
+def test_form_submission_rate_limit_and_long_answer_storage(tmp_path):
+    db = _db(tmp_path)
+    old_db = runtime.db
+    runtime.db = db
+    try:
+        form_id = spawn.create_form(
+            db,
+            channel_id="C1",
+            destination_channel_id="C2",
+            title="Long",
+            description="",
+            message_text="",
+            button_label="open",
+            fields=[{"label": "Answer", "type": "long", "required": True, "placeholder": ""}],
+            anonymous=False,
+            created_by="U_OWNER",
+        )
+        long_answer = "a & <b> " * 600
+        db.add_form_submission(
+            form_id, "U1", [{"label": "A & B", "value": long_answer}], "summary"
+        )
+        rows = db.form_submissions(form_id)
+        stored = json.loads(rows[0]["answers_json"])
+        assert len(stored) == 1 and len(stored[0]["value"]) == 4000
+        row = db.form(form_id)
+        _, blocks = spawn._form_response_blocks(
+            row,
+            [{"label": f"Field {i}", "value": long_answer} for i in range(5)],
+            "U1",
+        )
+        assert len(blocks) == 6  # header + all five answers
+        assert all("Field" in block["text"]["text"] for block in blocks[1:])
+        assert "&amp;" in blocks[1]["text"]["text"]
+
+        # 10 recent submissions hit the rate limit before the 11th is stored
+        for i in range(9):
+            db.add_form_submission(form_id, f"U{i + 2}", [{"label": "A", "value": "x"}], "s")
+        before = len(db.form_submissions(form_id))
+        ack = AsyncMock()
+        view = {
+            "private_metadata": json.dumps({"form_id": form_id}),
+            "state": {"values": {"f0": {"value": {"value": "new"}}}},
+        }
+        with patch("bot.features.spawn.post_ephemeral", AsyncMock(return_value=True)) as ep:
+            asyncio.run(
+                spawn.on_form_submit(
+                    ack,
+                    {"user": {"id": "U9"}},
+                    view,
+                    AsyncMock(),
+                )
+            )
+        ack.assert_awaited_once_with()
+        assert "too many responses" in ep.call_args.args[3]
+        assert len(db.form_submissions(form_id)) == before
     finally:
         runtime.db = old_db
         db.close()
@@ -939,7 +1012,7 @@ def test_signup_waitlist_adds_and_promotes(tmp_path):
         async def run():
             with patch(
                 "bot.ai.tools.post", AsyncMock(return_value={"ts": "19.1"})
-            ) as send:
+            ):
                 result = await box.execute(
                     "spawn_signup",
                     {"title": "Workshop", "capacity": 1, "waitlist": True},
