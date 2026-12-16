@@ -453,6 +453,97 @@ def test_manage_usergroups_approval_gate():
     )
 
 
+def test_spawn_shift_board_and_claim_handlers(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old_db = runtime.db
+    runtime.db = db
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "7.1"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_shift_board",
+                    {
+                        "title": "Hack night crew",
+                        "slots": [
+                            {"label": "Setup", "capacity": 1},
+                            {"label": "Cleanup", "capacity": 2},
+                        ],
+                    },
+                    ctx,
+                )
+            assert "spawned shift board" in result
+            blocks = send.call_args.kwargs["blocks"]
+            assert "1/1" not in blocks[0]["text"]["text"]  # header only
+            assert "open" in blocks[1]["text"]["text"]
+            assert "open" in blocks[2]["text"]["text"]
+            claim_buttons = blocks[3]["elements"]
+            assert [b["action_id"] for b in claim_buttons] == [
+                spawn.SHIFT_CLAIM_ACTION,
+                spawn.SHIFT_CLAIM_ACTION,
+            ]
+            assert claim_buttons[0]["value"].endswith(":0")
+            board_id = claim_buttons[0]["value"].rsplit(":", 1)[0]
+            assert blocks[4]["elements"][0]["action_id"] == spawn.SHIFT_LEAVE_ACTION
+            row = db.shift_board(board_id)
+            assert row["message_ts"] == "7.1"
+
+            async def claim(user, idx):
+                await spawn.on_shift_claim(
+                    AsyncMock(),
+                    {"user": {"id": user}, "channel": {"id": "C_HERE"}},
+                    {"value": f"{board_id}:{idx}"},
+                    AsyncMock(),
+                    respond,
+                )
+
+            respond = AsyncMock()
+            with patch(
+                "bot.features.spawn.update", AsyncMock(return_value=True)
+            ) as edit:
+                await claim("U1", 0)
+                assert "claimed *Setup*" in respond.call_args.kwargs["text"]
+                assert edit.await_count == 1
+                await claim("U2", 0)
+                assert "*Setup* is full" in respond.call_args.kwargs["text"]
+                await claim("U1", 1)
+                assert "moved you to *Cleanup*" in respond.call_args.kwargs["text"]
+                roster = edit.call_args.kwargs["blocks"][2]["text"]["text"]
+                assert "<@U1>" in roster and "1/2" in roster
+                await spawn.on_shift_leave(
+                    AsyncMock(),
+                    {"user": {"id": "U1"}, "channel": {"id": "C_HERE"}},
+                    {"value": board_id},
+                    AsyncMock(),
+                    respond,
+                )
+                assert "released your slot" in respond.call_args.kwargs["text"]
+                assert db.shift_claims(board_id) == []
+                db.add_ban("U_BANNED")
+                await spawn.on_shift_claim(
+                    AsyncMock(),
+                    {"user": {"id": "U_BANNED"}, "channel": {"id": "C_HERE"}},
+                    {"value": f"{board_id}:0"},
+                    AsyncMock(),
+                    respond,
+                )
+                assert db.shift_claims(board_id) == []
+
+        asyncio.run(run())
+        assert (
+            approvals.approval_reason(
+                "spawn_shift_board", {"title": "Hack night crew"}
+            )
+            == "spawn a shift board message"
+        )
+    finally:
+        runtime.db = old_db
+        db.close()
+
+
 def test_spawn_signup_posts_board_and_binds_message(tmp_path):
     db = _db(tmp_path)
     ctx = _ctx(db, thread_ts="9.9")

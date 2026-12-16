@@ -7,6 +7,7 @@ the original message stays usable for everyone else.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import secrets
@@ -48,12 +49,16 @@ INFO_ACTION = "spawn_info_open"
 INVITE_ACTION = "spawn_invite_join"
 REMINDER_ACTION = "spawn_reminder_set"
 ROLE_TOGGLE_ACTION = "spawn_role_toggle"
+SHIFT_CLAIM_ACTION = "spawn_shift_claim"
+SHIFT_LEAVE_ACTION = "spawn_shift_leave"
 
 
 def register(app) -> None:
     app.action(GROUP_JOIN_ACTION)(on_group_join)
     app.action(GROUP_LEAVE_ACTION)(on_group_leave)
     app.action(ROLE_TOGGLE_ACTION)(on_role_toggle)
+    app.action(SHIFT_CLAIM_ACTION)(on_shift_claim)
+    app.action(SHIFT_LEAVE_ACTION)(on_shift_leave)
     app.action(SIGNUP_JOIN_ACTION)(on_signup_join)
     app.action(SIGNUP_LEAVE_ACTION)(on_signup_leave)
     app.action(CHECKIN_ACTION)(on_checkin_toggle)
@@ -574,6 +579,205 @@ async def on_group_leave(ack, body, action, client, respond) -> None:
     await _reply(body, respond, client, group_leave_text(result))
 
 
+# ---------------------------------------------------------------- shift boards
+def new_shift_board_id(db) -> str:
+    for _ in range(10):
+        candidate = secrets.token_hex(3)
+        if db.shift_board(candidate) is None:
+            return candidate
+    return secrets.token_hex(5)
+
+
+def create_shift_board(
+    db,
+    *,
+    channel_id: str,
+    title: str,
+    description: str = "",
+    slots: list[dict[str, Any]],
+    created_by: str = "",
+) -> str:
+    board_id = new_shift_board_id(db)
+    db.create_shift_board(
+        board_id, channel_id, title, description, slots, created_by
+    )
+    return board_id
+
+
+def _decode_slots(row: dict[str, Any]) -> list[dict[str, Any]]:
+    raw = row.get("slots_json")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw or "[]")
+        except (TypeError, ValueError):
+            raw = []
+    if not isinstance(raw, list):
+        return []
+    slots: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        slots.append(
+            {
+                "label": str(item.get("label") or "slot")[:80],
+                "capacity": max(1, min(20, int(item.get("capacity") or 1))),
+            }
+        )
+    return slots
+
+
+def _shift_blocks(
+    row: dict[str, Any], slots: list[dict[str, Any]], claims: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    title = escape_mrkdwn(str(row.get("title") or "sign up"))
+    description = escape_mrkdwn(str(row.get("description") or "")).strip()
+    head = f"*{title}*"
+    if description:
+        head += f"\n{description}"
+    blocks: list[dict[str, Any]] = [
+        {"type": "section", "text": {"type": "mrkdwn", "text": head[:2900]}}
+    ]
+    by_slot: dict[int, list[str]] = {}
+    for claim in claims:
+        try:
+            index = int(claim.get("slot_index"))
+        except (TypeError, ValueError):
+            continue
+        by_slot.setdefault(index, []).append(str(claim.get("user_id") or ""))
+    for index, slot in enumerate(slots):
+        users = [user for user in by_slot.get(index, []) if user]
+        capacity = int(slot.get("capacity") or 1)
+        label = escape_mrkdwn(str(slot.get("label") or f"slot {index + 1}"))
+        if users:
+            shown = ", ".join(f"<@{user}>" for user in users[:30])
+            if len(users) > 30:
+                shown += f" and {len(users) - 30} more"
+        else:
+            shown = "open"
+        line = f"*{label}* ({len(users)}/{capacity})\n{shown}"
+        blocks.append(
+            {"type": "section", "text": {"type": "mrkdwn", "text": line[:2900]}}
+        )
+    buttons = []
+    for index, slot in enumerate(slots[:10]):
+        label = str(slot.get("label") or f"slot {index + 1}")
+        buttons.append(
+            {
+                "type": "button",
+                "text": {
+                    "type": "plain_text",
+                    "text": f"claim: {label}"[:75],
+                    "emoji": True,
+                },
+                "style": "primary",
+                "action_id": SHIFT_CLAIM_ACTION,
+                "value": f"{row['id']}:{index}",
+            }
+        )
+    for start in range(0, len(buttons), 5):
+        blocks.append(
+            {"type": "actions", "elements": buttons[start : start + 5]}
+        )
+    blocks.append(
+        {
+            "type": "actions",
+            "elements": [
+                {
+                    "type": "button",
+                    "text": {"type": "plain_text", "text": "leave my slot"},
+                    "action_id": SHIFT_LEAVE_ACTION,
+                    "value": str(row["id"]),
+                }
+            ],
+        }
+    )
+    return blocks
+
+
+def shift_board_message(
+    db, board_id: str
+) -> tuple[str, list[dict[str, Any]]] | None:
+    row = db.shift_board(board_id)
+    if row is None:
+        return None
+    text = f"shift board: {escape_mrkdwn(str(row.get('title') or board_id))}"
+    slots = _decode_slots(row)
+    return text, _shift_blocks(row, slots, db.shift_claims(board_id))
+
+
+async def _refresh_shift_for(client, body, board_id: str) -> None:
+    db = runtime.db
+    if db is None:
+        return
+    row = db.shift_board(board_id)
+    if row is None:
+        return
+    payload = shift_board_message(db, board_id)
+    if payload is None:
+        return
+    channel = ((body or {}).get("channel") or {}).get("id") or row.get("channel_id")
+    ts = ((body or {}).get("message") or {}).get("ts") or row.get("message_ts")
+    if client is not None and channel and ts:
+        await update(client, str(channel), str(ts), payload[0], blocks=payload[1])
+
+
+async def on_shift_claim(ack, body, action, client, respond) -> None:
+    await ack()
+    user_id = (body.get("user") or {}).get("id")
+    raw = str(action.get("value") or "").strip()
+    if not user_id or not raw or runtime.db is None:
+        return
+    if is_banned(user_id):
+        return
+    try:
+        board_id, index_s = raw.rsplit(":", 1)
+        slot_index = int(index_s)
+    except (ValueError, AttributeError):
+        return
+    row = runtime.db.shift_board(board_id)
+    if row is None:
+        await _reply(body, respond, client, "that shift board is no longer available.")
+        return
+    slots = _decode_slots(row)
+    if not (0 <= slot_index < len(slots)):
+        await _reply(body, respond, client, "that slot is no longer available.")
+        return
+    label = escape_mrkdwn(str(slots[slot_index].get("label") or "that slot"))
+    result = runtime.db.claim_shift(board_id, slot_index, user_id)
+    if result == "added":
+        await _refresh_shift_for(client, body, board_id)
+        await _reply(body, respond, client, f"you claimed *{label}*.")
+    elif result == "moved":
+        await _refresh_shift_for(client, body, board_id)
+        await _reply(body, respond, client, f"moved you to *{label}*.")
+    elif result == "already":
+        await _reply(body, respond, client, f"you already claimed *{label}*.")
+    elif result == "full":
+        await _reply(body, respond, client, f"*{label}* is full right now.")
+    else:
+        await _reply(body, respond, client, "that shift board is no longer available.")
+
+
+async def on_shift_leave(ack, body, action, client, respond) -> None:
+    await ack()
+    user_id = (body.get("user") or {}).get("id")
+    board_id = str(action.get("value") or "").strip()
+    if not user_id or not board_id or runtime.db is None:
+        return
+    if is_banned(user_id):
+        return
+    row = runtime.db.shift_board(board_id)
+    if row is None:
+        await _reply(body, respond, client, "that shift board is no longer available.")
+        return
+    result = runtime.db.leave_shift(board_id, user_id)
+    if result == "removed":
+        await _refresh_shift_for(client, body, board_id)
+        await _reply(body, respond, client, "released your slot.")
+    else:
+        await _reply(body, respond, client, "you didn't have a slot on that board.")
+
+
 # --------------------------------------------------------------- signup boards
 def new_signup_id(db) -> str:
     for _ in range(10):
@@ -843,12 +1047,15 @@ __all__ = [
     "LINK_ACTION",
     "REMINDER_ACTION",
     "ROLE_TOGGLE_ACTION",
+    "SHIFT_CLAIM_ACTION",
+    "SHIFT_LEAVE_ACTION",
     "SIGNUP_JOIN_ACTION",
     "SIGNUP_LEAVE_ACTION",
     "checkin_message",
     "create_checkin",
     "create_info_button",
     "create_reminder_button",
+    "create_shift_board",
     "create_signup",
     "group_button_blocks",
     "group_join_text",
@@ -861,6 +1068,7 @@ __all__ = [
     "new_checkin_id",
     "new_info_id",
     "new_reminder_button_id",
+    "new_shift_board_id",
     "new_signup_id",
     "on_checkin_toggle",
     "on_group_join",
@@ -870,11 +1078,14 @@ __all__ = [
     "on_link_ack",
     "on_reminder_set",
     "on_role_toggle",
+    "on_shift_claim",
+    "on_shift_leave",
     "on_signup_join",
     "on_signup_leave",
     "register",
     "reminder_button_blocks",
     "resolve_ping_group",
     "role_picker_blocks",
+    "shift_board_message",
     "signup_message",
 ]

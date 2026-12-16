@@ -169,6 +169,25 @@ CREATE TABLE IF NOT EXISTS spawn_checkin_users (
     PRIMARY KEY (checkin_id, user_id)
 );
 
+CREATE TABLE IF NOT EXISTS spawn_shift_boards (
+    id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL,
+    message_ts TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    slots_json TEXT NOT NULL DEFAULT '[]',
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS spawn_shift_claims (
+    board_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    slot_index INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (board_id, user_id)
+);
+
 CREATE TABLE IF NOT EXISTS spawn_reminder_buttons (
     id TEXT PRIMARY KEY,
     when_text TEXT NOT NULL,
@@ -1269,6 +1288,7 @@ class Database:
         for parent, child, column in (
             ("spawn_signups", "spawn_signup_members", "signup_id"),
             ("spawn_checkins", "spawn_checkin_users", "checkin_id"),
+            ("spawn_shift_boards", "spawn_shift_claims", "board_id"),
         ):
             spawn_widgets += self._execute(
                 f"DELETE FROM {parent} WHERE created_at < ?", (threads_cutoff,)
@@ -1867,6 +1887,106 @@ class Database:
             )
             conn.commit()
             return "added"
+
+    # ----------------------------------------------------- spawned shift boards
+    def create_shift_board(
+        self,
+        board_id: str,
+        channel_id: str,
+        title: str,
+        description: str,
+        slots: list[dict[str, Any]],
+        created_by: str = "",
+    ) -> None:
+        self._write(
+            "INSERT INTO spawn_shift_boards (id, channel_id, title, description, "
+            "slots_json, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                board_id,
+                channel_id,
+                title[:200],
+                description[:1000],
+                json.dumps(slots)[:10000],
+                (created_by or "")[:100],
+                iso(),
+            ),
+        )
+
+    def set_shift_board_message(self, board_id: str, channel_id: str, ts: str) -> None:
+        self._write(
+            "UPDATE spawn_shift_boards SET channel_id = ?, message_ts = ? WHERE id = ?",
+            (channel_id, ts, board_id),
+        )
+
+    def shift_board(self, board_id: str) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM spawn_shift_boards WHERE id = ?", (board_id,))
+
+    def delete_shift_board(self, board_id: str) -> None:
+        self._execute_many(
+            [
+                ("DELETE FROM spawn_shift_claims WHERE board_id = ?", (board_id,)),
+                ("DELETE FROM spawn_shift_boards WHERE id = ?", (board_id,)),
+            ]
+        )
+
+    def shift_claims(self, board_id: str) -> list[dict[str, Any]]:
+        return self._all(
+            "SELECT user_id, slot_index FROM spawn_shift_claims WHERE board_id = ? "
+            "ORDER BY created_at, rowid",
+            (board_id,),
+        )
+
+    def claim_shift(self, board_id: str, slot_index: int, user_id: str) -> str:
+        """Claim/move one slot under the write lock; returns added/moved/already/full/missing."""
+        with self._write_lock:
+            conn = self._connect()
+            board = conn.execute(
+                "SELECT slots_json FROM spawn_shift_boards WHERE id = ?", (board_id,)
+            ).fetchone()
+            if board is None:
+                return "missing"
+            try:
+                slots = json.loads(board["slots_json"] or "[]")
+            except (TypeError, ValueError):
+                return "missing"
+            if not isinstance(slots, list) or not (0 <= slot_index < len(slots)):
+                return "missing"
+            capacity = int((slots[slot_index] or {}).get("capacity") or 1)
+            current = conn.execute(
+                "SELECT slot_index FROM spawn_shift_claims WHERE board_id = ? AND user_id = ?",
+                (board_id, user_id),
+            ).fetchone()
+            if current is not None and int(current["slot_index"]) == slot_index:
+                return "already"
+            count = conn.execute(
+                "SELECT COUNT(*) AS n FROM spawn_shift_claims "
+                "WHERE board_id = ? AND slot_index = ?",
+                (board_id, slot_index),
+            ).fetchone()["n"]
+            if int(count) >= capacity:
+                return "full"
+            if current is not None:
+                conn.execute(
+                    "UPDATE spawn_shift_claims SET slot_index = ?, created_at = ? "
+                    "WHERE board_id = ? AND user_id = ?",
+                    (slot_index, iso(), board_id, user_id),
+                )
+                conn.commit()
+                return "moved"
+            conn.execute(
+                "INSERT INTO spawn_shift_claims (board_id, user_id, slot_index, created_at) "
+                "VALUES (?, ?, ?, ?)",
+                (board_id, user_id, slot_index, iso()),
+            )
+            conn.commit()
+            return "added"
+
+    def leave_shift(self, board_id: str, user_id: str) -> str:
+        removed = self._execute(
+            "DELETE FROM spawn_shift_claims WHERE board_id = ? AND user_id = ?",
+            (board_id, user_id),
+        )
+        return "removed" if removed else "not_member"
 
     # ------------------------------------------------- spawned reminder buttons
     def create_reminder_button(

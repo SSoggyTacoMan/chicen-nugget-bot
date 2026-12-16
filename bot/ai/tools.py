@@ -1340,6 +1340,7 @@ class Toolbox:
             "spawn_group_button",
             "spawn_role_picker",
             "spawn_poll",
+            "spawn_shift_board",
             "spawn_signup",
             "spawn_link_button",
             "spawn_info_button",
@@ -2153,6 +2154,39 @@ class Toolbox:
                     },
                 },
                 [],
+            ),
+            tool(
+                "spawn_shift_board",
+                "Spawn a shift/slot claim board in a channel (root/top-level by default): multiple labeled slots each with a capacity, people claim a slot with a button and the message updates live with who is on each slot; claiming another slot moves them, and a leave button releases it. e.g. 'spawn a signup for setup (2 people) and cleanup (3 people)'. Owner/admin only. This asks for approval.",
+                {
+                    "title": {"type": "string", "description": "Title for the shift board."},
+                    "description": {"type": "string", "description": "Optional details shown under the title."},
+                    "slots": {
+                        "type": "array",
+                        "description": "1-10 slots, each with a label and optional capacity (default 1).",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "label": {"type": "string", "description": "Slot label, e.g. Setup."},
+                                "capacity": {"type": "integer", "description": "How many people fit in this slot (1-20, default 1)."},
+                            },
+                            "required": ["label"],
+                        },
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Channel id, #name, or 'here' (default: this channel).",
+                    },
+                    "thread": {
+                        "type": "boolean",
+                        "description": "Reply in the current thread instead of posting at the channel root. Default false.",
+                    },
+                    "thread_ts": {
+                        "type": "string",
+                        "description": "Optional explicit parent message timestamp.",
+                    },
+                },
+                ["title", "slots"],
             ),
             tool(
                 "spawn_signup",
@@ -5948,6 +5982,79 @@ class Toolbox:
                 client, channel_id, text, blocks=blocks, thread_ts=thread_ts
             )
         return result
+
+    async def _tool_spawn_shift_board(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can spawn shift boards")
+        title = str(args.get("title") or "").strip()
+        if not title:
+            return _error("title is required")
+        description = str(args.get("description") or "").strip()
+        raw_slots = args.get("slots")
+        if not isinstance(raw_slots, list) or not raw_slots:
+            return _error("slots is required (1-10 labeled slots)")
+        if len(raw_slots) > 10:
+            return _error("a shift board can have at most 10 slots")
+        slots: list[dict[str, Any]] = []
+        for item in raw_slots:
+            if isinstance(item, dict):
+                label = str(item.get("label") or "").strip()
+                raw_capacity = item.get("capacity")
+            else:
+                label = str(item).strip()
+                raw_capacity = None
+            if not label:
+                return _error("each slot needs a label")
+            if len(label) > 80:
+                return _error("slot labels must be 80 characters or fewer")
+            capacity = 1
+            if raw_capacity is not None and str(raw_capacity).strip() != "":
+                try:
+                    capacity = int(raw_capacity)
+                except (TypeError, ValueError):
+                    return _error("slot capacity must be a whole number")
+                if capacity < 1 or capacity > 20:
+                    return _error("slot capacity must be between 1 and 20")
+            slots.append({"label": label, "capacity": capacity})
+        channel_id, thread_ts, target_error = await self._spawn_target(args, ctx)
+        if target_error or not channel_id:
+            return _error(target_error or "could not resolve channel")
+        db = runtime.db or ctx.db
+        if db is None:
+            return _error("the database isn't ready")
+        board_id = spawn.create_shift_board(
+            db,
+            channel_id=channel_id,
+            title=title,
+            description=description,
+            slots=slots,
+            created_by=ctx.user_id,
+        )
+        payload = spawn.shift_board_message(db, board_id)
+        if payload is None:
+            db.delete_shift_board(board_id)
+            return _error("could not create the shift board")
+        text, blocks = payload
+        result = await self._post_spawn_message(
+            ctx, channel_id, text, blocks, thread_ts=thread_ts
+        )
+        if not result:
+            db.delete_shift_board(board_id)
+            return _error(
+                "slack rejected the shift board. make sure the bot is in that channel."
+            )
+        db.set_shift_board_message(board_id, channel_id, str(result.get("ts") or ""))
+        loc = (
+            f"<#{channel_id}> (thread {thread_ts})"
+            if thread_ts
+            else f"<#{channel_id}>"
+        )
+        return (
+            f"spawned shift board `#{board_id}` with {len(slots)} slot(s) in {loc} "
+            f"(ts {result.get('ts')})."
+        )
 
     async def _tool_spawn_signup(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_owner(ctx):
