@@ -207,6 +207,72 @@ def test_group_button_click_adds_and_removes_privately():
         runtime.user_client = old
 
 
+def test_spawn_role_picker_posts_toggle_buttons_and_handler(tmp_path):
+    db = _db(tmp_path)
+    group_client = AsyncMock()
+    group_client.usergroups_list.return_value = {"usergroups": GROUPS}
+    ctx = _ctx(db, user_client=group_client)
+    box = Toolbox(ctx.settings, db)
+    old_db, old_user = runtime.db, runtime.user_client
+    runtime.db = db
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "1.4"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_role_picker",
+                    {
+                        "groups": ["@slack-ping-group", "events", "@slack-ping-group"],
+                        "text": "pick roles",
+                    },
+                    ctx,
+                )
+            assert "spawned a role picker for @slack-ping-group, @events" in result
+            blocks = send.call_args.kwargs["blocks"]
+            elements = blocks[1]["elements"]
+            assert [item["value"] for item in elements] == ["S111", "S222"]
+            assert all(
+                item["action_id"] == spawn.ROLE_TOGGLE_ACTION for item in elements
+            )
+
+            runtime.user_client = AsyncMock()
+            respond = AsyncMock()
+            body = {"user": {"id": "U1"}, "channel": {"id": "C1"}}
+            with patch(
+                "bot.features.spawn.toggle_usergroup_member",
+                AsyncMock(side_effect=["added", "removed", "failed_empty"]),
+            ) as toggle:
+                for expected in (
+                    "you're in the ping group",
+                    "removed you from the ping group",
+                    "won't let me remove the last member",
+                ):
+                    await spawn.on_role_toggle(
+                        AsyncMock(), body, {"value": "S111"}, AsyncMock(), respond
+                    )
+                    assert expected in respond.call_args.kwargs["text"]
+                assert toggle.await_count == 3
+                db.add_ban("U_BANNED")
+                await spawn.on_role_toggle(
+                    AsyncMock(),
+                    {"user": {"id": "U_BANNED"}, "channel": {"id": "C1"}},
+                    {"value": "S111"},
+                    AsyncMock(),
+                    respond,
+                )
+                assert toggle.await_count == 3
+
+        asyncio.run(run())
+    finally:
+        runtime.db, runtime.user_client = old_db, old_user
+        db.close()
+    assert (
+        approvals.approval_reason("spawn_role_picker", {"groups": ["events"]})
+        == "spawn a role-picker button message"
+    )
+
+
 def test_spawn_group_button_is_approval_gated():
     assert (
         approvals.approval_reason("spawn_group_button", {"group": "events"})

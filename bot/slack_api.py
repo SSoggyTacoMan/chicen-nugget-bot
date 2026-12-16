@@ -774,6 +774,37 @@ async def ensure_usergroup_not_member(client: AsyncWebClient, group_id: str, use
             return "failed"
 
 
+async def toggle_usergroup_member(
+    client: AsyncWebClient, group_id: str, user_id: str
+) -> str:
+    """Add or remove one user from a usergroup under the shared lock."""
+    async with _USERGROUP_LOCK:
+        members = await usergroup_members(client, group_id)
+        if members is None:
+            return "failed"
+        if user_id in members:
+            remaining = [member for member in members if member != user_id]
+            if not remaining:
+                logger.warning("refusing to empty usergroup %s", group_id)
+                return "failed_empty"
+            try:
+                await client.usergroups_users_update(
+                    usergroup=group_id, users=",".join(remaining)
+                )
+                return "removed"
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("usergroups_users_update failed: %s", error_code(exc))
+                return "failed"
+        try:
+            await client.usergroups_users_update(
+                usergroup=group_id, users=",".join(members + [user_id])
+            )
+            return "added"
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("usergroups_users_update failed: %s", error_code(exc))
+            return "failed"
+
+
 async def is_channel_member(
     client: AsyncWebClient, channel_id: str, user_id: str
 ) -> bool | None:

@@ -1338,6 +1338,7 @@ class Toolbox:
         {
             "manage_channel",
             "spawn_group_button",
+            "spawn_role_picker",
             "spawn_poll",
             "spawn_signup",
             "spawn_link_button",
@@ -2524,6 +2525,34 @@ class Toolbox:
                     },
                 },
                 ["action"],
+            ),
+            tool(
+                "spawn_role_picker",
+                "Spawn a message with one button per Slack ping group (usergroup) so people can toggle multiple roles on/off with private click replies. e.g. 'spawn role buttons here for @events and @design'. Owner/admin only. This asks for approval.",
+                {
+                    "groups": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Ping group names, @handles, mentions, or ids (1-10).",
+                    },
+                    "text": {
+                        "type": "string",
+                        "description": "Optional message text above the role buttons.",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Channel id, #name, or 'here' (default: this channel).",
+                    },
+                    "thread": {
+                        "type": "boolean",
+                        "description": "Reply in the current thread instead of posting at the channel root. Default false.",
+                    },
+                    "thread_ts": {
+                        "type": "string",
+                        "description": "Optional explicit parent message timestamp.",
+                    },
+                },
+                ["groups"],
             ),
             tool(
                 "spawn_poll",
@@ -7065,6 +7094,78 @@ class Toolbox:
                     f"could not delete the ping group: {redact_error(code, 120)}"
                 )
             return f"deleted ping group {escape_mrkdwn(label)}."
+
+    async def _tool_spawn_role_picker(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can spawn role pickers")
+        raw_groups = args.get("groups")
+        if isinstance(raw_groups, str):
+            raw_groups = [
+                item.strip()
+                for item in re.split(r"[,\n]+", raw_groups)
+                if item.strip()
+            ]
+        if not isinstance(raw_groups, list) or not raw_groups:
+            return _error("groups is required")
+        if len(raw_groups) > 10:
+            return _error("a role picker can have at most 10 groups")
+        channel_id, thread_ts, target_error = await self._spawn_target(args, ctx)
+        if target_error or not channel_id:
+            return _error(target_error or "could not resolve channel")
+        group_client = ctx.user_client or runtime.user_client
+        if group_client is None:
+            return _error(
+                "managing ping groups needs a user token with "
+                "`usergroups:read` and `usergroups:write`"
+            )
+        default_id = None
+        if runtime.db is not None:
+            default_id = runtime.db.kv_get("config:usergroup_id")
+        if not default_id:
+            default_id = getattr(ctx.settings, "usergroup_id", None)
+        if not isinstance(default_id, str) or not default_id.strip():
+            default_id = None
+        resolved: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for raw in raw_groups:
+            group, group_error = await spawn.resolve_ping_group(
+                group_client, str(raw).strip(), default_id=default_id
+            )
+            if group is None:
+                return _error(group_error or f"could not resolve ping group {raw!r}")
+            group_id = str(group.get("id") or "").strip()
+            if not group_id or group_id in seen:
+                continue
+            seen.add(group_id)
+            resolved.append(group)
+        if not resolved:
+            return _error("no ping groups matched")
+        raw_text = str(args.get("text") or "").strip() or (
+            "*pick your ping groups*\npress a role below to join or leave it."
+        )
+        formatted = disarm_broadcasts(format_mrkdwn(raw_text))
+        blocks = [
+            {"type": "section", "text": {"type": "mrkdwn", "text": formatted[:2900]}}
+        ] + spawn.role_picker_blocks(resolved)
+        result = await self._post_spawn_message(
+            ctx, channel_id, formatted, blocks, thread_ts=thread_ts
+        )
+        if not result:
+            return _error(
+                "slack rejected the message. make sure the bot is in that channel."
+            )
+        loc = (
+            f"<#{channel_id}> (thread {thread_ts})"
+            if thread_ts
+            else f"<#{channel_id}>"
+        )
+        labels = ", ".join(spawn.group_label(group) for group in resolved)
+        return (
+            f"spawned a role picker for {escape_mrkdwn(labels)} in {loc} "
+            f"(ts {result.get('ts')})."
+        )
 
     async def _tool_spawn_poll(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_owner(ctx):

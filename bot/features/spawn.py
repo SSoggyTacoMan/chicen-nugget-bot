@@ -24,6 +24,7 @@ from bot.slack_api import (
     invite_to_channel,
     is_channel_member,
     post_ephemeral,
+    toggle_usergroup_member,
     update,
 )
 from bot.utils.text import (
@@ -46,11 +47,13 @@ LINK_ACTION = "spawn_link_open"
 INFO_ACTION = "spawn_info_open"
 INVITE_ACTION = "spawn_invite_join"
 REMINDER_ACTION = "spawn_reminder_set"
+ROLE_TOGGLE_ACTION = "spawn_role_toggle"
 
 
 def register(app) -> None:
     app.action(GROUP_JOIN_ACTION)(on_group_join)
     app.action(GROUP_LEAVE_ACTION)(on_group_leave)
+    app.action(ROLE_TOGGLE_ACTION)(on_role_toggle)
     app.action(SIGNUP_JOIN_ACTION)(on_signup_join)
     app.action(SIGNUP_LEAVE_ACTION)(on_signup_leave)
     app.action(CHECKIN_ACTION)(on_checkin_toggle)
@@ -407,6 +410,51 @@ async def on_invite_join(ack, body, action, client, respond) -> None:
     await _reply(body, respond, client, text)
 
 
+# -------------------------------------------------------------- role picker
+def role_picker_blocks(groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    buttons = []
+    for group in groups[:10]:
+        group_id = str(group.get("id") or "")
+        label = group_label(group)
+        buttons.append(
+            {
+                "type": "button",
+                "text": {
+                    "type": "plain_text",
+                    "text": f":bell: {label}"[:75],
+                    "emoji": True,
+                },
+                "action_id": ROLE_TOGGLE_ACTION,
+                "value": group_id,
+            }
+        )
+    return [
+        {"type": "actions", "elements": buttons[start : start + 5]}
+        for start in range(0, len(buttons), 5)
+    ]
+
+
+async def on_role_toggle(ack, body, action, client, respond) -> None:
+    await ack()
+    user_id = (body.get("user") or {}).get("id")
+    group_id = str(action.get("value") or "").strip()
+    if not user_id or not group_id:
+        return
+    if is_banned(user_id):
+        return
+    if runtime.user_client is None:
+        await _reply(body, respond, client, group_join_text("failed"))
+        return
+    result = await toggle_usergroup_member(runtime.user_client, group_id, user_id)
+    if result == "removed":
+        text = group_leave_text("removed")
+    elif result == "failed_empty":
+        text = group_leave_text("failed_empty")
+    else:
+        text = group_join_text(result)
+    await _reply(body, respond, client, text)
+
+
 # --------------------------------------------------------------- group buttons
 def group_button_blocks(
     group_id: str,
@@ -485,6 +533,11 @@ def group_leave_text(result: str) -> str:
         return ":wave: removed you from the ping group."
     if result == "not_member":
         return "you weren't in the ping group anyway."
+    if result == "failed_empty":
+        return (
+            "couldn't leave: Slack won't let me remove the last member of the "
+            "ping group."
+        )
     return (
         "couldn't remove you from the ping group: check my `usergroups:write` "
         "scope, or Slack refused to leave the group empty."
@@ -789,6 +842,7 @@ __all__ = [
     "INVITE_ACTION",
     "LINK_ACTION",
     "REMINDER_ACTION",
+    "ROLE_TOGGLE_ACTION",
     "SIGNUP_JOIN_ACTION",
     "SIGNUP_LEAVE_ACTION",
     "checkin_message",
@@ -815,10 +869,12 @@ __all__ = [
     "on_invite_join",
     "on_link_ack",
     "on_reminder_set",
+    "on_role_toggle",
     "on_signup_join",
     "on_signup_leave",
     "register",
     "reminder_button_blocks",
     "resolve_ping_group",
+    "role_picker_blocks",
     "signup_message",
 ]

@@ -123,6 +123,8 @@ def approval_reason(
         return "post a message as the bot/owner"
     if name == "spawn_group_button":
         return "spawn a ping-group button message"
+    if name == "spawn_role_picker":
+        return "spawn a role-picker button message"
     if name == "spawn_poll":
         return "spawn a poll message"
     if name == "spawn_signup":
@@ -363,6 +365,8 @@ def _summary(name: str, args: dict[str, Any]) -> str:
             f"spawn a {args.get('mode') or 'join'} button for "
             f"{args.get('group') or 'ping group'}"
         ).strip()
+    if name == "spawn_role_picker":
+        return "spawn a role picker"
     if name == "spawn_poll":
         return f"spawn poll {args.get('question') or ''}".strip()
     if name == "spawn_signup":
