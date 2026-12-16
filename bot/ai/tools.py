@@ -2701,7 +2701,7 @@ class Toolbox:
             ),
             tool(
                 "manage_usergroups",
-                "Manage Slack ping groups (usergroups): list, show members, create, update/rename, add or remove a member, or delete/disable a group. Use after 'spawn_group_button' if someone asks for a new ping group or to change who is in one. Owner/admin only; changes ask for approval.",
+                "Manage Slack ping groups (usergroups): list, show members, create, update/rename, add or remove a member, enable a disabled group, or delete/disable a group. Use after 'spawn_group_button' if someone asks for a new ping group or to change who is in one. Owner/admin only; changes ask for approval.",
                 {
                     "action": {
                         "type": "string",
@@ -2710,6 +2710,7 @@ class Toolbox:
                             "members",
                             "create",
                             "update",
+                            "enable",
                             "add_member",
                             "remove_member",
                             "delete",
@@ -7706,6 +7707,7 @@ class Toolbox:
             "members",
             "create",
             "update",
+            "enable",
             "add_member",
             "remove_member",
             "delete",
@@ -7818,6 +7820,19 @@ class Toolbox:
                     f"could not update the ping group: {redact_error(code, 120)}"
                 )
             return f"updated ping group {escape_mrkdwn(label)}."
+        if action == "enable":
+            try:
+                await group_client.usergroups_enable(usergroup=group_id)
+            except Exception as exc:  # noqa: BLE001
+                code = error_code(exc)
+                if code == "missing_scope":
+                    return _error(
+                        "the user token is missing the `usergroups:write` scope"
+                    )
+                return _error(
+                    f"could not enable the ping group: {redact_error(code, 120)}"
+                )
+            return f"enabled ping group {escape_mrkdwn(label)}."
         if action in {"add_member", "remove_member"}:
             query = str(args.get("user") or "").strip()
             if not query:

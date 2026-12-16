@@ -391,6 +391,13 @@ def test_manage_usergroups_list_create_update_and_delete(tmp_path):
             )
             assert "U1" in members
 
+            group_client.usergroups_enable.return_value = {"ok": True}
+            enabled = await box.execute(
+                "manage_usergroups", {"action": "enable", "group": "events"}, ctx
+            )
+            assert "enabled ping group @events" in enabled
+            group_client.usergroups_enable.assert_awaited_once_with(usergroup="S222")
+
             deleted = await box.execute(
                 "manage_usergroups", {"action": "delete", "group": "events"}, ctx
             )

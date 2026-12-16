@@ -154,7 +154,14 @@ def approval_reason(
     if name == "spawn_reminder_button":
         return "spawn a reminder button message"
     if name == "manage_usergroups":
-        if action in {"create", "update", "add_member", "remove_member", "delete"}:
+        if action in {
+            "create",
+            "update",
+            "enable",
+            "add_member",
+            "remove_member",
+            "delete",
+        }:
             return f"manage Slack ping groups ({action})"
         return None
     if name == "manage_bookmarks":
