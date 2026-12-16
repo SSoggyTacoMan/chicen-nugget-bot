@@ -42,6 +42,82 @@ def _ctx(db, **overrides):
     return ToolContext(**values)
 
 
+def test_manage_scheduled_messages_schedule_list_cancel(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    ctx.client.chat_scheduleMessage.return_value = SimpleNamespace(
+        data={"scheduled_message_id": "Q123"}
+    )
+    ctx.client.scheduledMessages_list.return_value = SimpleNamespace(
+        data={
+            "scheduled_messages": [
+                {
+                    "id": "Q123",
+                    "channel_id": "C_HERE",
+                    "post_at": 123,
+                    "text": "hello",
+                }
+            ]
+        }
+    )
+    try:
+        async def run():
+            scheduled = await box.execute(
+                "manage_scheduled_messages",
+                {
+                    "action": "schedule",
+                    "when": "in 2h",
+                    "text": "hello <!channel>",
+                    "channel": "C_HERE",
+                },
+                ctx,
+            )
+            assert "scheduled message 'Q123'" in scheduled
+            kwargs = ctx.client.chat_scheduleMessage.call_args.kwargs
+            assert kwargs["channel"] == "C_HERE"
+            assert "@channel" in kwargs["text"]
+            assert kwargs["post_at"] > int(__import__("time").time())
+
+            listed = json.loads(
+                await box.execute("manage_scheduled_messages", {"action": "list"}, ctx)
+            )
+            assert listed == [
+                {
+                    "id": "Q123",
+                    "channel_id": "C_HERE",
+                    "thread_ts": "",
+                    "post_at": 123,
+                    "text": "hello",
+                }
+            ]
+            cancelled = await box.execute(
+                "manage_scheduled_messages",
+                {"action": "cancel", "scheduled_id": "Q123"},
+                ctx,
+            )
+            assert "cancelled scheduled message 'Q123'" in cancelled
+            ctx.client.chat_deleteScheduledMessage.assert_awaited_once_with(
+                channel="C_HERE", scheduled_message_id="Q123"
+            )
+            past = await box.execute(
+                "manage_scheduled_messages",
+                {"action": "schedule", "when": "2020-01-01 09:00", "text": "x"},
+                ctx,
+            )
+            assert "past" in past
+            far = await box.execute(
+                "manage_scheduled_messages",
+                {"action": "schedule", "when": "in 200d", "text": "x"},
+                ctx,
+            )
+            assert "120 days" in far
+
+        asyncio.run(run())
+    finally:
+        db.close()
+
+
 def test_manage_scheduled_tasks_list_pause_resume_remove(tmp_path):
     db = _db(tmp_path)
     ctx = _ctx(db)

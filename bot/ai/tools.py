@@ -1347,6 +1347,7 @@ class Toolbox:
             "spawn_reminder_button",
             "manage_bookmarks",
             "manage_faq",
+            "manage_scheduled_messages",
             "manage_scheduled_tasks",
             "manage_anchors",
             "manage_help_channels",
@@ -2214,6 +2215,26 @@ class Toolbox:
                     },
                 },
                 ["reminder", "when"],
+            ),
+            tool(
+                "manage_scheduled_messages",
+                "Schedule a Slack message to post later, list scheduled messages, or cancel one. e.g. 'schedule a message in #general tomorrow 09:00 saying standup time'. Owner/admin only; schedule/cancel ask for approval.",
+                {
+                    "action": {
+                        "type": "string",
+                        "enum": ["schedule", "list", "cancel"],
+                        "description": "Action to perform.",
+                    },
+                    "when": {"type": "string", "description": "When to post for schedule, e.g. 'tomorrow 09:00' or 'in 2h'."},
+                    "text": {"type": "string", "description": "Message text for schedule (Slack mrkdwn, max 3900 chars)."},
+                    "channel": {
+                        "type": "string",
+                        "description": "Channel id, #name, or 'here' (default: this channel for schedule).",
+                    },
+                    "thread_ts": {"type": "string", "description": "Optional thread parent timestamp for schedule/list filtering."},
+                    "scheduled_id": {"type": "string", "description": "Scheduled message id for cancel."},
+                },
+                ["action"],
             ),
             tool(
                 "manage_scheduled_tasks",
@@ -6012,6 +6033,149 @@ class Toolbox:
             f"spawned a reminder button ({escape_mrkdwn(when_text)}) in {loc} "
             f"(ts {result.get('ts')})."
         )
+
+    async def _tool_manage_scheduled_messages(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can schedule Slack messages")
+        action = str(args.get("action") or "").strip().lower()
+        if action not in {"schedule", "list", "cancel"}:
+            return _error("action must be schedule, list, or cancel")
+        client = ctx.bot_client or ctx.client
+        if client is None:
+            return _error("slack client not available")
+        if action == "schedule":
+            when_text = str(args.get("when") or "").strip()
+            if not when_text:
+                return _error("when is required")
+            parsed = parse_when(when_text, tz=tzinfo(), require_rest=False)
+            if parsed is None:
+                return _error(
+                    f"could not understand the time {when_text!r}; "
+                    "try 'tomorrow 09:00' or 'in 2h'"
+                )
+            post_at = int(parsed.when.timestamp())
+            now_ts = int(time.time())
+            if post_at <= now_ts:
+                return _error("that time is in the past")
+            if post_at > now_ts + 120 * 86400:
+                return _error("Slack only schedules messages up to 120 days ahead")
+            text = str(args.get("text") or "").strip()
+            if not text:
+                return _error("text is required")
+            if len(text) > 3900:
+                return _error("message text is too long (max 3900 chars)")
+            raw_channel = str(args.get("channel") or "here").strip()
+            channel_id = await self._resolve_channel(ctx, raw_channel)
+            if not channel_id:
+                return _error(f"could not resolve channel {raw_channel!r}")
+            formatted = disarm_broadcasts(format_mrkdwn(text))
+            thread_ts = str(args.get("thread_ts") or "").strip() or None
+            kwargs: dict[str, Any] = {
+                "channel": channel_id,
+                "post_at": post_at,
+                "text": formatted,
+                "unfurl_links": False,
+                "unfurl_media": False,
+            }
+            if thread_ts:
+                kwargs["thread_ts"] = thread_ts
+            try:
+                response = await client.chat_scheduleMessage(**kwargs)
+            except Exception as exc:  # noqa: BLE001
+                code = error_code(exc)
+                if code == "missing_scope":
+                    return _error("the app needs `chat:write` to schedule messages")
+                return _error(
+                    f"could not schedule the message: {redact_error(code, 120)}"
+                )
+            data = response if isinstance(response, dict) else getattr(response, "data", None)
+            data = data if isinstance(data, dict) else {}
+            scheduled_id = data.get("scheduled_message_id") or ""
+            human_when = format_when(parsed.when, tzinfo())
+            return (
+                f"scheduled message {scheduled_id!r} for <#{channel_id}> at {human_when}."
+                if scheduled_id
+                else f"scheduled message for <#{channel_id}> at {human_when}."
+            )
+        if action == "list":
+            kwargs: dict[str, Any] = {"limit": 100}
+            raw_channel = str(args.get("channel") or "").strip()
+            if raw_channel:
+                channel_id = await self._resolve_channel(ctx, raw_channel)
+                if not channel_id:
+                    return _error(f"could not resolve channel {raw_channel!r}")
+                kwargs["channel"] = channel_id
+            try:
+                response = await client.scheduledMessages_list(**kwargs)
+            except Exception as exc:  # noqa: BLE001
+                code = error_code(exc)
+                if code == "missing_scope":
+                    return _error("the app needs `chat:write` to list scheduled messages")
+                return _error(
+                    f"could not list scheduled messages: {redact_error(code, 120)}"
+                )
+            data = response if isinstance(response, dict) else getattr(response, "data", None)
+            data = data if isinstance(data, dict) else {}
+            rows = data.get("scheduled_messages") or []
+            payload = []
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                thread_ts_filter = str(args.get("thread_ts") or "").strip()
+                if thread_ts_filter and str(row.get("thread_ts") or "") != thread_ts_filter:
+                    continue
+                payload.append(
+                    {
+                        "id": row.get("id"),
+                        "channel_id": row.get("channel_id"),
+                        "thread_ts": row.get("thread_ts") or "",
+                        "post_at": row.get("post_at"),
+                        "text": row.get("text") or "",
+                    }
+                )
+            return _json(payload)
+        scheduled_id = str(args.get("scheduled_id") or "").strip()
+        if not scheduled_id:
+            return _error("scheduled_id is required to cancel")
+        raw_channel = str(args.get("channel") or "").strip()
+        channel_id = ""
+        if raw_channel:
+            resolved = await self._resolve_channel(ctx, raw_channel)
+            if not resolved:
+                return _error(f"could not resolve channel {raw_channel!r}")
+            channel_id = resolved
+        else:
+            try:
+                response = await client.scheduledMessages_list(limit=100)
+                data = (
+                    response
+                    if isinstance(response, dict)
+                    else getattr(response, "data", None)
+                )
+                for row in (data or {}).get("scheduled_messages") or []:
+                    if isinstance(row, dict) and str(row.get("id") or "") == scheduled_id:
+                        channel_id = str(row.get("channel_id") or "")
+                        break
+            except Exception:  # noqa: BLE001 - the delete call will report the real failure
+                channel_id = ""
+        if not channel_id:
+            return _error(
+                "i couldn't find that scheduled message; pass the channel too"
+            )
+        try:
+            await client.chat_deleteScheduledMessage(
+                channel=channel_id, scheduled_message_id=scheduled_id
+            )
+        except Exception as exc:  # noqa: BLE001
+            code = error_code(exc)
+            if code == "missing_scope":
+                return _error("the app needs `chat:write` to cancel scheduled messages")
+            return _error(
+                f"could not cancel the scheduled message: {redact_error(code, 120)}"
+            )
+        return f"cancelled scheduled message {scheduled_id!r} in <#{channel_id}>."
 
     async def _tool_manage_scheduled_tasks(
         self, args: dict[str, Any], ctx: ToolContext
