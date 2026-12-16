@@ -1347,6 +1347,7 @@ class Toolbox:
             "spawn_reminder_button",
             "manage_bookmarks",
             "manage_faq",
+            "manage_anchors",
             "manage_help_channels",
             "manage_snippet",
             "spawn_checkin",
@@ -2212,6 +2213,24 @@ class Toolbox:
                     },
                 },
                 ["reminder", "when"],
+            ),
+            tool(
+                "manage_anchors",
+                "Manage pinned channel guide anchors: list/status, propose a new anchor text (goes live after the configured admin approvals), approve/deny a pending proposal, turn an anchor on/off, repost it, or remove it. Owner/admin only; changes ask for approval.",
+                {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "propose", "approve", "deny", "on", "off", "repost", "remove"],
+                        "description": "Action to perform.",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Channel id, #name, or 'here' (default: this channel for propose/on/off/repost/remove).",
+                    },
+                    "text": {"type": "string", "description": "Anchor guide text for propose (max 3000 chars)."},
+                    "proposal_id": {"type": "integer", "description": "Proposal id for approve/deny."},
+                },
+                ["action"],
             ),
             tool(
                 "manage_help_channels",
@@ -5979,6 +5998,144 @@ class Toolbox:
             f"spawned a reminder button ({escape_mrkdwn(when_text)}) in {loc} "
             f"(ts {result.get('ts')})."
         )
+
+    async def _tool_manage_anchors(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can manage anchors")
+        from bot.db import iso, utcnow
+        from bot.features import anchors as anchor_feature
+
+        action = str(args.get("action") or "list").strip().lower()
+        if action == "status":
+            action = "list"
+        if action not in {
+            "list",
+            "propose",
+            "approve",
+            "deny",
+            "on",
+            "off",
+            "repost",
+            "remove",
+        }:
+            return _error(
+                "action must be list, propose, approve, deny, on, off, repost, or remove"
+            )
+        db = runtime.db or ctx.db
+        if db is None:
+            return _error("the database isn't ready")
+        client = ctx.bot_client or ctx.client
+        if action == "list":
+            rows = db.anchors()
+            payload = []
+            for anchor in rows:
+                pending = db.pending_anchor_proposal(str(anchor["channel_id"]))
+                item: dict[str, Any] = {
+                    "channel_id": anchor["channel_id"],
+                    "enabled": bool(anchor.get("enabled")),
+                    "text": anchor.get("text") or "",
+                    "message_ts": anchor.get("message_ts") or "",
+                }
+                if pending:
+                    item["pending_proposal"] = {
+                        "id": pending["id"],
+                        "approvals": db.anchor_approval_count(int(pending["id"])),
+                        "required": anchor_feature._required(db),
+                    }
+                payload.append(item)
+            return _json(payload)
+        if action == "propose":
+            raw_channel = str(args.get("channel") or "here").strip()
+            target = await self._resolve_channel(ctx, raw_channel)
+            if not target:
+                return _error(f"could not resolve channel {raw_channel!r}")
+            body = str(args.get("text") or "").strip()
+            if not body:
+                return _error("anchor text is required")
+            if len(body) > anchor_feature.MAX_ANCHOR_CHARS:
+                return _error(
+                    f"that anchor is longer than {anchor_feature.MAX_ANCHOR_CHARS} chars"
+                )
+            existing = db.pending_anchor_proposal(target)
+            if existing:
+                return _error(
+                    f"<#{target}> already has pending proposal #{existing['id']}"
+                )
+            expires_at = iso(
+                utcnow() + timedelta(days=anchor_feature._expiry_days(db))
+            )
+            proposal_id = db.create_anchor_proposal(target, body, ctx.user_id, expires_at)
+            db.approve_anchor_proposal(proposal_id, ctx.user_id)
+            proposal = db.anchor_proposal(proposal_id) or {}
+            if anchor_feature._required(db) <= 1:
+                ok, message = await anchor_feature._apply_if_ready(
+                    client, proposal, applied_by=ctx.user_id
+                )
+                return message if ok else _error(message)
+            await anchor_feature._post_review(client, proposal, ctx.channel_id or target)
+            return (
+                f"proposal #{proposal_id} created for <#{target}>. it needs "
+                f"{anchor_feature._required(db)} approvals; yours counts."
+            )
+        if action in {"approve", "deny"}:
+            try:
+                proposal_id = int(args.get("proposal_id"))
+            except (TypeError, ValueError):
+                return _error(f"proposal_id is required to {action} an anchor proposal")
+            proposal = db.anchor_proposal(proposal_id)
+            if proposal is None or proposal.get("status") != "pending":
+                return _error("that proposal is not pending")
+            if anchor_feature._expired(proposal):
+                db.decide_anchor_proposal(proposal_id, "expired", ctx.user_id)
+                await anchor_feature._update_review(
+                    client, proposal, "this proposal expired and was not applied."
+                )
+                return _error("that proposal expired")
+            if action == "deny":
+                db.decide_anchor_proposal(proposal_id, "denied", ctx.user_id)
+                await anchor_feature._update_review(
+                    client, proposal, f"denied by <@{ctx.user_id}>. nothing changed."
+                )
+                return "denied. nothing changed."
+            added = db.approve_anchor_proposal(proposal_id, ctx.user_id)
+            proposal = db.anchor_proposal(proposal_id) or proposal
+            if not added:
+                count = db.anchor_approval_count(proposal_id)
+                return (
+                    f"you already approved #{proposal_id} "
+                    f"({count}/{anchor_feature._required(db)})."
+                )
+            ok, message = await anchor_feature._apply_if_ready(
+                client, proposal, applied_by=ctx.user_id
+            )
+            return message if ok else _error(message)
+        raw_channel = str(args.get("channel") or "here").strip()
+        target = await self._resolve_channel(ctx, raw_channel)
+        if not target:
+            return _error(f"could not resolve channel {raw_channel!r}")
+        anchor = db.anchor(target)
+        if action == "remove":
+            if anchor:
+                await anchor_feature._remove_message(client, anchor)
+            removed = db.delete_anchor(target)
+            return (
+                f"anchor removed from <#{target}>."
+                if removed
+                else _error(f"<#{target}> has no anchor.")
+            )
+        if anchor is None:
+            return _error(f"<#{target}> has no anchor.")
+        if action == "off":
+            await anchor_feature._remove_message(client, anchor)
+            db.set_anchor_enabled(target, False)
+            return f"anchor off in <#{target}>."
+        db.set_anchor_enabled(target, True)
+        ok, message = await anchor_feature._apply(
+            client, {**anchor, "channel_id": target}, applied_by=ctx.user_id
+        )
+        return message if ok else _error(message)
 
     async def _tool_manage_help_channels(
         self, args: dict[str, Any], ctx: ToolContext

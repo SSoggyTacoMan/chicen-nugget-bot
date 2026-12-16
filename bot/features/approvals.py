@@ -159,6 +159,10 @@ def approval_reason(
         if action in {"add", "remove"}:
             return f"change help channels ({action})"
         return None
+    if name == "manage_anchors":
+        if action not in {"list", "status"}:
+            return f"change channel anchors ({action})"
+        return None
     if name == "mac_control":
         if action in {"run", "applescript", "open", "notify", "lock", "sleep", "say"}:
             return f"control the Mac ({action})"
@@ -391,6 +395,11 @@ def _summary(name: str, args: dict[str, Any]) -> str:
         return (
             f"{args.get('action') or 'manage'} help channel "
             f"{args.get('channel') or ''}"
+        ).strip()
+    if name == "manage_anchors":
+        return (
+            f"{args.get('action') or 'manage'} anchor "
+            f"{args.get('channel') or args.get('proposal_id') or ''}"
         ).strip()
     return name
 

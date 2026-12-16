@@ -42,6 +42,63 @@ def _ctx(db, **overrides):
     return ToolContext(**values)
 
 
+def test_manage_anchors_list_propose_and_remove(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old_db, old_client = runtime.db, runtime.client
+    runtime.db = db
+    try:
+        async def run():
+            empty = json.loads(
+                await box.execute("manage_anchors", {"action": "list"}, ctx)
+            )
+            assert empty == []
+            ctx.client.chat_postMessage.return_value = SimpleNamespace(data={"ts": "4.2"})
+            proposed = await box.execute(
+                "manage_anchors",
+                {
+                    "action": "propose",
+                    "channel": "C_HERE",
+                    "text": "read the rules first",
+                },
+                ctx,
+            )
+            assert "proposal #1 created" in proposed
+            assert db.anchor_proposal(1)["status"] == "pending"
+            approved = await box.execute(
+                "manage_anchors",
+                {
+                    "action": "approve",
+                    "proposal_id": 1,
+                    "channel": "C_HERE",
+                },
+                ctx,
+            )
+            assert "already approved" in approved
+            # approval by a second admin applies it
+            ctx2 = _ctx(db, user_id="U_ADMIN", is_owner=False, is_admin=True)
+            ctx2.client.chat_postMessage.return_value = SimpleNamespace(data={"ts": "4.3"})
+            applied = await box.execute(
+                "manage_anchors",
+                {"action": "approve", "proposal_id": 1, "channel": "C_HERE"},
+                ctx2,
+            )
+            assert "anchor updated in <#C_HERE>" in applied
+            anchor = db.anchor("C_HERE")
+            assert anchor and anchor["text"] == "read the rules first"
+            removed = await box.execute(
+                "manage_anchors", {"action": "remove", "channel": "C_HERE"}, ctx
+            )
+            assert "anchor removed from <#C_HERE>" in removed
+            assert db.anchor("C_HERE") is None
+
+        asyncio.run(run())
+    finally:
+        runtime.db, runtime.client = old_db, old_client
+        db.close()
+
+
 def test_manage_help_channels_list_add_remove(tmp_path):
     db = _db(tmp_path)
     ctx = _ctx(db)
