@@ -69,6 +69,7 @@ def test_register_wires_events_actions_views_and_the_error_handler():
         "spawn_shift_claim",
         "spawn_shift_leave",
         "spawn_claim_toggle",
+        "spawn_form_open",
         "spawn_signup_join",
         "spawn_signup_leave",
         "spawn_checkin_toggle",
@@ -79,6 +80,7 @@ def test_register_wires_events_actions_views_and_the_error_handler():
     } <= set(app.actions)
     assert "access_request_modal" in app.views
     assert "access_deny_modal" in app.views
+    assert "spawn_form_modal" in app.views
     assert app.error_handler is handlers._on_error
 
 

@@ -200,6 +200,30 @@ CREATE TABLE IF NOT EXISTS spawn_claim_buttons (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS spawn_forms (
+    id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL,
+    message_ts TEXT NOT NULL DEFAULT '',
+    destination_channel_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    message_text TEXT NOT NULL DEFAULT '',
+    button_label TEXT NOT NULL DEFAULT 'open form',
+    fields_json TEXT NOT NULL DEFAULT '[]',
+    anonymous INTEGER NOT NULL DEFAULT 0,
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS spawn_form_submissions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    form_id TEXT NOT NULL,
+    user_id TEXT NOT NULL DEFAULT '',
+    answers_json TEXT NOT NULL DEFAULT '[]',
+    summary TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS spawn_reminder_buttons (
     id TEXT PRIMARY KEY,
     when_text TEXT NOT NULL,
@@ -1317,6 +1341,13 @@ class Database:
             spawn_widgets += self._execute(
                 f"DELETE FROM {table} WHERE created_at < ?", (threads_cutoff,)
             )
+        spawn_widgets += self._execute(
+            "DELETE FROM spawn_forms WHERE created_at < ?", (threads_cutoff,)
+        )
+        self._execute(
+            "DELETE FROM spawn_form_submissions WHERE form_id NOT IN "
+            "(SELECT id FROM spawn_forms)"
+        )
         return {
             "member_events": member_events,
             "message_counts": message_counts,
@@ -2065,6 +2096,84 @@ class Database:
                 conn.commit()
                 return "released", ""
             return "taken", claimed_by
+
+    # ----------------------------------------------------------- spawned forms
+    def create_form(
+        self,
+        form_id: str,
+        channel_id: str,
+        destination_channel_id: str,
+        title: str,
+        description: str,
+        message_text: str,
+        button_label: str,
+        fields: list[dict[str, Any]],
+        anonymous: bool,
+        created_by: str = "",
+    ) -> None:
+        self._write(
+            "INSERT INTO spawn_forms (id, channel_id, destination_channel_id, "
+            "title, description, message_text, button_label, fields_json, "
+            "anonymous, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                form_id,
+                channel_id,
+                destination_channel_id or channel_id,
+                title[:200],
+                description[:1000],
+                message_text[:2000],
+                button_label[:100],
+                json.dumps(fields)[:10000],
+                1 if anonymous else 0,
+                (created_by or "")[:100],
+                iso(),
+            ),
+        )
+
+    def set_form_message(self, form_id: str, channel_id: str, ts: str) -> None:
+        self._write(
+            "UPDATE spawn_forms SET channel_id = ?, message_ts = ? WHERE id = ?",
+            (channel_id, ts, form_id),
+        )
+
+    def form(self, form_id: str) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM spawn_forms WHERE id = ?", (form_id,))
+
+    def delete_form(self, form_id: str) -> None:
+        self._execute_many(
+            [
+                ("DELETE FROM spawn_form_submissions WHERE form_id = ?", (form_id,)),
+                ("DELETE FROM spawn_forms WHERE id = ?", (form_id,)),
+            ]
+        )
+
+    def add_form_submission(
+        self,
+        form_id: str,
+        user_id: str,
+        answers: list[dict[str, Any]],
+        summary: str,
+    ) -> int:
+        return self._write(
+            "INSERT INTO spawn_form_submissions (form_id, user_id, answers_json, "
+            "summary, created_at) VALUES (?, ?, ?, ?, ?)",
+            (
+                form_id,
+                (user_id or "")[:100],
+                json.dumps(answers)[:20000],
+                summary[:20000],
+                iso(),
+            ),
+        )
+
+    def form_submissions(
+        self, form_id: str, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        return self._all(
+            "SELECT * FROM spawn_form_submissions WHERE form_id = ? "
+            "ORDER BY id DESC LIMIT ?",
+            (form_id, max(1, limit)),
+        )
 
     # ------------------------------------------------- spawned reminder buttons
     def create_reminder_button(

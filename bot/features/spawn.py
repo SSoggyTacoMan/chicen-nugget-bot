@@ -22,8 +22,10 @@ from bot.slack_api import (
     ensure_public_member,
     ensure_usergroup_member,
     ensure_usergroup_not_member,
+    error_code,
     invite_to_channel,
     is_channel_member,
+    post,
     post_ephemeral,
     toggle_usergroup_member,
     update,
@@ -52,6 +54,8 @@ ROLE_TOGGLE_ACTION = "spawn_role_toggle"
 SHIFT_CLAIM_ACTION = "spawn_shift_claim"
 SHIFT_LEAVE_ACTION = "spawn_shift_leave"
 CLAIM_TOGGLE_ACTION = "spawn_claim_toggle"
+FORM_OPEN_ACTION = "spawn_form_open"
+FORM_MODAL_CALLBACK = "spawn_form_modal"
 
 
 def register(app) -> None:
@@ -61,6 +65,8 @@ def register(app) -> None:
     app.action(SHIFT_CLAIM_ACTION)(on_shift_claim)
     app.action(SHIFT_LEAVE_ACTION)(on_shift_leave)
     app.action(CLAIM_TOGGLE_ACTION)(on_claim_toggle)
+    app.action(FORM_OPEN_ACTION)(on_form_open)
+    app.view(FORM_MODAL_CALLBACK)(on_form_submit)
     app.action(SIGNUP_JOIN_ACTION)(on_signup_join)
     app.action(SIGNUP_LEAVE_ACTION)(on_signup_leave)
     app.action(CHECKIN_ACTION)(on_checkin_toggle)
@@ -579,6 +585,229 @@ async def on_group_leave(ack, body, action, client, respond) -> None:
         return
     result = await ensure_usergroup_not_member(runtime.user_client, group, user_id)
     await _reply(body, respond, client, group_leave_text(result))
+
+
+# --------------------------------------------------------------- modal forms
+def new_form_id(db) -> str:
+    for _ in range(10):
+        candidate = secrets.token_hex(4)
+        if db.form(candidate) is None:
+            return candidate
+    return secrets.token_hex(6)
+
+
+def create_form(db, **kwargs: Any) -> str:
+    form_id = new_form_id(db)
+    db.create_form(form_id, **kwargs)
+    return form_id
+
+
+def _form_fields(row: dict[str, Any]) -> list[dict[str, Any]]:
+    raw = row.get("fields_json")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw or "[]")
+        except (TypeError, ValueError):
+            raw = []
+    if not isinstance(raw, list):
+        return []
+    fields: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        fields.append(
+            {
+                "label": str(item.get("label") or "Answer")[:200],
+                "type": "long" if item.get("type") == "long" else "short",
+                "required": bool(item.get("required", True)),
+                "placeholder": str(item.get("placeholder") or "")[:150],
+            }
+        )
+    return fields
+
+
+def form_message(db, form_id: str) -> tuple[str, list[dict[str, Any]]] | None:
+    row = db.form(form_id)
+    if row is None:
+        return None
+    label = str(row.get("button_label") or "open form")
+    message_text = str(row.get("message_text") or "").strip()
+    blocks: list[dict[str, Any]] = []
+    if message_text:
+        blocks.append(
+            {"type": "section", "text": {"type": "mrkdwn", "text": message_text[:2900]}}
+        )
+    blocks.append(
+        {
+            "type": "actions",
+            "elements": [
+                {
+                    "type": "button",
+                    "text": {
+                        "type": "plain_text",
+                        "text": label[:75],
+                        "emoji": True,
+                    },
+                    "style": "primary",
+                    "action_id": FORM_OPEN_ACTION,
+                    "value": str(row["id"]),
+                }
+            ],
+        }
+    )
+    fallback = message_text or escape_mrkdwn(label)
+    return fallback, blocks
+
+
+def form_modal_view(row: dict[str, Any]) -> dict[str, Any]:
+    fields = _form_fields(row)
+    blocks: list[dict[str, Any]] = []
+    description = escape_mrkdwn(str(row.get("description") or "")).strip()
+    if description:
+        blocks.append(
+            {"type": "section", "text": {"type": "mrkdwn", "text": description[:2900]}}
+        )
+    for index, field in enumerate(fields):
+        element: dict[str, Any] = {
+            "type": "plain_text_input",
+            "action_id": "value",
+            "multiline": field["type"] == "long",
+        }
+        if field.get("placeholder"):
+            element["placeholder"] = {
+                "type": "plain_text",
+                "text": str(field["placeholder"])[:150],
+            }
+        block: dict[str, Any] = {
+            "type": "input",
+            "block_id": f"f{index}",
+            "label": {"type": "plain_text", "text": str(field["label"])[:200]},
+            "element": element,
+        }
+        if not field.get("required", True):
+            block["optional"] = True
+        blocks.append(block)
+    if not blocks:
+        blocks.append(
+            {
+                "type": "section",
+                "text": {"type": "mrkdwn", "text": "submit this form."},
+            }
+        )
+    title = str(row.get("title") or "form").strip() or "form"
+    if len(title) > 24:
+        title = title[:23] + "…"
+    return {
+        "type": "modal",
+        "callback_id": FORM_MODAL_CALLBACK,
+        "title": {"type": "plain_text", "text": title},
+        "submit": {"type": "plain_text", "text": "Submit"},
+        "close": {"type": "plain_text", "text": "Cancel"},
+        "private_metadata": json.dumps({"form_id": str(row["id"])}),
+        "blocks": blocks,
+    }
+
+
+async def on_form_open(ack, body, action, client, respond) -> None:
+    await ack()
+    user_id = (body.get("user") or {}).get("id")
+    form_id = str(action.get("value") or "").strip()
+    if not user_id or not form_id or runtime.db is None:
+        return
+    if is_banned(user_id):
+        return
+    row = runtime.db.form(form_id)
+    if row is None:
+        await _reply(body, respond, client, "that form is no longer available.")
+        return
+    trigger_id = body.get("trigger_id")
+    if not trigger_id:
+        return
+    try:
+        await client.views_open(
+            trigger_id=trigger_id, view=form_modal_view(row)
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("views_open failed for spawned form: %s", error_code(exc))
+
+
+def _form_response_blocks(
+    row: dict[str, Any], answers: list[dict[str, Any]], user_id: str
+) -> tuple[str, list[dict[str, Any]]]:
+    title = escape_mrkdwn(str(row.get("title") or "form"))
+    anonymous = bool(row.get("anonymous"))
+    header = f"new response: *{title}*"
+    if not anonymous and user_id:
+        header += f" from <@{user_id}>"
+    blocks: list[dict[str, Any]] = [
+        {"type": "section", "text": {"type": "mrkdwn", "text": header[:2900]}}
+    ]
+    lines: list[str] = []
+    for answer in answers:
+        label = escape_mrkdwn(str(answer.get("label") or "Answer"))
+        value = escape_mrkdwn(str(answer.get("value") or "")) or "_empty_"
+        line = f"*{label}*\n{value[:800]}"
+        lines.append(line)
+    for start in range(0, len(lines), 10):
+        chunk = "\n\n".join(lines[start : start + 10])
+        if len(chunk) > 2900:
+            chunk = chunk[:2899] + "…"
+        blocks.append(
+            {"type": "section", "text": {"type": "mrkdwn", "text": chunk}}
+        )
+    return header, blocks
+
+
+async def on_form_submit(ack, body, view, client) -> None:
+    raw_meta = str((view or {}).get("private_metadata") or "")
+    try:
+        meta = json.loads(raw_meta or "{}")
+    except (TypeError, ValueError):
+        meta = {}
+    form_id = str(meta.get("form_id") or "") if isinstance(meta, dict) else ""
+    user_id = str((body or {}).get("user", {}).get("id") or "")
+    db = runtime.db
+    if db is None or not form_id or not user_id:
+        await ack()
+        return
+    row = db.form(form_id)
+    if row is None:
+        await ack()
+        return
+    if is_banned(user_id):
+        await ack()
+        return
+    fields = _form_fields(row)
+    values = ((view or {}).get("state") or {}).get("values") or {}
+    answers: list[dict[str, Any]] = []
+    errors: dict[str, str] = {}
+    for index, field in enumerate(fields):
+        entered = (
+            ((values.get(f"f{index}") or {}).get("value") or {}).get("value")
+            or ""
+        )
+        text = str(entered).strip()
+        if field.get("required", True) and not text:
+            errors[f"f{index}"] = "This field is required."
+        answers.append({"label": field["label"], "value": text})
+    if errors:
+        await ack(response_action="errors", errors=errors)
+        return
+    await ack()
+    anonymous = bool(row.get("anonymous"))
+    stored_user = "" if anonymous else user_id
+    header, blocks = _form_response_blocks(row, answers, stored_user)
+    db.add_form_submission(form_id, stored_user, answers, header)
+    destination = str(row.get("destination_channel_id") or row.get("channel_id") or "")
+    if destination:
+        await post(client, destination, header, blocks=blocks)
+    source = str(row.get("channel_id") or "")
+    await post_ephemeral(
+        client,
+        source or user_id,
+        user_id,
+        "submitted - thanks!",
+    )
 
 
 # ---------------------------------------------------------------- shift boards
@@ -1158,6 +1387,8 @@ async def on_checkin_toggle(ack, body, action, client, respond) -> None:
 __all__ = [
     "CHECKIN_ACTION",
     "CLAIM_TOGGLE_ACTION",
+    "FORM_MODAL_CALLBACK",
+    "FORM_OPEN_ACTION",
     "GROUP_JOIN_ACTION",
     "GROUP_LEAVE_ACTION",
     "INFO_ACTION",
@@ -1174,10 +1405,13 @@ __all__ = [
     "claim_button_message",
     "create_checkin",
     "create_claim_button",
+    "create_form",
     "create_info_button",
     "create_reminder_button",
     "create_shift_board",
     "create_signup",
+    "form_message",
+    "form_modal_view",
     "group_button_blocks",
     "group_join_text",
     "group_label",
@@ -1188,12 +1422,15 @@ __all__ = [
     "match_usergroup",
     "new_checkin_id",
     "new_claim_button_id",
+    "new_form_id",
     "new_info_id",
     "new_reminder_button_id",
     "new_shift_board_id",
     "new_signup_id",
     "on_checkin_toggle",
     "on_claim_toggle",
+    "on_form_open",
+    "on_form_submit",
     "on_group_join",
     "on_group_leave",
     "on_info_open",

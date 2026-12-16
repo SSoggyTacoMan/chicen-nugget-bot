@@ -1340,6 +1340,7 @@ class Toolbox:
             "spawn_group_button",
             "spawn_role_picker",
             "spawn_poll",
+            "spawn_form_button",
             "spawn_claim_button",
             "spawn_shift_board",
             "spawn_signup",
@@ -2155,6 +2156,47 @@ class Toolbox:
                     },
                 },
                 [],
+            ),
+            tool(
+                "spawn_form_button",
+                "Spawn a button that opens a Slack modal form (1-5 short/long text fields). Submissions are saved in SQLite and posted to a destination channel (default the current channel). e.g. 'spawn a button here that opens a feedback form'. Owner/admin only. This asks for approval.",
+                {
+                    "title": {"type": "string", "description": "Form title (message and modal title)."},
+                    "fields": {
+                        "type": "array",
+                        "description": "1-5 form fields.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "label": {"type": "string", "description": "Field label."},
+                                "type": {"type": "string", "enum": ["short", "long"], "description": "short (single line, default) or long (multiline)."},
+                                "required": {"type": "boolean", "description": "Required? Default true."},
+                                "placeholder": {"type": "string", "description": "Optional placeholder hint."},
+                            },
+                            "required": ["label"],
+                        },
+                    },
+                    "label": {"type": "string", "description": "Optional button label (default 'open form')."},
+                    "description": {"type": "string", "description": "Optional intro text shown inside the modal."},
+                    "text": {"type": "string", "description": "Optional message text shown above the button."},
+                    "destination_channel": {
+                        "type": "string",
+                        "description": "Where submissions are posted (channel id or #name; default the channel where the button is posted).",
+                    },
+                    "channel": {
+                        "type": "string",
+                        "description": "Channel id, #name, or 'here' (default: this channel).",
+                    },
+                    "thread": {
+                        "type": "boolean",
+                        "description": "Reply in the current thread instead of posting at the channel root. Default false.",
+                    },
+                    "thread_ts": {
+                        "type": "string",
+                        "description": "Optional explicit parent message timestamp.",
+                    },
+                },
+                ["title", "fields"],
             ),
             tool(
                 "spawn_claim_button",
@@ -6004,6 +6046,103 @@ class Toolbox:
                 client, channel_id, text, blocks=blocks, thread_ts=thread_ts
             )
         return result
+
+    async def _tool_spawn_form_button(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can spawn form buttons")
+        title = str(args.get("title") or "").strip()
+        if not title:
+            return _error("title is required")
+        if len(title) > 100:
+            return _error("form title must be 100 characters or fewer")
+        raw_fields = args.get("fields")
+        if not isinstance(raw_fields, list) or not raw_fields:
+            return _error("fields is required (1-5 form fields)")
+        if len(raw_fields) > 5:
+            return _error("a form can have at most 5 fields")
+        fields: list[dict[str, Any]] = []
+        for item in raw_fields:
+            if not isinstance(item, dict):
+                return _error("each field must be an object with a label")
+            label = str(item.get("label") or "").strip()
+            if not label:
+                return _error("each field needs a label")
+            if len(label) > 200:
+                return _error("field labels must be 200 characters or fewer")
+            field_type = str(item.get("type") or "short").strip().lower()
+            if field_type not in {"short", "long"}:
+                return _error("field type must be short or long")
+            required = item.get("required", True)
+            if isinstance(required, str):
+                required = required.strip().lower() not in {"false", "0", "no", "off"}
+            fields.append(
+                {
+                    "label": label,
+                    "type": field_type,
+                    "required": bool(required),
+                    "placeholder": str(item.get("placeholder") or "").strip()[:150],
+                }
+            )
+        label = str(args.get("label") or "").strip() or "open form"
+        if len(label) > 75:
+            return _error("button label must be 75 characters or fewer")
+        description = str(args.get("description") or "").strip()
+        if len(description) > 1000:
+            return _error("form description is too long (max 1000 chars)")
+        channel_id, thread_ts, target_error = await self._spawn_target(args, ctx)
+        if target_error or not channel_id:
+            return _error(target_error or "could not resolve channel")
+        destination = channel_id
+        raw_destination = str(args.get("destination_channel") or "").strip()
+        if raw_destination:
+            resolved = await self._resolve_channel(ctx, raw_destination)
+            if not resolved:
+                return _error(
+                    f"could not resolve destination channel {raw_destination!r}"
+                )
+            destination = resolved
+        raw_text = str(args.get("text") or "").strip()
+        message_text = disarm_broadcasts(format_mrkdwn(raw_text)) if raw_text else ""
+        db = runtime.db or ctx.db
+        if db is None:
+            return _error("the database isn't ready")
+        form_id = spawn.create_form(
+            db,
+            channel_id=channel_id,
+            destination_channel_id=destination,
+            title=title,
+            description=description,
+            message_text=message_text,
+            button_label=label,
+            fields=fields,
+            anonymous=False,
+            created_by=ctx.user_id,
+        )
+        payload = spawn.form_message(db, form_id)
+        if payload is None:
+            db.delete_form(form_id)
+            return _error("could not create the form")
+        text, blocks = payload
+        result = await self._post_spawn_message(
+            ctx, channel_id, text, blocks, thread_ts=thread_ts
+        )
+        if not result:
+            db.delete_form(form_id)
+            return _error(
+                "slack rejected the form button. make sure the bot is in that channel."
+            )
+        db.set_form_message(form_id, channel_id, str(result.get("ts") or ""))
+        loc = (
+            f"<#{channel_id}> (thread {thread_ts})"
+            if thread_ts
+            else f"<#{channel_id}>"
+        )
+        return (
+            f"spawned form button `#{form_id}` in {loc} (ts {result.get('ts')}); "
+            f"submissions go to <#{destination}>."
+        )
 
     async def _tool_spawn_claim_button(
         self, args: dict[str, Any], ctx: ToolContext

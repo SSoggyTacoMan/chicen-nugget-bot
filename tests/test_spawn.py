@@ -453,6 +453,120 @@ def test_manage_usergroups_approval_gate():
     )
 
 
+def test_spawn_form_button_open_submit_validation_and_storage(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old_db = runtime.db
+    runtime.db = db
+    try:
+        async def run():
+            ctx.client.chat_postMessage.return_value = SimpleNamespace(data={"ts": "1.1"})
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "15.1"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_form_button",
+                    {
+                        "title": "Feedback form",
+                        "description": "tell us what you think",
+                        "text": "open the form",
+                        "label": "open feedback",
+                        "fields": [
+                            {"label": "Name"},
+                            {"label": "Details", "type": "long", "required": False},
+                        ],
+                        "destination_channel": "C_DEST",
+                        "channel": "C_HERE",
+                    },
+                    ctx,
+                )
+            assert "spawned form button" in result
+            assert "submissions go to <#C_DEST>" in result
+            blocks = send.call_args.kwargs["blocks"]
+            assert blocks[0]["text"]["text"] == "open the form"
+            element = blocks[1]["elements"][0]
+            assert element["action_id"] == spawn.FORM_OPEN_ACTION
+            assert element["text"]["text"] == "open feedback"
+            form_id = element["value"]
+            row = db.form(form_id)
+            assert row["destination_channel_id"] == "C_DEST"
+            assert row["message_ts"] == "15.1"
+
+            respond = AsyncMock()
+            client = AsyncMock()
+            await spawn.on_form_open(
+                AsyncMock(),
+                {"user": {"id": "U1"}, "trigger_id": "trig"},
+                {"value": form_id},
+                client,
+                respond,
+            )
+            view = client.views_open.call_args.kwargs["view"]
+            assert view["callback_id"] == spawn.FORM_MODAL_CALLBACK
+            assert view["title"]["text"] == "Feedback form"
+            assert view["blocks"][0]["text"]["text"] == "tell us what you think"
+            assert view["blocks"][1]["label"]["text"] == "Name"
+            assert "optional" not in view["blocks"][1]
+            assert view["blocks"][2]["optional"] is True
+            assert view["blocks"][2]["element"]["multiline"] is True
+
+            # required field missing returns Slack validation errors and stores nothing
+            ack = AsyncMock()
+            await spawn.on_form_submit(
+                ack,
+                {"user": {"id": "U1"}},
+                {"private_metadata": view["private_metadata"], "state": {"values": {}}},
+                client,
+            )
+            ack.assert_awaited_once_with(
+                response_action="errors", errors={"f0": "This field is required."}
+            )
+            assert db.form_submissions(form_id) == []
+
+            # valid submission stores and posts to the destination channel
+            ack = AsyncMock()
+            with patch(
+                "bot.features.spawn.post", AsyncMock(return_value={"ts": "15.2"})
+            ) as posted, patch(
+                "bot.features.spawn.post_ephemeral", AsyncMock(return_value=True)
+            ) as ephemeral:
+                await spawn.on_form_submit(
+                    ack,
+                    {"user": {"id": "U1"}},
+                    {
+                        "private_metadata": view["private_metadata"],
+                        "state": {
+                            "values": {
+                                "f0": {"value": {"value": "Alice"}},
+                                "f1": {"value": {"value": "looks good"}},
+                            }
+                        },
+                    },
+                    client,
+                )
+            ack.assert_awaited_once_with()
+            rows = db.form_submissions(form_id)
+            assert len(rows) == 1
+            assert rows[0]["user_id"] == "U1"
+            assert "Alice" in rows[0]["answers_json"]
+            assert posted.call_args.args[1] == "C_DEST"
+            blocks = posted.call_args.kwargs["blocks"]
+            assert "from <@U1>" in blocks[0]["text"]["text"]
+            assert "Alice" in blocks[1]["text"]["text"]
+            assert "looks good" in blocks[1]["text"]["text"]
+            assert "submitted - thanks!" in ephemeral.call_args.args[3]
+
+        asyncio.run(run())
+        assert (
+            approvals.approval_reason("spawn_form_button", {"title": "Feedback"})
+            == "spawn a modal form button message"
+        )
+    finally:
+        runtime.db = old_db
+        db.close()
+
+
 def test_spawn_claim_button_and_toggle_handler(tmp_path):
     db = _db(tmp_path)
     ctx = _ctx(db)
