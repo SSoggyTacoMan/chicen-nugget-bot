@@ -1340,6 +1340,7 @@ class Toolbox:
             "spawn_group_button",
             "spawn_role_picker",
             "spawn_poll",
+            "spawn_claim_button",
             "spawn_shift_board",
             "spawn_signup",
             "spawn_link_button",
@@ -2154,6 +2155,27 @@ class Toolbox:
                     },
                 },
                 [],
+            ),
+            tool(
+                "spawn_claim_button",
+                "Spawn a single-person task claim button in a channel (root/top-level by default): someone presses it to claim the task, the message shows who claimed it, and pressing again releases it (others can't steal it while claimed). e.g. 'spawn a button to claim the slides task'. Owner/admin only. This asks for approval.",
+                {
+                    "title": {"type": "string", "description": "Task or responsibility to claim."},
+                    "description": {"type": "string", "description": "Optional details shown under the title."},
+                    "channel": {
+                        "type": "string",
+                        "description": "Channel id, #name, or 'here' (default: this channel).",
+                    },
+                    "thread": {
+                        "type": "boolean",
+                        "description": "Reply in the current thread instead of posting at the channel root. Default false.",
+                    },
+                    "thread_ts": {
+                        "type": "string",
+                        "description": "Optional explicit parent message timestamp.",
+                    },
+                },
+                ["title"],
             ),
             tool(
                 "spawn_shift_board",
@@ -5982,6 +6004,49 @@ class Toolbox:
                 client, channel_id, text, blocks=blocks, thread_ts=thread_ts
             )
         return result
+
+    async def _tool_spawn_claim_button(
+        self, args: dict[str, Any], ctx: ToolContext
+    ) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can spawn claim buttons")
+        title = str(args.get("title") or "").strip()
+        if not title:
+            return _error("title is required")
+        description = str(args.get("description") or "").strip()
+        channel_id, thread_ts, target_error = await self._spawn_target(args, ctx)
+        if target_error or not channel_id:
+            return _error(target_error or "could not resolve channel")
+        db = runtime.db or ctx.db
+        if db is None:
+            return _error("the database isn't ready")
+        claim_id = spawn.create_claim_button(
+            db,
+            channel_id=channel_id,
+            title=title,
+            description=description,
+            created_by=ctx.user_id,
+        )
+        payload = spawn.claim_button_message(db, claim_id)
+        if payload is None:
+            db.delete_claim_button(claim_id)
+            return _error("could not create the claim button")
+        text, blocks = payload
+        result = await self._post_spawn_message(
+            ctx, channel_id, text, blocks, thread_ts=thread_ts
+        )
+        if not result:
+            db.delete_claim_button(claim_id)
+            return _error(
+                "slack rejected the claim button. make sure the bot is in that channel."
+            )
+        db.set_claim_button_message(claim_id, channel_id, str(result.get("ts") or ""))
+        loc = (
+            f"<#{channel_id}> (thread {thread_ts})"
+            if thread_ts
+            else f"<#{channel_id}>"
+        )
+        return f"spawned claim button `#{claim_id}` in {loc} (ts {result.get('ts')})."
 
     async def _tool_spawn_shift_board(
         self, args: dict[str, Any], ctx: ToolContext

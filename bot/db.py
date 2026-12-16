@@ -188,6 +188,18 @@ CREATE TABLE IF NOT EXISTS spawn_shift_claims (
     PRIMARY KEY (board_id, user_id)
 );
 
+CREATE TABLE IF NOT EXISTS spawn_claim_buttons (
+    id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL,
+    message_ts TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    claimed_by TEXT,
+    claimed_at TEXT,
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS spawn_reminder_buttons (
     id TEXT PRIMARY KEY,
     when_text TEXT NOT NULL,
@@ -1297,7 +1309,11 @@ class Database:
                 f"DELETE FROM {child} WHERE {column} NOT IN "
                 f"(SELECT id FROM {parent})"
             )
-        for table in ("spawn_info_buttons", "spawn_reminder_buttons"):
+        for table in (
+            "spawn_info_buttons",
+            "spawn_reminder_buttons",
+            "spawn_claim_buttons",
+        ):
             spawn_widgets += self._execute(
                 f"DELETE FROM {table} WHERE created_at < ?", (threads_cutoff,)
             )
@@ -1987,6 +2003,68 @@ class Database:
             (board_id, user_id),
         )
         return "removed" if removed else "not_member"
+
+    # ------------------------------------------------------ spawned claim buttons
+    def create_claim_button(
+        self,
+        claim_id: str,
+        channel_id: str,
+        title: str,
+        description: str,
+        created_by: str = "",
+    ) -> None:
+        self._write(
+            "INSERT INTO spawn_claim_buttons (id, channel_id, title, description, "
+            "created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                claim_id,
+                channel_id,
+                title[:200],
+                description[:1000],
+                (created_by or "")[:100],
+                iso(),
+            ),
+        )
+
+    def set_claim_button_message(self, claim_id: str, channel_id: str, ts: str) -> None:
+        self._write(
+            "UPDATE spawn_claim_buttons SET channel_id = ?, message_ts = ? WHERE id = ?",
+            (channel_id, ts, claim_id),
+        )
+
+    def claim_button(self, claim_id: str) -> dict[str, Any] | None:
+        return self._one(
+            "SELECT * FROM spawn_claim_buttons WHERE id = ?", (claim_id,)
+        )
+
+    def delete_claim_button(self, claim_id: str) -> None:
+        self._execute("DELETE FROM spawn_claim_buttons WHERE id = ?", (claim_id,))
+
+    def toggle_claim_button(self, claim_id: str, user_id: str) -> tuple[str, str]:
+        """Claim or release a one-person task button; returns (result, claimant)."""
+        with self._write_lock:
+            conn = self._connect()
+            row = conn.execute(
+                "SELECT claimed_by FROM spawn_claim_buttons WHERE id = ?", (claim_id,)
+            ).fetchone()
+            if row is None:
+                return "missing", ""
+            claimed_by = str(row["claimed_by"] or "")
+            if not claimed_by:
+                conn.execute(
+                    "UPDATE spawn_claim_buttons SET claimed_by = ?, claimed_at = ? WHERE id = ?",
+                    (user_id, iso(), claim_id),
+                )
+                conn.commit()
+                return "claimed", user_id
+            if claimed_by == user_id:
+                conn.execute(
+                    "UPDATE spawn_claim_buttons SET claimed_by = NULL, claimed_at = NULL WHERE id = ?",
+                    (claim_id,),
+                )
+                conn.commit()
+                return "released", ""
+            return "taken", claimed_by
 
     # ------------------------------------------------- spawned reminder buttons
     def create_reminder_button(

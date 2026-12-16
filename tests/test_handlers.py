@@ -68,6 +68,7 @@ def test_register_wires_events_actions_views_and_the_error_handler():
         "spawn_role_toggle",
         "spawn_shift_claim",
         "spawn_shift_leave",
+        "spawn_claim_toggle",
         "spawn_signup_join",
         "spawn_signup_leave",
         "spawn_checkin_toggle",

@@ -51,6 +51,7 @@ REMINDER_ACTION = "spawn_reminder_set"
 ROLE_TOGGLE_ACTION = "spawn_role_toggle"
 SHIFT_CLAIM_ACTION = "spawn_shift_claim"
 SHIFT_LEAVE_ACTION = "spawn_shift_leave"
+CLAIM_TOGGLE_ACTION = "spawn_claim_toggle"
 
 
 def register(app) -> None:
@@ -59,6 +60,7 @@ def register(app) -> None:
     app.action(ROLE_TOGGLE_ACTION)(on_role_toggle)
     app.action(SHIFT_CLAIM_ACTION)(on_shift_claim)
     app.action(SHIFT_LEAVE_ACTION)(on_shift_leave)
+    app.action(CLAIM_TOGGLE_ACTION)(on_claim_toggle)
     app.action(SIGNUP_JOIN_ACTION)(on_signup_join)
     app.action(SIGNUP_LEAVE_ACTION)(on_signup_leave)
     app.action(CHECKIN_ACTION)(on_checkin_toggle)
@@ -778,6 +780,121 @@ async def on_shift_leave(ack, body, action, client, respond) -> None:
         await _reply(body, respond, client, "you didn't have a slot on that board.")
 
 
+# ----------------------------------------------------------------- task claims
+def new_claim_button_id(db) -> str:
+    for _ in range(10):
+        candidate = secrets.token_hex(3)
+        if db.claim_button(candidate) is None:
+            return candidate
+    return secrets.token_hex(5)
+
+
+def create_claim_button(
+    db,
+    *,
+    channel_id: str,
+    title: str,
+    description: str = "",
+    created_by: str = "",
+) -> str:
+    claim_id = new_claim_button_id(db)
+    db.create_claim_button(
+        claim_id, channel_id, title, description, created_by
+    )
+    return claim_id
+
+
+def claim_button_blocks(row: dict[str, Any]) -> list[dict[str, Any]]:
+    title = escape_mrkdwn(str(row.get("title") or "claim this"))
+    description = escape_mrkdwn(str(row.get("description") or "")).strip()
+    head = f"*{title}*"
+    if description:
+        head += f"\n{description}"
+    claimed_by = str(row.get("claimed_by") or "").strip()
+    status = (
+        f"*Claimed by <@{claimed_by}>*"
+        if claimed_by
+        else "*Unclaimed* - press below to claim it."
+    )
+    return [
+        {"type": "section", "text": {"type": "mrkdwn", "text": head[:2900]}},
+        {"type": "section", "text": {"type": "mrkdwn", "text": status}},
+        {
+            "type": "actions",
+            "elements": [
+                {
+                    "type": "button",
+                    "text": {
+                        "type": "plain_text",
+                        "text": ":raising_hand: claim / release",
+                        "emoji": True,
+                    },
+                    "style": "primary",
+                    "action_id": CLAIM_TOGGLE_ACTION,
+                    "value": str(row["id"]),
+                }
+            ],
+        },
+    ]
+
+
+def claim_button_message(
+    db, claim_id: str
+) -> tuple[str, list[dict[str, Any]]] | None:
+    row = db.claim_button(claim_id)
+    if row is None:
+        return None
+    text = f"claim: {escape_mrkdwn(str(row.get('title') or claim_id))}"
+    return text, claim_button_blocks(row)
+
+
+async def _refresh_claim_for(client, body, claim_id: str) -> None:
+    db = runtime.db
+    if db is None:
+        return
+    row = db.claim_button(claim_id)
+    if row is None:
+        return
+    payload = claim_button_message(db, claim_id)
+    if payload is None:
+        return
+    channel = ((body or {}).get("channel") or {}).get("id") or row.get("channel_id")
+    ts = ((body or {}).get("message") or {}).get("ts") or row.get("message_ts")
+    if client is not None and channel and ts:
+        await update(client, str(channel), str(ts), payload[0], blocks=payload[1])
+
+
+async def on_claim_toggle(ack, body, action, client, respond) -> None:
+    await ack()
+    user_id = (body.get("user") or {}).get("id")
+    claim_id = str(action.get("value") or "").strip()
+    if not user_id or not claim_id or runtime.db is None:
+        return
+    if is_banned(user_id):
+        return
+    row = runtime.db.claim_button(claim_id)
+    if row is None:
+        await _reply(body, respond, client, "that claim button is no longer available.")
+        return
+    result, claimant = runtime.db.toggle_claim_button(claim_id, user_id)
+    title = escape_mrkdwn(str(row.get("title") or "it"))
+    if result == "claimed":
+        await _refresh_claim_for(client, body, claim_id)
+        await _reply(body, respond, client, f"you claimed *{title}*.")
+    elif result == "released":
+        await _refresh_claim_for(client, body, claim_id)
+        await _reply(body, respond, client, f"released *{title}*.")
+    elif result == "taken":
+        await _reply(
+            body,
+            respond,
+            client,
+            f"*{title}* is already claimed by <@{claimant}>.",
+        )
+    else:
+        await _reply(body, respond, client, "that claim button is no longer available.")
+
+
 # --------------------------------------------------------------- signup boards
 def new_signup_id(db) -> str:
     for _ in range(10):
@@ -1040,6 +1157,7 @@ async def on_checkin_toggle(ack, body, action, client, respond) -> None:
 
 __all__ = [
     "CHECKIN_ACTION",
+    "CLAIM_TOGGLE_ACTION",
     "GROUP_JOIN_ACTION",
     "GROUP_LEAVE_ACTION",
     "INFO_ACTION",
@@ -1052,7 +1170,10 @@ __all__ = [
     "SIGNUP_JOIN_ACTION",
     "SIGNUP_LEAVE_ACTION",
     "checkin_message",
+    "claim_button_blocks",
+    "claim_button_message",
     "create_checkin",
+    "create_claim_button",
     "create_info_button",
     "create_reminder_button",
     "create_shift_board",
@@ -1066,11 +1187,13 @@ __all__ = [
     "link_button_blocks",
     "match_usergroup",
     "new_checkin_id",
+    "new_claim_button_id",
     "new_info_id",
     "new_reminder_button_id",
     "new_shift_board_id",
     "new_signup_id",
     "on_checkin_toggle",
+    "on_claim_toggle",
     "on_group_join",
     "on_group_leave",
     "on_info_open",

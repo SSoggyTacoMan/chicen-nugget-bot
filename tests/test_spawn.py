@@ -453,6 +453,64 @@ def test_manage_usergroups_approval_gate():
     )
 
 
+def test_spawn_claim_button_and_toggle_handler(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old_db = runtime.db
+    runtime.db = db
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "14.1"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_claim_button",
+                    {"title": "Make the slides", "description": "due Friday"},
+                    ctx,
+                )
+            assert "spawned claim button" in result
+            blocks = send.call_args.kwargs["blocks"]
+            assert "*Unclaimed*" in blocks[1]["text"]["text"]
+            element = blocks[2]["elements"][0]
+            assert element["action_id"] == spawn.CLAIM_TOGGLE_ACTION
+            claim_id = element["value"]
+
+            respond = AsyncMock()
+            body = {"user": {"id": "U1"}, "channel": {"id": "C_HERE"}}
+            with patch("bot.features.spawn.update", AsyncMock(return_value=True)) as edit:
+                await spawn.on_claim_toggle(
+                    AsyncMock(), body, {"value": claim_id}, AsyncMock(), respond
+                )
+            assert "you claimed *Make the slides*" in respond.call_args.kwargs["text"]
+            status = edit.call_args.kwargs["blocks"][1]["text"]["text"]
+            assert "Claimed by <@U1>" in status
+            # someone else can't steal it
+            await spawn.on_claim_toggle(
+                AsyncMock(),
+                {"user": {"id": "U2"}, "channel": {"id": "C_HERE"}},
+                {"value": claim_id},
+                AsyncMock(),
+                respond,
+            )
+            assert "already claimed by <@U1>" in respond.call_args.kwargs["text"]
+            # same user releases it
+            await spawn.on_claim_toggle(
+                AsyncMock(), body, {"value": claim_id}, AsyncMock(), respond
+            )
+            assert "released *Make the slides*" in respond.call_args.kwargs["text"]
+            assert db.claim_button(claim_id)["claimed_by"] is None
+
+        asyncio.run(run())
+        assert (
+            approvals.approval_reason("spawn_claim_button", {"title": "x"})
+            == "spawn a claim button message"
+        )
+    finally:
+        runtime.db = old_db
+        db.close()
+
+
 def test_spawn_shift_board_and_claim_handlers(tmp_path):
     db = _db(tmp_path)
     ctx = _ctx(db)

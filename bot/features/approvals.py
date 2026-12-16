@@ -127,6 +127,8 @@ def approval_reason(
         return "spawn a role-picker button message"
     if name == "spawn_poll":
         return "spawn a poll message"
+    if name == "spawn_claim_button":
+        return "spawn a claim button message"
     if name == "spawn_shift_board":
         return "spawn a shift board message"
     if name == "spawn_signup":
@@ -371,6 +373,8 @@ def _summary(name: str, args: dict[str, Any]) -> str:
         return "spawn a role picker"
     if name == "spawn_poll":
         return f"spawn poll {args.get('question') or ''}".strip()
+    if name == "spawn_claim_button":
+        return f"spawn claim button {args.get('title') or ''}".strip()
     if name == "spawn_shift_board":
         return f"spawn shift board {args.get('title') or ''}".strip()
     if name == "spawn_signup":
