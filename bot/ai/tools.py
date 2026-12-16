@@ -1340,6 +1340,7 @@ class Toolbox:
             "spawn_group_button",
             "spawn_role_picker",
             "spawn_poll",
+            "spawn_raffle",
             "spawn_counter",
             "spawn_suggestion_box",
             "spawn_form_button",
@@ -2158,6 +2159,27 @@ class Toolbox:
                     },
                 },
                 [],
+            ),
+            tool(
+                "spawn_raffle",
+                "Spawn a raffle button message in a channel (root/top-level by default): people press to enter/leave, the message shows live entries, and the creator/admin can press pick winner to draw a random winner. e.g. 'spawn a raffle here for a sticker giveaway'. Owner/admin only. This asks for approval.",
+                {
+                    "title": {"type": "string", "description": "What the raffle is for."},
+                    "description": {"type": "string", "description": "Optional details shown under the title."},
+                    "channel": {
+                        "type": "string",
+                        "description": "Channel id, #name, or 'here' (default: this channel).",
+                    },
+                    "thread": {
+                        "type": "boolean",
+                        "description": "Reply in the current thread instead of posting at the channel root. Default false.",
+                    },
+                    "thread_ts": {
+                        "type": "string",
+                        "description": "Optional explicit parent message timestamp.",
+                    },
+                },
+                ["title"],
             ),
             tool(
                 "spawn_counter",
@@ -6098,6 +6120,47 @@ class Toolbox:
                 client, channel_id, text, blocks=blocks, thread_ts=thread_ts
             )
         return result
+
+    async def _tool_spawn_raffle(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can spawn raffles")
+        title = str(args.get("title") or "").strip()
+        if not title:
+            return _error("title is required")
+        description = str(args.get("description") or "").strip()
+        channel_id, thread_ts, target_error = await self._spawn_target(args, ctx)
+        if target_error or not channel_id:
+            return _error(target_error or "could not resolve channel")
+        db = runtime.db or ctx.db
+        if db is None:
+            return _error("the database isn't ready")
+        raffle_id = spawn.create_raffle(
+            db,
+            channel_id=channel_id,
+            title=title,
+            description=description,
+            created_by=ctx.user_id,
+        )
+        payload = spawn.raffle_message(db, raffle_id)
+        if payload is None:
+            db.delete_raffle(raffle_id)
+            return _error("could not create the raffle")
+        text, blocks = payload
+        result = await self._post_spawn_message(
+            ctx, channel_id, text, blocks, thread_ts=thread_ts
+        )
+        if not result:
+            db.delete_raffle(raffle_id)
+            return _error(
+                "slack rejected the raffle. make sure the bot is in that channel."
+            )
+        db.set_raffle_message(raffle_id, channel_id, str(result.get("ts") or ""))
+        loc = (
+            f"<#{channel_id}> (thread {thread_ts})"
+            if thread_ts
+            else f"<#{channel_id}>"
+        )
+        return f"spawned raffle `#{raffle_id}` in {loc} (ts {result.get('ts')})."
 
     async def _tool_spawn_counter(self, args: dict[str, Any], ctx: ToolContext) -> str:
         if not _need_owner(ctx):

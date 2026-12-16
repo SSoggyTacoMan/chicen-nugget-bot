@@ -453,6 +453,96 @@ def test_manage_usergroups_approval_gate():
     )
 
 
+def test_spawn_raffle_enter_leave_and_draw(tmp_path):
+    db = _db(tmp_path)
+    ctx = _ctx(db)
+    box = Toolbox(ctx.settings, db)
+    old_db, old_settings = runtime.db, runtime.settings
+    runtime.db = db
+    runtime.settings = SimpleNamespace(
+        owner_user_id="U_OWNER", is_admin=lambda user: user == "U_ADMIN"
+    )
+    try:
+        async def run():
+            with patch(
+                "bot.ai.tools.post", AsyncMock(return_value={"ts": "18.1"})
+            ) as send:
+                result = await box.execute(
+                    "spawn_raffle",
+                    {"title": "Sticker giveaway", "description": "one winner"},
+                    ctx,
+                )
+            assert "spawned raffle" in result
+            blocks = send.call_args.kwargs["blocks"]
+            assert "0 entries" in blocks[1]["text"]["text"]
+            enter_el, draw_el = blocks[2]["elements"]
+            assert enter_el["action_id"] == spawn.RAFFLE_ENTER_ACTION
+            assert draw_el["action_id"] == spawn.RAFFLE_DRAW_ACTION
+            raffle_id = enter_el["value"]
+
+            respond = AsyncMock()
+            body1 = {"user": {"id": "U1"}, "channel": {"id": "C_HERE"}}
+            body2 = {"user": {"id": "U2"}, "channel": {"id": "C_HERE"}}
+            with patch("bot.features.spawn.update", AsyncMock(return_value=True)) as edit:
+                await spawn.on_raffle_enter(
+                    AsyncMock(), body1, {"value": raffle_id}, AsyncMock(), respond
+                )
+                assert "you entered *Sticker giveaway*" in respond.call_args.kwargs["text"]
+                await spawn.on_raffle_enter(
+                    AsyncMock(), body2, {"value": raffle_id}, AsyncMock(), respond
+                )
+                roster = edit.call_args.kwargs["blocks"][1]["text"]["text"]
+                assert "<@U1>" in roster and "<@U2>" in roster
+                # someone toggles off
+                await spawn.on_raffle_enter(
+                    AsyncMock(), body2, {"value": raffle_id}, AsyncMock(), respond
+                )
+                assert "you left *Sticker giveaway*" in respond.call_args.kwargs["text"]
+                assert db.raffle_entries(raffle_id) == ["U1"]
+                # non-creator can't draw
+                await spawn.on_raffle_draw(
+                    AsyncMock(), body2, {"value": raffle_id}, AsyncMock(), respond
+                )
+                assert "only the raffle creator or an admin" in respond.call_args.kwargs["text"]
+                assert db.raffle(raffle_id)["winner"] is None
+                # creator (owner) draws U1
+                await spawn.on_raffle_draw(
+                    AsyncMock(),
+                    {"user": {"id": "U_OWNER"}, "channel": {"id": "C_HERE"}},
+                    {"value": raffle_id},
+                    AsyncMock(),
+                    respond,
+                )
+                assert "picked <@U1> as the winner" in respond.call_args.kwargs["text"]
+                assert db.raffle(raffle_id)["winner"] == "U1"
+                updated_blocks = edit.call_args.kwargs["blocks"]
+                assert "Winner: <@U1>" in updated_blocks[2]["text"]["text"]
+                assert all(b["type"] != "actions" for b in updated_blocks)
+                # already drawn: entries refused
+                await spawn.on_raffle_enter(
+                    AsyncMock(), body2, {"value": raffle_id}, AsyncMock(), respond
+                )
+                assert "already been drawn" in respond.call_args.kwargs["text"]
+
+            db.add_ban("U_BANNED")
+            await spawn.on_raffle_enter(
+                AsyncMock(),
+                {"user": {"id": "U_BANNED"}, "channel": {"id": "C_HERE"}},
+                {"value": raffle_id},
+                AsyncMock(),
+                respond,
+            )
+
+        asyncio.run(run())
+        assert (
+            approvals.approval_reason("spawn_raffle", {"title": "x"})
+            == "spawn a raffle message"
+        )
+    finally:
+        runtime.db, runtime.settings = old_db, old_settings
+        db.close()
+
+
 def test_spawn_counter_add_increment_reset_and_permissions(tmp_path):
     db = _db(tmp_path)
     ctx = _ctx(db)

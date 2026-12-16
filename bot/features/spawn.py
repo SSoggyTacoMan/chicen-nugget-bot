@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import random
 import re
 import secrets
 from typing import Any
@@ -59,6 +60,8 @@ FORM_OPEN_ACTION = "spawn_form_open"
 FORM_MODAL_CALLBACK = "spawn_form_modal"
 COUNTER_ADD_ACTION = "spawn_counter_add"
 COUNTER_RESET_ACTION = "spawn_counter_reset"
+RAFFLE_ENTER_ACTION = "spawn_raffle_enter"
+RAFFLE_DRAW_ACTION = "spawn_raffle_draw"
 
 
 def register(app) -> None:
@@ -72,6 +75,8 @@ def register(app) -> None:
     app.view(FORM_MODAL_CALLBACK)(on_form_submit)
     app.action(COUNTER_ADD_ACTION)(on_counter_add)
     app.action(COUNTER_RESET_ACTION)(on_counter_reset)
+    app.action(RAFFLE_ENTER_ACTION)(on_raffle_enter)
+    app.action(RAFFLE_DRAW_ACTION)(on_raffle_draw)
     app.action(SIGNUP_JOIN_ACTION)(on_signup_join)
     app.action(SIGNUP_LEAVE_ACTION)(on_signup_leave)
     app.action(SIGNUP_CLOSE_ACTION)(on_signup_close)
@@ -591,6 +596,187 @@ async def on_group_leave(ack, body, action, client, respond) -> None:
         return
     result = await ensure_usergroup_not_member(runtime.user_client, group, user_id)
     await _reply(body, respond, client, group_leave_text(result))
+
+
+# --------------------------------------------------------------------- raffles
+def new_raffle_id(db) -> str:
+    for _ in range(10):
+        candidate = secrets.token_hex(3)
+        if db.raffle(candidate) is None:
+            return candidate
+    return secrets.token_hex(5)
+
+
+def create_raffle(
+    db,
+    *,
+    channel_id: str,
+    title: str,
+    description: str = "",
+    created_by: str = "",
+) -> str:
+    raffle_id = new_raffle_id(db)
+    db.create_raffle(raffle_id, channel_id, title, description, created_by)
+    return raffle_id
+
+
+def raffle_blocks(row: dict[str, Any], entries: list[str]) -> list[dict[str, Any]]:
+    title = escape_mrkdwn(str(row.get("title") or "raffle"))
+    description = escape_mrkdwn(str(row.get("description") or "")).strip()
+    head = f"*{title}*"
+    if description:
+        head += f"\n{description}"
+    winner = str(row.get("winner") or "").strip()
+    if entries:
+        shown = ", ".join(f"<@{user_id}>" for user_id in entries[:40])
+        if len(entries) > 40:
+            shown += f" and {len(entries) - 40} more"
+        roster = f"*{len(entries)} entr{'ies' if len(entries) != 1 else 'y'}*\n{shown}"
+    else:
+        roster = "*0 entries*\nno one has entered yet."
+    blocks: list[dict[str, Any]] = [
+        {"type": "section", "text": {"type": "mrkdwn", "text": head[:2900]}},
+        {"type": "section", "text": {"type": "mrkdwn", "text": roster[:2900]}},
+    ]
+    if winner:
+        blocks.append(
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": f":tada: *Winner: <@{winner}>*",
+                },
+            }
+        )
+    else:
+        blocks.append(
+            {
+                "type": "actions",
+                "elements": [
+                    {
+                        "type": "button",
+                        "text": {
+                            "type": "plain_text",
+                            "text": ":ticket: enter / leave",
+                            "emoji": True,
+                        },
+                        "style": "primary",
+                        "action_id": RAFFLE_ENTER_ACTION,
+                        "value": str(row["id"]),
+                    },
+                    {
+                        "type": "button",
+                        "text": {
+                            "type": "plain_text",
+                            "text": ":tada: pick winner",
+                            "emoji": True,
+                        },
+                        "action_id": RAFFLE_DRAW_ACTION,
+                        "value": str(row["id"]),
+                    },
+                ],
+            }
+        )
+    return blocks
+
+
+def raffle_message(db, raffle_id: str) -> tuple[str, list[dict[str, Any]]] | None:
+    row = db.raffle(raffle_id)
+    if row is None:
+        return None
+    text = f"raffle: {escape_mrkdwn(str(row.get('title') or raffle_id))}"
+    return text, raffle_blocks(row, db.raffle_entries(raffle_id))
+
+
+async def _refresh_raffle_for(client, body, raffle_id: str) -> None:
+    db = runtime.db
+    if db is None:
+        return
+    row = db.raffle(raffle_id)
+    if row is None:
+        return
+    channel = ((body or {}).get("channel") or {}).get("id") or row.get("channel_id")
+    ts = ((body or {}).get("message") or {}).get("ts") or row.get("message_ts")
+    if client is not None and channel and ts:
+        await update(
+            client,
+            str(channel),
+            str(ts),
+            f"raffle: {row.get('title') or ''}",
+            blocks=raffle_blocks(row, db.raffle_entries(raffle_id)),
+        )
+
+
+def _is_creator_or_admin(row: dict[str, Any], user_id: str) -> bool:
+    if row.get("created_by") == user_id:
+        return True
+    settings = runtime.settings
+    if user_id == getattr(settings, "owner_user_id", ""):
+        return True
+    try:
+        return bool(settings.is_admin(user_id))
+    except Exception:  # noqa: BLE001 - mock settings in tests
+        return False
+
+
+async def on_raffle_enter(ack, body, action, client, respond) -> None:
+    await ack()
+    user_id = (body.get("user") or {}).get("id")
+    raffle_id = str(action.get("value") or "").strip()
+    if not user_id or not raffle_id or runtime.db is None:
+        return
+    if is_banned(user_id):
+        return
+    row = runtime.db.raffle(raffle_id)
+    if row is None:
+        await _reply(body, respond, client, "that raffle is no longer available.")
+        return
+    result = runtime.db.toggle_raffle_entry(raffle_id, user_id)
+    title = escape_mrkdwn(str(row.get("title") or "the raffle"))
+    if result == "entered":
+        await _refresh_raffle_for(client, body, raffle_id)
+        await _reply(body, respond, client, f"you entered *{title}*!")
+    elif result == "left":
+        await _refresh_raffle_for(client, body, raffle_id)
+        await _reply(body, respond, client, f"you left *{title}*.")
+    elif result == "drawn":
+        await _reply(body, respond, client, "this raffle has already been drawn.")
+    else:
+        await _reply(body, respond, client, "that raffle is no longer available.")
+
+
+async def on_raffle_draw(ack, body, action, client, respond) -> None:
+    await ack()
+    user_id = (body.get("user") or {}).get("id")
+    raffle_id = str(action.get("value") or "").strip()
+    if not user_id or not raffle_id or runtime.db is None:
+        return
+    if is_banned(user_id):
+        return
+    row = runtime.db.raffle(raffle_id)
+    if row is None:
+        await _reply(body, respond, client, "that raffle is no longer available.")
+        return
+    if row.get("winner"):
+        await _reply(
+            body, respond, client, f"winner already picked: <@{row['winner']}>."
+        )
+        return
+    if not _is_creator_or_admin(row, user_id):
+        await _reply(
+            body, respond, client, "only the raffle creator or an admin can pick the winner."
+        )
+        return
+    entries = runtime.db.raffle_entries(raffle_id)
+    if not entries:
+        await _reply(body, respond, client, "no one has entered the raffle yet.")
+        return
+    winner = random.choice(entries)
+    if not runtime.db.set_raffle_winner(raffle_id, winner):
+        await _reply(body, respond, client, "this raffle has already been drawn.")
+        return
+    await _refresh_raffle_for(client, body, raffle_id)
+    await _reply(body, respond, client, f":tada: picked <@{winner}> as the winner!")
 
 
 # --------------------------------------------------------------- live counters
@@ -1590,6 +1776,8 @@ __all__ = [
     "FORM_MODAL_CALLBACK",
     "FORM_OPEN_ACTION",
     "GROUP_JOIN_ACTION",
+    "RAFFLE_DRAW_ACTION",
+    "RAFFLE_ENTER_ACTION",
     "GROUP_LEAVE_ACTION",
     "INFO_ACTION",
     "INVITE_ACTION",
@@ -1611,6 +1799,7 @@ __all__ = [
     "create_counter",
     "create_form",
     "create_info_button",
+    "create_raffle",
     "create_reminder_button",
     "create_shift_board",
     "create_signup",
@@ -1629,6 +1818,7 @@ __all__ = [
     "new_counter_id",
     "new_form_id",
     "new_info_id",
+    "new_raffle_id",
     "new_reminder_button_id",
     "new_shift_board_id",
     "new_signup_id",
@@ -1643,6 +1833,8 @@ __all__ = [
     "on_info_open",
     "on_invite_join",
     "on_link_ack",
+    "on_raffle_draw",
+    "on_raffle_enter",
     "on_reminder_set",
     "on_role_toggle",
     "on_shift_claim",
@@ -1650,6 +1842,8 @@ __all__ = [
     "on_signup_close",
     "on_signup_join",
     "on_signup_leave",
+    "raffle_blocks",
+    "raffle_message",
     "register",
     "reminder_button_blocks",
     "resolve_ping_group",

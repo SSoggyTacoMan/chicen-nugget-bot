@@ -237,6 +237,25 @@ CREATE TABLE IF NOT EXISTS spawn_counters (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS spawn_raffles (
+    id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL,
+    message_ts TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    winner TEXT,
+    drawn_at TEXT,
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS spawn_raffle_entries (
+    raffle_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (raffle_id, user_id)
+);
+
 CREATE TABLE IF NOT EXISTS spawn_reminder_buttons (
     id TEXT PRIMARY KEY,
     when_text TEXT NOT NULL,
@@ -1346,6 +1365,7 @@ class Database:
             ("spawn_signups", "spawn_signup_members", "signup_id"),
             ("spawn_checkins", "spawn_checkin_users", "checkin_id"),
             ("spawn_shift_boards", "spawn_shift_claims", "board_id"),
+            ("spawn_raffles", "spawn_raffle_entries", "raffle_id"),
         ):
             spawn_widgets += self._execute(
                 f"DELETE FROM {parent} WHERE created_at < ?", (threads_cutoff,)
@@ -2203,6 +2223,92 @@ class Database:
             "SELECT * FROM spawn_form_submissions WHERE form_id = ? "
             "ORDER BY id DESC LIMIT ?",
             (form_id, max(1, limit)),
+        )
+
+    # ------------------------------------------------------------ spawned raffles
+    def create_raffle(
+        self,
+        raffle_id: str,
+        channel_id: str,
+        title: str,
+        description: str,
+        created_by: str = "",
+    ) -> None:
+        self._write(
+            "INSERT INTO spawn_raffles (id, channel_id, title, description, "
+            "created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                raffle_id,
+                channel_id,
+                title[:200],
+                description[:1000],
+                (created_by or "")[:100],
+                iso(),
+            ),
+        )
+
+    def set_raffle_message(self, raffle_id: str, channel_id: str, ts: str) -> None:
+        self._write(
+            "UPDATE spawn_raffles SET channel_id = ?, message_ts = ? WHERE id = ?",
+            (channel_id, ts, raffle_id),
+        )
+
+    def raffle(self, raffle_id: str) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM spawn_raffles WHERE id = ?", (raffle_id,))
+
+    def delete_raffle(self, raffle_id: str) -> None:
+        self._execute_many(
+            [
+                ("DELETE FROM spawn_raffle_entries WHERE raffle_id = ?", (raffle_id,)),
+                ("DELETE FROM spawn_raffles WHERE id = ?", (raffle_id,)),
+            ]
+        )
+
+    def raffle_entries(self, raffle_id: str) -> list[str]:
+        rows = self._all(
+            "SELECT user_id FROM spawn_raffle_entries WHERE raffle_id = ? "
+            "ORDER BY created_at, rowid",
+            (raffle_id,),
+        )
+        return [str(row["user_id"]) for row in rows]
+
+    def toggle_raffle_entry(self, raffle_id: str, user_id: str) -> str:
+        with self._write_lock:
+            conn = self._connect()
+            row = conn.execute(
+                "SELECT winner FROM spawn_raffles WHERE id = ?", (raffle_id,)
+            ).fetchone()
+            if row is None:
+                return "missing"
+            if row["winner"]:
+                return "drawn"
+            existing = conn.execute(
+                "SELECT 1 FROM spawn_raffle_entries WHERE raffle_id = ? AND user_id = ?",
+                (raffle_id, user_id),
+            ).fetchone()
+            if existing is not None:
+                conn.execute(
+                    "DELETE FROM spawn_raffle_entries WHERE raffle_id = ? AND user_id = ?",
+                    (raffle_id, user_id),
+                )
+                conn.commit()
+                return "left"
+            conn.execute(
+                "INSERT INTO spawn_raffle_entries (raffle_id, user_id, created_at) "
+                "VALUES (?, ?, ?)",
+                (raffle_id, user_id, iso()),
+            )
+            conn.commit()
+            return "entered"
+
+    def set_raffle_winner(self, raffle_id: str, winner: str) -> bool:
+        return (
+            self._execute(
+                "UPDATE spawn_raffles SET winner = ?, drawn_at = ? "
+                "WHERE id = ? AND winner IS NULL",
+                (winner, iso(), raffle_id),
+            )
+            > 0
         )
 
     # ----------------------------------------------------------- spawned counters
