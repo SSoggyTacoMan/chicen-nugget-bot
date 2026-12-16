@@ -45,6 +45,7 @@ GROUP_JOIN_ACTION = "spawn_group_join"
 GROUP_LEAVE_ACTION = "spawn_group_leave"
 SIGNUP_JOIN_ACTION = "spawn_signup_join"
 SIGNUP_LEAVE_ACTION = "spawn_signup_leave"
+SIGNUP_CLOSE_ACTION = "spawn_signup_close"
 CHECKIN_ACTION = "spawn_checkin_toggle"
 LINK_ACTION = "spawn_link_open"
 INFO_ACTION = "spawn_info_open"
@@ -69,6 +70,7 @@ def register(app) -> None:
     app.view(FORM_MODAL_CALLBACK)(on_form_submit)
     app.action(SIGNUP_JOIN_ACTION)(on_signup_join)
     app.action(SIGNUP_LEAVE_ACTION)(on_signup_leave)
+    app.action(SIGNUP_CLOSE_ACTION)(on_signup_close)
     app.action(CHECKIN_ACTION)(on_checkin_toggle)
     app.action(LINK_ACTION)(on_link_ack)
     app.action(INFO_ACTION)(on_info_open)
@@ -1152,39 +1154,50 @@ def create_signup(
 def _signup_blocks(row: dict[str, Any], members: list[str]) -> list[dict[str, Any]]:
     title = escape_mrkdwn(str(row.get("title") or "sign up"))
     description = escape_mrkdwn(str(row.get("description") or "")).strip()
+    closed = bool(row.get("closed"))
     head = f"*{title}*"
     if description:
         head += f"\n{description}"
     capacity = row.get("capacity")
     capacity_text = f"/{capacity}" if capacity else ""
+    closed_note = " · closed" if closed else ""
     if members:
         shown = ", ".join(f"<@{user_id}>" for user_id in members[:40])
         if len(members) > 40:
             shown += f" and {len(members) - 40} more"
-        roster = f"*{len(members)}{capacity_text} signed up*\n{shown}"
+        roster = f"*{len(members)}{capacity_text} signed up{closed_note}*\n{shown}"
     else:
         roster = (
-            f"*0{capacity_text} signed up*\nno one yet - be first!"
+            f"*0{capacity_text} signed up{closed_note}*\nno one yet - be first!"
             if capacity
-            else "*0 signed up*\nno one yet - be first!"
+            else f"*0 signed up{closed_note}*\nno one yet - be first!"
         )
     buttons: list[dict[str, Any]] = []
-    if capacity is None or len(members) < int(capacity):
+    if not closed:
+        if capacity is None or len(members) < int(capacity):
+            buttons.append(
+                {
+                    "type": "button",
+                    "text": {"type": "plain_text", "text": "sign me up", "emoji": True},
+                    "style": "primary",
+                    "action_id": SIGNUP_JOIN_ACTION,
+                    "value": str(row["id"]),
+                }
+            )
+        if members:
+            buttons.append(
+                {
+                    "type": "button",
+                    "text": {"type": "plain_text", "text": "leave", "emoji": True},
+                    "action_id": SIGNUP_LEAVE_ACTION,
+                    "value": str(row["id"]),
+                }
+            )
         buttons.append(
             {
                 "type": "button",
-                "text": {"type": "plain_text", "text": "sign me up", "emoji": True},
-                "style": "primary",
-                "action_id": SIGNUP_JOIN_ACTION,
-                "value": str(row["id"]),
-            }
-        )
-    if members:
-        buttons.append(
-            {
-                "type": "button",
-                "text": {"type": "plain_text", "text": "leave", "emoji": True},
-                "action_id": SIGNUP_LEAVE_ACTION,
+                "text": {"type": "plain_text", "text": "close signup"},
+                "action_id": SIGNUP_CLOSE_ACTION,
                 "value": str(row["id"]),
             }
         )
@@ -1239,6 +1252,9 @@ async def on_signup_join(ack, body, action, client, respond) -> None:
     if row is None:
         await _reply(body, respond, client, "that signup is no longer available.")
         return
+    if row.get("closed"):
+        await _reply(body, respond, client, "that signup is closed.")
+        return
     result = runtime.db.join_signup(signup_id, user_id)
     title = escape_mrkdwn(str(row.get("title") or "the signup"))
     if result == "added":
@@ -1264,6 +1280,9 @@ async def on_signup_leave(ack, body, action, client, respond) -> None:
     if row is None:
         await _reply(body, respond, client, "that signup is no longer available.")
         return
+    if row.get("closed"):
+        await _reply(body, respond, client, "that signup is closed.")
+        return
     result = runtime.db.leave_signup(signup_id, user_id)
     title = escape_mrkdwn(str(row.get("title") or "the signup"))
     if result == "removed":
@@ -1271,6 +1290,39 @@ async def on_signup_leave(ack, body, action, client, respond) -> None:
         await _reply(body, respond, client, f"removed you from *{title}*.")
     else:
         await _reply(body, respond, client, f"you weren't signed up for *{title}*.")
+
+
+async def on_signup_close(ack, body, action, client, respond) -> None:
+    await ack()
+    user_id = (body.get("user") or {}).get("id")
+    signup_id = str(action.get("value") or "").strip()
+    if not user_id or not signup_id or runtime.db is None:
+        return
+    if is_banned(user_id):
+        return
+    row = runtime.db.signup(signup_id)
+    if row is None:
+        await _reply(body, respond, client, "that signup is no longer available.")
+        return
+    if row.get("closed"):
+        await _reply(body, respond, client, "that signup is already closed.")
+        return
+    settings = runtime.settings
+    is_admin = False
+    try:
+        is_admin = bool(settings.is_admin(user_id))
+    except Exception:  # noqa: BLE001 - mock settings in tests
+        is_admin = False
+    is_staff = user_id == getattr(settings, "owner_user_id", "") or is_admin
+    if row.get("created_by") != user_id and not is_staff:
+        await _reply(
+            body, respond, client, "only the signup creator or an admin can close it."
+        )
+        return
+    runtime.db.close_signup(signup_id)
+    await _refresh_signup_for(client, body, signup_id)
+    title = escape_mrkdwn(str(row.get("title") or "the signup"))
+    await _reply(body, respond, client, f"closed *{title}*.")
 
 
 # --------------------------------------------------------------- check-in boards
@@ -1398,6 +1450,7 @@ __all__ = [
     "ROLE_TOGGLE_ACTION",
     "SHIFT_CLAIM_ACTION",
     "SHIFT_LEAVE_ACTION",
+    "SIGNUP_CLOSE_ACTION",
     "SIGNUP_JOIN_ACTION",
     "SIGNUP_LEAVE_ACTION",
     "checkin_message",
@@ -1440,6 +1493,7 @@ __all__ = [
     "on_role_toggle",
     "on_shift_claim",
     "on_shift_leave",
+    "on_signup_close",
     "on_signup_join",
     "on_signup_leave",
     "register",

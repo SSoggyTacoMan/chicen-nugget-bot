@@ -694,6 +694,60 @@ def test_spawn_claim_button_and_toggle_handler(tmp_path):
         db.close()
 
 
+def test_signup_close_button_permissions_and_closed_state(tmp_path):
+    db = _db(tmp_path)
+    signup_id = spawn.create_signup(
+        db, channel_id="C1", title="Game night", created_by="U_OWNER"
+    )
+    db.set_signup_message(signup_id, "C1", "7.7")
+    old_db, old_settings = runtime.db, runtime.settings
+    runtime.db = db
+    runtime.settings = SimpleNamespace(
+        owner_user_id="U_OWNER", is_admin=lambda user: user == "U_ADMIN"
+    )
+    try:
+        async def run():
+            respond = AsyncMock()
+            ack = AsyncMock()
+            body = {"user": {"id": "U_RANDOM"}, "channel": {"id": "C1"}, "message": {"ts": "7.7"}}
+            with patch("bot.features.spawn.update", AsyncMock(return_value=True)) as edit:
+                await spawn.on_signup_close(
+                    ack, body, {"value": signup_id}, AsyncMock(), respond
+                )
+                assert "only the signup creator or an admin" in respond.call_args.kwargs["text"]
+                assert db.signup(signup_id)["closed"] == 0
+                body_owner = {**body, "user": {"id": "U_OWNER"}}
+                await spawn.on_signup_close(
+                    ack, body_owner, {"value": signup_id}, AsyncMock(), respond
+                )
+                assert "closed *Game night*" in respond.call_args.kwargs["text"]
+                assert db.signup(signup_id)["closed"] == 1
+                blocks = edit.call_args.kwargs["blocks"]
+                assert "closed" in blocks[1]["text"]["text"]
+                assert len(blocks) == 2  # no buttons after closing
+                # joining after close is refused
+                await spawn.on_signup_join(
+                    ack, body_owner, {"value": signup_id}, AsyncMock(), respond
+                )
+                assert "that signup is closed" in respond.call_args.kwargs["text"]
+                assert db.signup_members(signup_id) == []
+
+            # open board shows a close button
+            signup2 = spawn.create_signup(db, channel_id="C1", title="Open", created_by="U1")
+            _, blocks = spawn.signup_message(db, signup2)
+            assert any(
+                el["action_id"] == spawn.SIGNUP_CLOSE_ACTION
+                for block in blocks
+                if block["type"] == "actions"
+                for el in block["elements"]
+            )
+
+        asyncio.run(run())
+    finally:
+        runtime.db, runtime.settings = old_db, old_settings
+        db.close()
+
+
 def test_spawn_shift_board_and_claim_handlers(tmp_path):
     db = _db(tmp_path)
     ctx = _ctx(db)

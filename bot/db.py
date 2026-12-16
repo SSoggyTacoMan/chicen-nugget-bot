@@ -141,6 +141,7 @@ CREATE TABLE IF NOT EXISTS spawn_signups (
     title TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     capacity INTEGER,
+    closed INTEGER NOT NULL DEFAULT 0,
     created_by TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
@@ -739,6 +740,14 @@ class Database:
             if "owner" not in thread_columns:
                 conn.execute(
                     "ALTER TABLE bot_threads ADD COLUMN owner TEXT NOT NULL DEFAULT 'bot'"
+                )
+            signup_columns = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(spawn_signups)").fetchall()
+            }
+            if "closed" not in signup_columns:
+                conn.execute(
+                    "ALTER TABLE spawn_signups ADD COLUMN closed INTEGER NOT NULL DEFAULT 0"
                 )
             self._encrypt_existing_secrets(conn)
             conn.commit()
@@ -1805,6 +1814,14 @@ class Database:
 
     def signup(self, signup_id: str) -> dict[str, Any] | None:
         return self._one("SELECT * FROM spawn_signups WHERE id = ?", (signup_id,))
+
+    def close_signup(self, signup_id: str) -> bool:
+        return (
+            self._execute(
+                "UPDATE spawn_signups SET closed = 1 WHERE id = ?", (signup_id,)
+            )
+            > 0
+        )
 
     def delete_signup(self, signup_id: str) -> None:
         self._execute_many(

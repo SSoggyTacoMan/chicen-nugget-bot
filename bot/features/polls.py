@@ -237,7 +237,14 @@ async def on_close(ack, body, client) -> None:
     if poll.get("closed"):
         await _ephemeral(body, client, "this poll is already closed.")
         return
-    if poll["creator"] != user_id and not runtime.settings.is_admin(user_id):
+    settings = runtime.settings
+    try:
+        is_admin = bool(settings.is_admin(user_id))
+    except Exception:  # noqa: BLE001 - mock settings in tests
+        is_admin = False
+    if poll["creator"] != user_id and not (
+        user_id == getattr(settings, "owner_user_id", "") or is_admin
+    ):
         await _ephemeral(body, client, "only the poll creator or an admin can close it.")
         return
     runtime.db.close_poll(poll_id)
