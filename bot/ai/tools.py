@@ -5019,12 +5019,28 @@ class Toolbox:
             declared = 0
         if declared > limit:
             raise ValueError("that image is too large to edit (max 8MB)")
-        token = str(getattr(ctx.settings, "slack_bot_token", "") or "")
-        if not token:
-            token = str(getattr(ctx.client, "token", "") or "")
         cookie = getattr(ctx.settings, "slack_user_cookie", None) or getattr(
             ctx.settings, "slack_web_cookie", None
         )
+        tokens: list[str] = []
+        for client in (
+            ctx.client,
+            ctx.bot_client,
+            ctx.user_client,
+        ):
+            raw_token = getattr(client, "token", None)
+            if isinstance(raw_token, str) and raw_token and raw_token not in tokens:
+                tokens.append(raw_token)
+        configured = str(getattr(ctx.settings, "slack_bot_token", "") or "")
+        if configured and configured not in tokens:
+            tokens.insert(0, configured)
+        auth_attempts: list[dict[str, str]] = []
+        for token in tokens:
+            for headers in _slack_file_auth(token, cookie):
+                if headers not in auth_attempts:
+                    auth_attempts.append(headers)
+        if not tokens and cookie:
+            auth_attempts = _slack_file_auth(None, cookie)
         last_error = ""
         label = str(file.get("name") or "that Slack image")
         async with httpx.AsyncClient(
@@ -5032,7 +5048,7 @@ class Toolbox:
             follow_redirects=True,
             event_hooks={"request": [slack_host_filter]},
         ) as http:
-            for headers in _slack_file_auth(token, cookie):
+            for headers in auth_attempts:
                 try:
                     status, content, _ = await _download_capped(
                         http, url, limit, headers=headers
@@ -5217,6 +5233,7 @@ class Toolbox:
                 cursor: str | None = None
                 seen_cursors: set[str] = set()
                 scanned = 0
+                best_ts = float("-inf")
                 while scanned < 2000:
                     kwargs: dict[str, Any] = {
                         "channel": channel,
@@ -5238,15 +5255,17 @@ class Toolbox:
                         else []
                     )
                     scanned += len(messages)
-                    for message in reversed(messages):
+                    for message in messages:
+                        try:
+                            message_ts = float(message.get("ts") or 0)
+                        except (TypeError, ValueError):
+                            message_ts = 0.0
                         found = self._image_files_on_message(
                             message, allow_svg=allow_svg
                         )
-                        if found:
+                        if found and message_ts >= best_ts:
                             files = found
-                            break
-                    if files:
-                        break
+                            best_ts = message_ts
                     next_cursor = ((result.get("response_metadata") or {}).get("next_cursor")) if hasattr(result, "get") else None
                     if not next_cursor or next_cursor in seen_cursors:
                         break

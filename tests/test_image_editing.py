@@ -551,3 +551,60 @@ def test_generate_image_paginates_thread_replies_for_attached_image():
     assert ctx.client.conversations_replies.await_count == 2
     assert ctx.client.conversations_replies.await_args_list[1].kwargs["cursor"] == "page2"
     assert calls[0][2] == [(image, "image/png")]
+
+
+def test_generate_image_attached_pagination_prefers_newest_image_across_pages():
+    old_image = _png(size=(8, 8), color=(1, 0, 0, 255))
+    new_image = _png(size=(8, 8), color=(0, 1, 0, 255))
+    ctx = _ctx(message_ts="2.0", thread_ts="1.0")
+    ctx.client.conversations_history = AsyncMock(
+        side_effect=lambda **kwargs: {
+            "messages": [{"ts": kwargs.get("latest"), "text": "no image here"}]
+        }
+    )
+    ctx.client.conversations_replies = AsyncMock(
+        side_effect=[
+            {
+                "messages": [
+                    {
+                        "ts": "1.2",
+                        "files": [
+                            {
+                                "id": "FOLD",
+                                "name": "old.png",
+                                "mimetype": "image/png",
+                                "size": len(old_image),
+                                "url_private_download": (
+                                    "https://files.slack.com/files-pri/T1-FOLD/download/old.png"
+                                ),
+                            }
+                        ],
+                    }
+                ],
+                "response_metadata": {"next_cursor": "page2"},
+            },
+            {
+                "messages": [
+                    {
+                        "ts": "1.5",
+                        "files": [
+                            {
+                                "id": "FNEW",
+                                "name": "new.png",
+                                "mimetype": "image/png",
+                                "size": len(new_image),
+                                "url_private_download": (
+                                    "https://files.slack.com/files-pri/T1-FNEW/download/new.png"
+                                ),
+                            }
+                        ],
+                    }
+                ]
+            },
+        ]
+    )
+    download = AsyncMock(return_value=(200, new_image, {}))
+    with patch("bot.ai.tools._download_capped", new=download):
+        box = Toolbox(ctx.settings)
+        asyncio.run(box._reference_from_attached(ctx))
+    assert download.call_args.args[1].endswith("/new.png")

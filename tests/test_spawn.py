@@ -2187,3 +2187,54 @@ def test_spawn_poll_supports_ten_options(tmp_path):
     finally:
         runtime.db = old_db
         db.close()
+
+
+def test_form_delivery_migration_backfills_existing_rows(tmp_path):
+    import sqlite3
+
+    from bot.db import Database
+
+    path = tmp_path / "old_forms.db"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE spawn_form_submissions ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, form_id TEXT NOT NULL, "
+        "user_id TEXT NOT NULL DEFAULT '', answers_json TEXT NOT NULL DEFAULT '[]', "
+        "summary TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)"
+    )
+    conn.execute(
+        "INSERT INTO spawn_form_submissions (form_id, user_id, answers_json, summary, created_at) "
+        "VALUES ('old-form', 'U1', '[]', 'summary', '2026-01-01T00:00:00+00:00')"
+    )
+    conn.commit()
+    conn.close()
+    db = Database(str(path))
+    db.init()
+    try:
+        rows = db.form_submissions("old-form")
+        assert len(rows) == 1
+        assert rows[0]["delivered"] == 1
+        assert db.pending_form_deliveries() == []
+    finally:
+        db.close()
+
+
+def test_refresh_queue_rotates_fairly_and_expires(tmp_path):
+    db = _db(tmp_path)
+    try:
+        for item in ("a", "b", "c"):
+            db.queue_refresh("signup", item)
+        db.record_refresh_failure("signup", "a")
+        assert [row["item_id"] for row in db.queued_refreshes("signup")] == [
+            "b",
+            "c",
+            "a",
+        ]
+        for _ in range(9):
+            db.record_refresh_failure("signup", "a")
+        assert [row["item_id"] for row in db.queued_refreshes("signup")] == [
+            "b",
+            "c",
+        ]
+    finally:
+        db.close()

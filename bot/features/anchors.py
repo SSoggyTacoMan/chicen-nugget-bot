@@ -104,7 +104,7 @@ async def _remove_message(
     channel = str(anchor.get("channel_id") or "")
     ts = str(anchor.get("message_ts") or "")
     if not channel or not ts:
-        return False, "the anchor has no stored message reference"
+        return True, "already_missing"
     try:
         await client.chat_delete(channel=channel, ts=ts)
     except Exception as exc:  # noqa: BLE001
@@ -252,6 +252,34 @@ async def _update_review(
         await update(client, channel, ts, text)
 
 
+async def _apply_under_lock(
+    client: Any, proposal_id: int, *, applied_by: str
+) -> tuple[bool, str]:
+    db = runtime.db
+    if db is None:
+        return False, "the database isn't ready."
+    fresh = db.anchor_proposal(int(proposal_id))
+    if fresh is None or fresh.get("status") != "pending":
+        return False, "that proposal is no longer pending."
+    if _expired(fresh):
+        db.decide_anchor_proposal(int(proposal_id), "expired", applied_by)
+        await _update_review(
+            client, fresh, "this proposal expired and was not applied."
+        )
+        return False, "that proposal expired."
+    required = _required(db)
+    count = db.anchor_approval_count(int(proposal_id))
+    if count < required:
+        return False, f"{count}/{required} approvals so far."
+    ok, message = await _apply(client, fresh, applied_by=applied_by)
+    if ok:
+        db.finish_anchor_applied(int(proposal_id), applied_by)
+        await _update_review(
+            client, fresh, f"applied by <@{applied_by}>. {message}"
+        )
+    return ok, message
+
+
 async def _apply_if_ready(
     client: Any, proposal: dict[str, Any], *, applied_by: str
 ) -> tuple[bool, str]:
@@ -264,20 +292,7 @@ async def _apply_if_ready(
     _prune_tracking()
     lock = _apply_locks.setdefault(proposal_id, asyncio.Lock())
     async with lock:
-        fresh = db.anchor_proposal(proposal_id)
-        if fresh is None or fresh.get("status") != "pending":
-            return False, "that proposal is no longer pending."
-        required = _required(db)
-        count = db.anchor_approval_count(proposal_id)
-        if count < required:
-            return False, f"{count}/{required} approvals so far."
-        ok, message = await _apply(client, fresh, applied_by=applied_by)
-        if ok:
-            db.decide_anchor_proposal(proposal_id, "applied", applied_by)
-            await _update_review(
-                client, fresh, f"applied by <@{applied_by}>. {message}"
-            )
-        return ok, message
+        return await _apply_under_lock(client, proposal_id, applied_by=applied_by)
 
 
 async def deny_proposal(
@@ -313,22 +328,25 @@ async def approve_proposal(
     db = runtime.db
     if db is None:
         return False, "the database isn't ready."
-    proposal = db.anchor_proposal(int(proposal_id))
-    if proposal is None or proposal.get("status") != "pending":
-        return False, "that proposal is not pending."
-    if _expired(proposal):
-        db.decide_anchor_proposal(int(proposal_id), "expired", user_id)
-        await _update_review(client, proposal, "this proposal expired and was not applied.")
-        return False, "that proposal expired."
-    added = db.approve_anchor_proposal(int(proposal_id), user_id)
-    proposal = db.anchor_proposal(int(proposal_id)) or proposal
-    if not added:
-        count = db.anchor_approval_count(int(proposal_id))
-        required = _required(db)
-        if count < required:
-            return False, f"you already approved #{proposal_id} ({count}/{required})."
-        return await _apply_if_ready(client, proposal, applied_by=user_id)
-    return await _apply_if_ready(client, proposal, applied_by=user_id)
+    _prune_tracking()
+    lock = _apply_locks.setdefault(int(proposal_id), asyncio.Lock())
+    async with lock:
+        proposal = db.anchor_proposal(int(proposal_id))
+        if proposal is None or proposal.get("status") != "pending":
+            return False, "that proposal is not pending."
+        if _expired(proposal):
+            db.decide_anchor_proposal(int(proposal_id), "expired", user_id)
+            await _update_review(
+                client, proposal, "this proposal expired and was not applied."
+            )
+            return False, "that proposal expired."
+        added = db.approve_anchor_proposal(int(proposal_id), user_id)
+        if not added:
+            count = db.anchor_approval_count(int(proposal_id))
+            required = _required(db)
+            if count < required:
+                return False, f"you already approved #{proposal_id} ({count}/{required})."
+        return await _apply_under_lock(client, int(proposal_id), applied_by=user_id)
 
 
 async def cmd_anchor(ack, command, client) -> None:
@@ -607,9 +625,12 @@ async def _button(body: dict[str, Any], client: Any, *, approve: bool) -> None:
         return
     ok, message = await approve_proposal(client, proposal_id, user_id)
     if not ok:
-        if "already approved" in message:
+        if "already approved" in message or message in {
+            "that proposal is not pending.",
+            "that proposal expired.",
+        }:
             await post_ephemeral(client, channel, user_id, message)
-        elif message != "that proposal expired.":
+        else:
             fresh = db.anchor_proposal(proposal_id) or {}
             if fresh:
                 await _update_review(client, fresh, message)

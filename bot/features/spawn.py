@@ -1202,15 +1202,17 @@ async def on_form_submit(ack, body, view, client) -> None:
     anonymous = bool(row.get("anonymous"))
     stored_user = "" if anonymous else user_id
     header, blocks = _form_response_blocks(row, answers, stored_user)
-    submission_id = db.add_form_submission(form_id, stored_user, answers, header)
     destination = str(row.get("destination_channel_id") or row.get("channel_id") or "")
     delivered = False
     if destination:
         posted = await post(client, destination, header, blocks=blocks)
         delivered = posted is not None
-    if delivered:
-        db.mark_form_delivered(submission_id)
-    else:
+    # Insert after the Slack call so an overlapping scheduler retry can't pick
+    # up an in-flight submission and post it twice.
+    submission_id = db.add_form_submission(
+        form_id, stored_user, answers, header, delivered=delivered
+    )
+    if not delivered:
         db.record_form_delivery_failure(submission_id)
     source = str(row.get("channel_id") or "")
     if delivered:
@@ -1218,7 +1220,7 @@ async def on_form_submit(ack, body, view, client) -> None:
     else:
         message = (
             f"your response was saved, but i couldn't post it to "
-            f"<#{destination}> yet - it will retry automatically."
+            f"<#{destination}> yet - it will retry automatically in the background."
         )
     await post_ephemeral(
         client,
@@ -1879,6 +1881,8 @@ async def _retry_queued_signups(client) -> None:
             continue
         if await _refresh_signup_message(client, signup_id):
             db.clear_refresh("signup", signup_id)
+        else:
+            db.record_refresh_failure("signup", signup_id)
 
 
 async def close_expired_signups(client=None) -> int:

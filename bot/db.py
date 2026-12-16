@@ -202,6 +202,7 @@ CREATE TABLE IF NOT EXISTS spawn_refresh_queue (
     kind TEXT NOT NULL,
     item_id TEXT NOT NULL,
     created_at TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (kind, item_id)
 );
 
@@ -811,12 +812,27 @@ class Database:
                 ).fetchall()
             }
             if "delivered" not in form_submission_columns:
+                # Existing rows were already handled when they were created;
+                # backfill them as delivered so retries don't re-post history.
                 conn.execute(
-                    "ALTER TABLE spawn_form_submissions ADD COLUMN delivered INTEGER NOT NULL DEFAULT 0"
+                    "ALTER TABLE spawn_form_submissions ADD COLUMN delivered INTEGER NOT NULL DEFAULT 1"
+                )
+                conn.execute(
+                    "UPDATE spawn_form_submissions SET delivered = 1"
                 )
             if "delivery_attempts" not in form_submission_columns:
                 conn.execute(
                     "ALTER TABLE spawn_form_submissions ADD COLUMN delivery_attempts INTEGER NOT NULL DEFAULT 0"
+                )
+            refresh_columns = {
+                row["name"]
+                for row in conn.execute(
+                    "PRAGMA table_info(spawn_refresh_queue)"
+                ).fetchall()
+            }
+            if refresh_columns and "attempts" not in refresh_columns:
+                conn.execute(
+                    "ALTER TABLE spawn_refresh_queue ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0"
                 )
             self._encrypt_existing_secrets(conn)
             conn.commit()
@@ -2087,10 +2103,39 @@ class Database:
             (kind[:40], str(item_id)[:100]),
         )
 
+    def record_refresh_failure(self, kind: str, item_id: str) -> int:
+        """Increment a queued refresh's failures and drop it after 10 tries."""
+        key_kind = kind[:40]
+        key_id = str(item_id)[:100]
+        with self._write_lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "UPDATE spawn_refresh_queue SET attempts = attempts + 1 "
+                    "WHERE kind = ? AND item_id = ?",
+                    (key_kind, key_id),
+                )
+                row = conn.execute(
+                    "SELECT attempts FROM spawn_refresh_queue "
+                    "WHERE kind = ? AND item_id = ?",
+                    (key_kind, key_id),
+                ).fetchone()
+                attempts = int(row["attempts"] or 0) if row else 0
+                if attempts >= 10:
+                    conn.execute(
+                        "DELETE FROM spawn_refresh_queue WHERE kind = ? AND item_id = ?",
+                        (key_kind, key_id),
+                    )
+                conn.commit()
+                return attempts
+            except Exception:
+                conn.rollback()
+                raise
+
     def queued_refreshes(self, kind: str, limit: int = 50) -> list[dict[str, Any]]:
         return self._all(
-            "SELECT kind, item_id FROM spawn_refresh_queue WHERE kind = ? "
-            "ORDER BY created_at, rowid LIMIT ?",
+            "SELECT kind, item_id, attempts FROM spawn_refresh_queue WHERE kind = ? "
+            "ORDER BY attempts ASC, created_at, rowid LIMIT ?",
             (kind[:40], max(1, limit)),
         )
 
@@ -2432,7 +2477,7 @@ class Database:
     def pending_form_deliveries(self, limit: int = 20) -> list[dict[str, Any]]:
         return self._all(
             "SELECT * FROM spawn_form_submissions WHERE delivered = 0 "
-            "AND delivery_attempts < 10 ORDER BY id LIMIT ?",
+            "AND delivery_attempts < 40 ORDER BY id LIMIT ?",
             (max(1, limit),),
         )
 
@@ -3358,6 +3403,17 @@ class Database:
             "UPDATE anchor_proposals SET status = ?, decided_at = ?, decided_by = ? "
             "WHERE id = ? AND status = 'pending'",
             (status, iso(), decided_by or "", proposal_id),
+        )
+
+    def finish_anchor_applied(self, proposal_id: int, applied_by: str = "") -> bool:
+        """Mark an applied proposal, even if expiry raced the Slack post."""
+        return (
+            self._execute(
+                "UPDATE anchor_proposals SET status = 'applied', decided_at = ?, "
+                "decided_by = ? WHERE id = ? AND status IN ('pending', 'expired')",
+                (iso(), applied_by or "", proposal_id),
+            )
+            > 0
         )
 
     # --------------------------------------------------------------- snippets

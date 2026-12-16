@@ -323,3 +323,28 @@ def test_deny_helper_rechecks_status_under_lock(tmp_path):
             _reset()
 
     asyncio.run(main())
+
+
+def test_anchor_without_stored_message_reference_can_be_removed(tmp_path):
+    async def main():
+        _reset()
+        db = _db(tmp_path)
+        settings = _settings()
+        client = _client()
+        old = (runtime.db, runtime.settings)
+        runtime.db, runtime.settings = db, settings
+        try:
+            db.upsert_anchor("C1", "legacy", updated_by="U1")
+            ok, status = await anchors._remove_message(client, db.anchor("C1"))
+            assert ok is True and status == "already_missing"
+            await anchors.cmd_anchor(
+                AsyncMock(),
+                {"user_id": "U_ADMIN", "channel_id": "C_ADMIN", "text": "remove <#C1>"},
+                client,
+            )
+            assert db.anchor("C1") is None
+        finally:
+            runtime.db, runtime.settings = old
+            _reset()
+
+    asyncio.run(main())
