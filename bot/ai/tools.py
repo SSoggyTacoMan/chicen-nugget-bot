@@ -2237,26 +2237,26 @@ class Toolbox:
             ),
             tool(
                 "manage_bookmarks",
-                "Manage channel bookmarks: list, add a link bookmark to a channel, or remove one by id/title. e.g. 'add a bookmark here for the handbook'. Owner/admin only; changes ask for approval and the app needs the bookmarks scopes (reinstall after adding them).",
+                "Manage channel bookmarks: list, add a link bookmark to a channel, edit one by id/title, or remove one. e.g. 'add a bookmark here for the handbook' or 'rename that bookmark'. Owner/admin only; changes ask for approval and the app needs the bookmarks scopes (reinstall after adding them).",
                 {
                     "action": {
                         "type": "string",
-                        "enum": ["list", "add", "remove"],
+                        "enum": ["list", "add", "edit", "remove"],
                         "description": "Action to perform.",
                     },
                     "channel": {
                         "type": "string",
                         "description": "Channel id, #name, or 'here' (default: this channel).",
                     },
-                    "title": {"type": "string", "description": "Bookmark title for add."},
-                    "link": {"type": "string", "description": "http(s) URL for add."},
+                    "title": {"type": "string", "description": "Bookmark title for add or edit."},
+                    "link": {"type": "string", "description": "http(s) URL for add or edit."},
                     "emoji": {
                         "type": "string",
-                        "description": "Optional emoji shortcode for add, e.g. :link: or :books:.",
+                        "description": "Optional emoji shortcode for add or edit, e.g. :link: or :books:.",
                     },
                     "bookmark_id": {
                         "type": "string",
-                        "description": "Bookmark id (or exact title) to remove.",
+                        "description": "Bookmark id (or exact title) to edit or remove.",
                     },
                 },
                 ["action"],
@@ -6021,8 +6021,8 @@ class Toolbox:
         if not _need_owner(ctx):
             return _error("only the owner/admin can manage bookmarks")
         action = str(args.get("action") or "list").strip().lower()
-        if action not in {"list", "add", "remove"}:
-            return _error("action must be list, add, or remove")
+        if action not in {"list", "add", "edit", "remove"}:
+            return _error("action must be list, add, edit, or remove")
         raw_channel = str(args.get("channel") or "here").strip()
         channel_id = await self._resolve_channel(ctx, raw_channel)
         if not channel_id:
@@ -6104,6 +6104,47 @@ class Toolbox:
             ).strip().lower() == raw_bookmark.lower():
                 bookmark_id = str(item.get("id") or raw_bookmark)
                 break
+        if action == "edit":
+            fields: dict[str, Any] = {}
+            title = str(args.get("title") or "").strip()
+            if title:
+                if len(title) > 100:
+                    return _error("bookmark title is too long (max 100)")
+                fields["title"] = title
+            link = str(args.get("link") or "").strip()
+            if link:
+                if len(link) > 2000:
+                    return _error("bookmark link is too long (max 2000)")
+                url_error = check_http_url(link)
+                if url_error:
+                    return _error(f"invalid bookmark link: {url_error}")
+                fields["link"] = link
+            emoji = str(args.get("emoji") or "").strip()
+            if emoji:
+                emoji = emoji.strip(":")
+                if emoji:
+                    fields["emoji"] = f":{emoji}:"
+            if not fields:
+                return _error("provide title, link, or emoji to edit")
+            try:
+                await client.bookmarks_edit(
+                    channel_id=channel_id, bookmark_id=bookmark_id, **fields
+                )
+            except Exception as exc:  # noqa: BLE001
+                code = error_code(exc)
+                if code == "missing_scope":
+                    return _error(
+                        "the app is missing the `bookmarks:write` scope; reinstall "
+                        "it from the manifest and try again"
+                    )
+                if code in {"bookmark_not_found", "not_found"}:
+                    return _error(
+                        f"no bookmark matching {raw_bookmark!r} in <#{channel_id}>"
+                    )
+                return _error(
+                    f"could not edit the bookmark: {redact_error(code, 120)}"
+                )
+            return f"updated bookmark {escape_mrkdwn(raw_bookmark)!r} in <#{channel_id}>."
         try:
             await client.bookmarks_remove(
                 channel_id=channel_id, bookmark_id=bookmark_id

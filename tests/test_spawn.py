@@ -887,6 +887,29 @@ def test_manage_bookmarks_list_add_remove(tmp_path):
                 emoji=":books:",
             )
             # title resolves to its id
+            edited = await box.execute(
+                "manage_bookmarks",
+                {
+                    "action": "edit",
+                    "bookmark_id": "handbook",
+                    "title": "Team handbook",
+                    "emoji": ":books:",
+                },
+                ctx,
+            )
+            assert "updated bookmark 'handbook'" in edited
+            client.bookmarks_edit.assert_awaited_once_with(
+                channel_id="C_HERE",
+                bookmark_id="Bk1",
+                title="Team handbook",
+                emoji=":books:",
+            )
+            bad_edit = await box.execute(
+                "manage_bookmarks",
+                {"action": "edit", "bookmark_id": "handbook", "link": "ftp://x"},
+                ctx,
+            )
+            assert "invalid bookmark link" in bad_edit
             removed = await box.execute(
                 "manage_bookmarks",
                 {"action": "remove", "bookmark_id": "handbook"},

@@ -144,7 +144,7 @@ def approval_reason(
             return f"manage Slack ping groups ({action})"
         return None
     if name == "manage_bookmarks":
-        if action in {"add", "remove"}:
+        if action in {"add", "edit", "remove"}:
             return f"change channel bookmarks ({action})"
         return None
     if name == "manage_snippet":
