@@ -358,6 +358,26 @@ def test_prune_aux_tables_prunes_old_spawn_widgets(tmp_path):
     db.create_counter("old-counter", "C1", "Old counter", "", None, "U1")
     db.create_claim_button("old-claim", "C1", "Old claim", "", "U1")
     db.create_signup("fresh", "C1", "New", "", None, "U1")
+    db.create_signup(
+        "scheduled-signup",
+        "C1",
+        "Scheduled",
+        "",
+        1,
+        "U1",
+        waitlist=True,
+        closes_at=(utcnow() + timedelta(days=30)).timestamp(),
+    )
+    db._execute(
+        "INSERT INTO spawn_signup_members (signup_id, user_id, created_at) "
+        "VALUES ('scheduled-signup', 'U2', ?)",
+        (old,),
+    )
+    db._execute(
+        "INSERT INTO spawn_signup_waitlist (signup_id, user_id, created_at) "
+        "VALUES ('scheduled-signup', 'U3', ?)",
+        (old,),
+    )
     db.create_form(
         "fresh-form",
         "C1",
@@ -376,6 +396,10 @@ def test_prune_aux_tables_prunes_old_spawn_widgets(tmp_path):
     db._execute(
         "UPDATE spawn_form_submissions SET created_at = ? WHERE id = ?",
         (old, old_submission),
+    )
+    db._execute(
+        "UPDATE spawn_signups SET created_at = ? WHERE id = 'scheduled-signup'",
+        (old,),
     )
     for table in (
         "spawn_signups",
@@ -409,6 +433,9 @@ def test_prune_aux_tables_prunes_old_spawn_widgets(tmp_path):
     assert db.counter("old-counter") is None
     assert db.claim_button("old-claim") is None
     assert db.signup("fresh") is not None
+    assert db.signup("scheduled-signup") is not None
+    assert db.signup_members("scheduled-signup") == ["U2"]
+    assert db.signup_waitlist("scheduled-signup") == ["U3"]
     assert db.form("fresh-form") is not None
     assert db.form_submissions("fresh-form") == []
 

@@ -65,8 +65,6 @@ def test_register_wires_events_actions_views_and_the_error_handler():
     assert {
         "spawn_group_join",
         "spawn_group_leave",
-        "spawn_role_toggle",
-        "spawn_shift_claim",
         "spawn_shift_leave",
         "spawn_claim_toggle",
         "spawn_form_open",
@@ -86,6 +84,13 @@ def test_register_wires_events_actions_views_and_the_error_handler():
     assert "access_request_modal" in app.views
     assert "access_deny_modal" in app.views
     assert "spawn_form_modal" in app.views
+    patterns = {
+        key.pattern for key in app.actions if hasattr(key, "pattern")
+    }
+    assert {
+        r"^spawn_role_toggle(?:_|$)",
+        r"^spawn_shift_claim(?:_|$)",
+    } <= patterns
     assert app.error_handler is handlers._on_error
 
 

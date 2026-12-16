@@ -211,19 +211,21 @@ async def cmd_faq(ack, command, client) -> None:
                 "i read the canvas but found no question/answer pairs. use top-level bullets for questions and nested bullets for answers, or headings for questions.",
             )
             return
-        db.clear_faq()
-        for entry in entries:
-            db.add_faq(
-                entry["question"],
-                entry["answer"],
-                section_id=entry.get("section_id", ""),
-                created_by=user_id,
+        try:
+            imported = db.replace_faq(entries, created_by=user_id)
+        except ValueError:
+            await post_ephemeral(
+                client,
+                channel_id,
+                user_id,
+                "the canvas had an incomplete question/answer entry; nothing was changed.",
             )
+            return
         await post_ephemeral(
             client,
             channel_id,
             user_id,
-            f"imported {len(entries)} FAQ entries from `{inline_code(str(canvas_id))}`.",
+            f"imported {imported} FAQ entries from `{inline_code(str(canvas_id))}`.",
         )
         return
 

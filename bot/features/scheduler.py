@@ -72,6 +72,7 @@ async def _loop() -> None:
             await hackatime_watch.tick()
             await retention.tick()
             await spawn.close_expired_signups()
+            await spawn.retry_form_deliveries()
         except asyncio.CancelledError:
             raise
         except Exception:

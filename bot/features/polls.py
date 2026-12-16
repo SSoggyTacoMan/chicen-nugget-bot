@@ -234,9 +234,6 @@ async def on_close(ack, body, client) -> None:
     poll = runtime.db.poll(poll_id)
     if not poll:
         return
-    if poll.get("closed"):
-        await _ephemeral(body, client, "this poll is already closed.")
-        return
     settings = runtime.settings
     try:
         is_admin = bool(settings.is_admin(user_id))
@@ -246,6 +243,10 @@ async def on_close(ack, body, client) -> None:
         user_id == getattr(settings, "owner_user_id", "") or is_admin
     ):
         await _ephemeral(body, client, "only the poll creator or an admin can close it.")
+        return
+    if poll.get("closed"):
+        await _refresh(client, poll_id)
+        await _ephemeral(body, client, "this poll is already closed. refreshed the card.")
         return
     runtime.db.close_poll(poll_id)
     await _refresh(client, poll_id)

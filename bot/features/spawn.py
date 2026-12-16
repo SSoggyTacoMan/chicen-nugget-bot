@@ -13,6 +13,7 @@ import random
 import re
 import secrets
 import time
+from datetime import datetime
 from typing import Any
 
 from bot.boi_delivery import post_as_boi
@@ -68,8 +69,8 @@ RAFFLE_DRAW_ACTION = "spawn_raffle_draw"
 def register(app) -> None:
     app.action(GROUP_JOIN_ACTION)(on_group_join)
     app.action(GROUP_LEAVE_ACTION)(on_group_leave)
-    app.action(ROLE_TOGGLE_ACTION)(on_role_toggle)
-    app.action(SHIFT_CLAIM_ACTION)(on_shift_claim)
+    app.action(re.compile(r"^spawn_role_toggle(?:_|$)"))(on_role_toggle)
+    app.action(re.compile(r"^spawn_shift_claim(?:_|$)"))(on_shift_claim)
     app.action(SHIFT_LEAVE_ACTION)(on_shift_leave)
     app.action(CLAIM_TOGGLE_ACTION)(on_claim_toggle)
     app.action(FORM_OPEN_ACTION)(on_form_open)
@@ -442,7 +443,7 @@ async def on_invite_join(ack, body, action, client, respond) -> None:
 # -------------------------------------------------------------- role picker
 def role_picker_blocks(groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
     buttons = []
-    for group in groups[:10]:
+    for index, group in enumerate(groups[:10]):
         group_id = str(group.get("id") or "")
         label = group_label(group)
         buttons.append(
@@ -453,7 +454,7 @@ def role_picker_blocks(groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     "text": f":bell: {label}"[:75],
                     "emoji": True,
                 },
-                "action_id": ROLE_TOGGLE_ACTION,
+                "action_id": f"{ROLE_TOGGLE_ACTION}_{index}",
                 "value": group_id,
             }
         )
@@ -695,23 +696,29 @@ def raffle_message(db, raffle_id: str) -> tuple[str, list[dict[str, Any]]] | Non
     return text, raffle_blocks(row, db.raffle_entries(raffle_id))
 
 
-async def _refresh_raffle_for(client, body, raffle_id: str) -> None:
+async def _refresh_raffle_for(client, body, raffle_id: str) -> bool:
     db = runtime.db
     if db is None:
-        return
+        return False
     row = db.raffle(raffle_id)
     if row is None:
-        return
+        return False
     channel = ((body or {}).get("channel") or {}).get("id") or row.get("channel_id")
     ts = ((body or {}).get("message") or {}).get("ts") or row.get("message_ts")
     if client is not None and channel and ts:
-        await update(
-            client,
-            str(channel),
-            str(ts),
-            f"raffle: {escape_mrkdwn(str(row.get('title') or ''))}",
-            blocks=raffle_blocks(row, db.raffle_entries(raffle_id)),
-        )
+        try:
+            return bool(
+                await update(
+                    client,
+                    str(channel),
+                    str(ts),
+                    f"raffle: {escape_mrkdwn(str(row.get('title') or ''))}",
+                    blocks=raffle_blocks(row, db.raffle_entries(raffle_id)),
+                )
+            )
+        except Exception:  # noqa: BLE001
+            return False
+    return False
 
 
 def _is_creator_or_admin(row: dict[str, Any], user_id: str) -> bool:
@@ -765,8 +772,18 @@ async def on_raffle_draw(ack, body, action, client, respond) -> None:
         await _reply(body, respond, client, "that raffle is no longer available.")
         return
     if row.get("winner"):
+        if not _is_creator_or_admin(row, user_id):
+            await _reply(
+                body, respond, client, f"winner already picked: <@{row['winner']}>."
+            )
+            return
+        refreshed = await _refresh_raffle_for(client, body, raffle_id)
+        suffix = "" if refreshed else " (card refresh failed; try again)"
         await _reply(
-            body, respond, client, f"winner already picked: <@{row['winner']}>."
+            body,
+            respond,
+            client,
+            f"winner already picked: <@{row['winner']}>.{suffix}",
         )
         return
     if not _is_creator_or_admin(row, user_id):
@@ -782,8 +799,18 @@ async def on_raffle_draw(ack, body, action, client, respond) -> None:
     if not runtime.db.set_raffle_winner(raffle_id, winner):
         await _reply(body, respond, client, "this raffle has already been drawn.")
         return
-    await _refresh_raffle_for(client, body, raffle_id)
-    await _reply(body, respond, client, f":tada: picked <@{winner}> as the winner!")
+    refreshed = await _refresh_raffle_for(client, body, raffle_id)
+    suffix = (
+        ""
+        if refreshed
+        else " (card refresh failed; press pick winner again to retry)"
+    )
+    await _reply(
+        body,
+        respond,
+        client,
+        f":tada: picked <@{winner}> as the winner!{suffix}",
+    )
 
 
 # --------------------------------------------------------------- live counters
@@ -1016,6 +1043,7 @@ def form_modal_view(row: dict[str, Any]) -> dict[str, Any]:
             "type": "plain_text_input",
             "action_id": "value",
             "multiline": field["type"] == "long",
+            "max_length": 300,
         }
         if field.get("placeholder"):
             element["placeholder"] = {
@@ -1089,15 +1117,31 @@ def _form_response_blocks(
     for answer in answers:
         raw_label = str(answer.get("label") or "Answer")[:200]
         raw_value = str(answer.get("value") or "")
-        truncated = len(raw_value) > 600
-        value = escape_mrkdwn(raw_value[:600])
-        if truncated:
-            value += "…"
         label = escape_mrkdwn(raw_label)
-        block_text = f"*{label}*\n{value or '_empty_'}"
+        if not raw_value:
+            blocks.append(
+                {
+                    "type": "section",
+                    "text": {"type": "mrkdwn", "text": f"*{label}*\n_empty_"},
+                }
+            )
+            continue
+        escaped = escape_mrkdwn(raw_value)
+        block_text = f"*{label}*\n{escaped}"
+        if len(block_text) <= 2900:
+            blocks.append(
+                {"type": "section", "text": {"type": "mrkdwn", "text": block_text}}
+            )
+            continue
         blocks.append(
-            {"type": "section", "text": {"type": "mrkdwn", "text": block_text[:2900]}}
+            {"type": "section", "text": {"type": "mrkdwn", "text": f"*{label}*"}}
         )
+        # split the raw value first, then escape, so entities never get cut
+        for start in range(0, len(raw_value), 500):
+            chunk = escape_mrkdwn(raw_value[start : start + 500])
+            blocks.append(
+                {"type": "section", "text": {"type": "mrkdwn", "text": chunk}}
+            )
     return header, blocks
 
 
@@ -1158,17 +1202,81 @@ async def on_form_submit(ack, body, view, client) -> None:
     anonymous = bool(row.get("anonymous"))
     stored_user = "" if anonymous else user_id
     header, blocks = _form_response_blocks(row, answers, stored_user)
-    db.add_form_submission(form_id, stored_user, answers, header)
+    submission_id = db.add_form_submission(form_id, stored_user, answers, header)
     destination = str(row.get("destination_channel_id") or row.get("channel_id") or "")
+    delivered = False
     if destination:
-        await post(client, destination, header, blocks=blocks)
+        posted = await post(client, destination, header, blocks=blocks)
+        delivered = posted is not None
+    if delivered:
+        db.mark_form_delivered(submission_id)
+    else:
+        db.record_form_delivery_failure(submission_id)
     source = str(row.get("channel_id") or "")
+    if delivered:
+        message = "submitted - thanks!"
+    else:
+        message = (
+            f"your response was saved, but i couldn't post it to "
+            f"<#{destination}> yet - it will retry automatically."
+        )
     await post_ephemeral(
         client,
         source or user_id,
         user_id,
-        "submitted - thanks!",
+        message,
     )
+
+
+async def retry_form_deliveries(client=None) -> int:
+    """Retry posting stored form submissions whose Slack delivery failed."""
+    db = runtime.db
+    if db is None:
+        return 0
+    target_client = client or getattr(runtime, "client", None)
+    if target_client is None:
+        return 0
+    try:
+        pending = db.pending_form_deliveries(20)
+    except Exception:  # noqa: BLE001 - never break the scheduler tick
+        logger.exception("could not load pending form deliveries")
+        return 0
+    delivered = 0
+    for submission in pending:
+        submission_id = int(submission.get("id") or 0)
+        form_id = str(submission.get("form_id") or "")
+        row = db.form(form_id)
+        if not form_id or submission_id <= 0:
+            continue
+        if row is None:
+            db.record_form_delivery_failure(submission_id)
+            continue
+        try:
+            answers = json.loads(str(submission.get("answers_json") or "[]"))
+        except (TypeError, ValueError):
+            answers = []
+        if not isinstance(answers, list):
+            answers = []
+        header, blocks = _form_response_blocks(
+            row, answers, str(submission.get("user_id") or "")
+        )
+        destination = str(
+            row.get("destination_channel_id") or row.get("channel_id") or ""
+        )
+        result = None
+        if destination:
+            try:
+                result = await post(
+                    target_client, destination, header, blocks=blocks
+                )
+            except Exception:  # noqa: BLE001
+                result = None
+        if result is not None:
+            db.mark_form_delivered(submission_id)
+            delivered += 1
+        else:
+            db.record_form_delivery_failure(submission_id)
+    return delivered
 
 
 # ---------------------------------------------------------------- shift boards
@@ -1262,7 +1370,7 @@ def _shift_blocks(
                     "emoji": True,
                 },
                 "style": "primary",
-                "action_id": SHIFT_CLAIM_ACTION,
+                "action_id": f"{SHIFT_CLAIM_ACTION}_{index}",
                 "value": f"{row['id']}:{index}",
             }
         )
@@ -1538,8 +1646,12 @@ def _signup_blocks(
     closes_note = ""
     if not closed and closes_at:
         try:
-            closes_note = f" · closes <t:{int(float(closes_at))}:f>"
-        except (TypeError, ValueError):
+            timestamp = int(float(closes_at))
+            fallback = datetime.fromtimestamp(timestamp, tzinfo()).strftime(
+                "%Y-%m-%d %H:%M"
+            )
+            closes_note = f" · closes <t:{timestamp}:f|{fallback}>"
+        except (TypeError, ValueError, OverflowError, OSError):
             closes_note = ""
     closed_note = " · closed" if closed else closes_note
     if members:
@@ -1627,24 +1739,36 @@ def signup_message(
     )
 
 
-async def _refresh_signup_for(client, body, signup_id: str) -> None:
+async def _refresh_signup_for(client, body, signup_id: str) -> bool:
     db = runtime.db
     if db is None:
-        return
+        return False
     row = db.signup(signup_id)
     if row is None:
-        return
+        return False
     payload = signup_message(db, signup_id)
     if payload is None:
-        return
+        return False
     channel = (
         (body or {}).get("channel") or {}
     ).get("id") or row.get("channel_id")
     ts = ((body or {}).get("message") or {}).get("ts") or row.get("message_ts")
-    if client is not None and channel and ts:
-        await update(
-            client, str(channel), str(ts), payload[0], blocks=payload[1]
+    if client is None or not channel or not ts:
+        return False
+    ok = False
+    try:
+        ok = bool(
+            await update(
+                client, str(channel), str(ts), payload[0], blocks=payload[1]
+            )
         )
+    except Exception:  # noqa: BLE001 - queue the failed card refresh
+        ok = False
+    if ok:
+        db.clear_refresh("signup", signup_id)
+    else:
+        db.queue_refresh("signup", signup_id)
+    return ok
 
 
 async def on_signup_join(ack, body, action, client, respond) -> None:
@@ -1660,11 +1784,15 @@ async def on_signup_join(ack, body, action, client, respond) -> None:
         await _reply(body, respond, client, "that signup is no longer available.")
         return
     if row.get("closed"):
+        await _refresh_signup_for(client, body, signup_id)
         await _reply(body, respond, client, "that signup is closed.")
         return
     result = runtime.db.join_signup(signup_id, user_id)
     title = escape_mrkdwn(str(row.get("title") or "the signup"))
-    if result == "added":
+    if result == "closed":
+        await _refresh_signup_for(client, body, signup_id)
+        await _reply(body, respond, client, "that signup is closed.")
+    elif result == "added":
         await _refresh_signup_for(client, body, signup_id)
         await _reply(body, respond, client, f"you're signed up for *{title}*.")
     elif result == "waitlisted":
@@ -1695,11 +1823,15 @@ async def on_signup_leave(ack, body, action, client, respond) -> None:
         await _reply(body, respond, client, "that signup is no longer available.")
         return
     if row.get("closed"):
+        await _refresh_signup_for(client, body, signup_id)
         await _reply(body, respond, client, "that signup is closed.")
         return
     result = runtime.db.leave_signup(signup_id, user_id)
     title = escape_mrkdwn(str(row.get("title") or "the signup"))
-    if result == "removed":
+    if result == "closed":
+        await _refresh_signup_for(client, body, signup_id)
+        await _reply(body, respond, client, "that signup is closed.")
+    elif result == "removed":
         await _refresh_signup_for(client, body, signup_id)
         await _reply(body, respond, client, f"removed you from *{title}*.")
     elif result == "removed_waitlist":
@@ -1707,6 +1839,46 @@ async def on_signup_leave(ack, body, action, client, respond) -> None:
         await _reply(body, respond, client, f"removed you from the waitlist for *{title}*.")
     else:
         await _reply(body, respond, client, f"you weren't signed up for *{title}*.")
+
+
+async def _refresh_signup_message(client, signup_id: str) -> bool:
+    db = runtime.db
+    if db is None or client is None:
+        return False
+    row = db.signup(signup_id)
+    if row is None:
+        return False
+    payload = signup_message(db, signup_id)
+    channel = str(row.get("channel_id") or "")
+    ts = str(row.get("message_ts") or "")
+    if not payload or not channel or not ts:
+        return False
+    try:
+        return bool(
+            await update(client, channel, ts, payload[0], blocks=payload[1])
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def _retry_queued_signups(client) -> None:
+    db = runtime.db
+    if db is None or client is None:
+        return
+    try:
+        queued = db.queued_refreshes("signup", 50)
+    except Exception:  # noqa: BLE001
+        return
+    for item in queued:
+        signup_id = str(item.get("item_id") or "")
+        if not signup_id:
+            continue
+        row = db.signup(signup_id)
+        if row is None or not row.get("message_ts") or not row.get("channel_id"):
+            db.clear_refresh("signup", signup_id)
+            continue
+        if await _refresh_signup_message(client, signup_id):
+            db.clear_refresh("signup", signup_id)
 
 
 async def close_expired_signups(client=None) -> int:
@@ -1721,6 +1893,7 @@ async def close_expired_signups(client=None) -> int:
     except Exception:  # noqa: BLE001 - never break the scheduler tick
         logger.exception("could not check due signups")
         return 0
+    target_client = client or getattr(runtime, "client", None)
     for row in due:
         signup_id = str(row.get("id") or "")
         if not signup_id:
@@ -1728,17 +1901,13 @@ async def close_expired_signups(client=None) -> int:
         if not db.close_signup(signup_id):
             continue
         closed += 1
-        payload = signup_message(db, signup_id)
-        channel = str(row.get("channel_id") or "")
-        ts = str(row.get("message_ts") or "")
-        target_client = client or getattr(runtime, "client", None)
-        if payload and target_client is not None and channel and ts:
-            try:
-                await update(
-                    target_client, channel, ts, payload[0], blocks=payload[1]
-                )
-            except Exception:  # noqa: BLE001 - closing in DB is what matters
-                logger.exception("could not refresh closed signup %s", signup_id)
+        if target_client is None or not await _refresh_signup_message(
+            target_client, signup_id
+        ):
+            db.queue_refresh("signup", signup_id)
+        else:
+            db.clear_refresh("signup", signup_id)
+    await _retry_queued_signups(target_client)
     return closed
 
 
@@ -1754,9 +1923,6 @@ async def on_signup_close(ack, body, action, client, respond) -> None:
     if row is None:
         await _reply(body, respond, client, "that signup is no longer available.")
         return
-    if row.get("closed"):
-        await _reply(body, respond, client, "that signup is already closed.")
-        return
     settings = runtime.settings
     is_admin = False
     try:
@@ -1765,9 +1931,16 @@ async def on_signup_close(ack, body, action, client, respond) -> None:
         is_admin = False
     is_staff = user_id == getattr(settings, "owner_user_id", "") or is_admin
     if row.get("created_by") != user_id and not is_staff:
-        await _reply(
-            body, respond, client, "only the signup creator or an admin can close it."
-        )
+        if row.get("closed"):
+            await _reply(body, respond, client, "that signup is already closed.")
+        else:
+            await _reply(
+                body, respond, client, "only the signup creator or an admin can close it."
+            )
+        return
+    if row.get("closed"):
+        await _refresh_signup_for(client, body, signup_id)
+        await _reply(body, respond, client, "that signup is already closed.")
         return
     runtime.db.close_signup(signup_id)
     await _refresh_signup_for(client, body, signup_id)
@@ -1965,6 +2138,7 @@ __all__ = [
     "raffle_message",
     "register",
     "reminder_button_blocks",
+    "retry_form_deliveries",
     "resolve_ping_group",
     "role_picker_blocks",
     "shift_board_message",

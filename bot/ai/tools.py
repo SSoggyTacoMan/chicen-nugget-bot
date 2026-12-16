@@ -5639,7 +5639,9 @@ class Toolbox:
                 }
             )
 
-        channel_id = await self._resolve_channel(ctx, raw_channel)
+        channel_id = await self._resolve_channel(
+            ctx, raw_channel, include_archived=action == "unarchive"
+        )
         if not channel_id:
             return _error(f"could not resolve channel {raw_channel!r}")
 
@@ -7092,31 +7094,13 @@ class Toolbox:
                 proposal_id = int(args.get("proposal_id"))
             except (TypeError, ValueError):
                 return _error(f"proposal_id is required to {action} an anchor proposal")
-            proposal = db.anchor_proposal(proposal_id)
-            if proposal is None or proposal.get("status") != "pending":
-                return _error("that proposal is not pending")
-            if anchor_feature._expired(proposal):
-                db.decide_anchor_proposal(proposal_id, "expired", ctx.user_id)
-                await anchor_feature._update_review(
-                    client, proposal, "this proposal expired and was not applied."
-                )
-                return _error("that proposal expired")
             if action == "deny":
-                db.decide_anchor_proposal(proposal_id, "denied", ctx.user_id)
-                await anchor_feature._update_review(
-                    client, proposal, f"denied by <@{ctx.user_id}>. nothing changed."
+                ok, message = await anchor_feature.deny_proposal(
+                    client, proposal_id, ctx.user_id
                 )
-                return "denied. nothing changed."
-            added = db.approve_anchor_proposal(proposal_id, ctx.user_id)
-            proposal = db.anchor_proposal(proposal_id) or proposal
-            if not added:
-                count = db.anchor_approval_count(proposal_id)
-                return (
-                    f"you already approved #{proposal_id} "
-                    f"({count}/{anchor_feature._required(db)})."
-                )
-            ok, message = await anchor_feature._apply_if_ready(
-                client, proposal, applied_by=ctx.user_id
+                return message if ok else _error(message)
+            ok, message = await anchor_feature.approve_proposal(
+                client, proposal_id, ctx.user_id
             )
             return message if ok else _error(message)
         raw_channel = str(args.get("channel") or "here").strip()
@@ -7125,21 +7109,37 @@ class Toolbox:
             return _error(f"could not resolve channel {raw_channel!r}")
         anchor = db.anchor(target)
         if action == "remove":
-            if anchor:
-                await anchor_feature._remove_message(client, anchor)
+            if anchor is None:
+                return _error(f"<#{target}> has no anchor.")
+            cleanup_ok, cleanup_msg = await anchor_feature._remove_message(client, anchor)
+            if not cleanup_ok:
+                return _error(
+                    f"could not remove the anchor message: {cleanup_msg}; the stored anchor was kept"
+                )
             removed = db.delete_anchor(target)
-            return (
-                f"anchor removed from <#{target}>."
-                if removed
-                else _error(f"<#{target}> has no anchor.")
+            if not removed:
+                return _error(f"<#{target}> has no anchor.")
+            note = (
+                " (message was already gone)"
+                if cleanup_msg == "already_missing"
+                else ""
             )
+            return f"anchor removed from <#{target}>{note}."
         if anchor is None:
             return _error(f"<#{target}> has no anchor.")
         if action == "off":
-            await anchor_feature._remove_message(client, anchor)
+            cleanup_ok, cleanup_msg = await anchor_feature._remove_message(client, anchor)
+            if not cleanup_ok:
+                return _error(
+                    f"could not remove the anchor message: {cleanup_msg}; the anchor was kept"
+                )
             db.set_anchor_enabled(target, False)
-            return f"anchor off in <#{target}>."
-        db.set_anchor_enabled(target, True)
+            note = (
+                " (message was already gone)"
+                if cleanup_msg == "already_missing"
+                else ""
+            )
+            return f"anchor off in <#{target}>{note}."
         ok, message = await anchor_feature._apply(
             client, {**anchor, "channel_id": target}, applied_by=ctx.user_id
         )
@@ -7214,15 +7214,11 @@ class Toolbox:
                 return _error(
                     "i read the canvas but found no question/answer pairs"
                 )
-            ctx.db.clear_faq()
-            for entry in entries:
-                ctx.db.add_faq(
-                    str(entry.get("question") or ""),
-                    str(entry.get("answer") or ""),
-                    section_id=str(entry.get("section_id") or ""),
-                    created_by=ctx.user_id,
-                )
-            return f"imported {len(entries)} FAQ entries from `{inline_code(canvas_id)}`."
+            try:
+                imported = ctx.db.replace_faq(entries, created_by=ctx.user_id)
+            except ValueError as exc:
+                return _error(f"canvas import rejected; nothing was changed: {exc}")
+            return f"imported {imported} FAQ entries from `{inline_code(canvas_id)}`."
         query = str(args.get("query") or "").strip()
         if action in {"list", "search"}:
             if query:
@@ -7428,12 +7424,29 @@ class Toolbox:
         bookmarks, list_error = await self._list_bookmarks(client, channel_id)
         if list_error:
             return _error(list_error)
-        for item in bookmarks or []:
-            if str(item.get("id") or "") == raw_bookmark or str(
-                item.get("title") or ""
-            ).strip().lower() == raw_bookmark.lower():
-                bookmark_id = str(item.get("id") or raw_bookmark)
-                break
+        exact_id = next(
+            (
+                item
+                for item in bookmarks or []
+                if str(item.get("id") or "") == raw_bookmark
+            ),
+            None,
+        )
+        if exact_id is not None:
+            bookmark_id = str(exact_id.get("id") or raw_bookmark)
+        else:
+            title_matches = [
+                item
+                for item in bookmarks or []
+                if str(item.get("title") or "").strip().lower()
+                == raw_bookmark.lower()
+            ]
+            if len(title_matches) > 1:
+                return _error(
+                    f"multiple bookmarks are titled {raw_bookmark!r}; pass the bookmark id"
+                )
+            if len(title_matches) == 1:
+                bookmark_id = str(title_matches[0].get("id") or raw_bookmark)
         if action == "edit":
             fields: dict[str, Any] = {}
             title = str(args.get("title") or "").strip()
@@ -13802,7 +13815,9 @@ class Toolbox:
         )
 
     # ---------------------------------------------------------------- helpers
-    async def _resolve_channel(self, ctx: ToolContext, value: str) -> str | None:
+    async def _resolve_channel(
+        self, ctx: ToolContext, value: str, *, include_archived: bool = False
+    ) -> str | None:
         value = value.strip()
         if value.lower() in {"here", "this", "current"}:
             return ctx.channel_id
@@ -13820,6 +13835,31 @@ class Toolbox:
             if candidate is not None and candidate not in clients:
                 clients.append(candidate)
         for client in clients:
+            if include_archived:
+                try:
+                    cursor = None
+                    while True:
+                        response = await client.conversations_list(
+                            types="public_channel,private_channel",
+                            exclude_archived=False,
+                            limit=200,
+                            cursor=cursor,
+                        )
+                        for channel in response.get("channels") or []:
+                            if str(channel.get("name", "")).lower() == needle:
+                                return channel.get("id")
+                        cursor = (response.get("response_metadata") or {}).get(
+                            "next_cursor"
+                        )
+                        if not cursor:
+                            break
+                    continue
+                except Exception:
+                    logger.debug(
+                        "could not list archived channels for resolution",
+                        exc_info=True,
+                    )
+                    continue
             try:
                 channels = await all_channels(client)
             except Exception:

@@ -198,6 +198,13 @@ CREATE TABLE IF NOT EXISTS spawn_shift_claims (
     PRIMARY KEY (board_id, user_id)
 );
 
+CREATE TABLE IF NOT EXISTS spawn_refresh_queue (
+    kind TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (kind, item_id)
+);
+
 CREATE TABLE IF NOT EXISTS spawn_claim_buttons (
     id TEXT PRIMARY KEY,
     channel_id TEXT NOT NULL,
@@ -231,6 +238,8 @@ CREATE TABLE IF NOT EXISTS spawn_form_submissions (
     user_id TEXT NOT NULL DEFAULT '',
     answers_json TEXT NOT NULL DEFAULT '[]',
     summary TEXT NOT NULL DEFAULT '',
+    delivered INTEGER NOT NULL DEFAULT 0,
+    delivery_attempts INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
 
@@ -795,6 +804,20 @@ class Database:
                 )
             if "closes_at" not in signup_columns:
                 conn.execute("ALTER TABLE spawn_signups ADD COLUMN closes_at REAL")
+            form_submission_columns = {
+                row["name"]
+                for row in conn.execute(
+                    "PRAGMA table_info(spawn_form_submissions)"
+                ).fetchall()
+            }
+            if "delivered" not in form_submission_columns:
+                conn.execute(
+                    "ALTER TABLE spawn_form_submissions ADD COLUMN delivered INTEGER NOT NULL DEFAULT 0"
+                )
+            if "delivery_attempts" not in form_submission_columns:
+                conn.execute(
+                    "ALTER TABLE spawn_form_submissions ADD COLUMN delivery_attempts INTEGER NOT NULL DEFAULT 0"
+                )
             self._encrypt_existing_secrets(conn)
             conn.commit()
 
@@ -1376,15 +1399,21 @@ class Database:
             "DELETE FROM notes WHERE created_at < ?", (threads_cutoff,)
         )
         spawn_widgets = 0
+        spawn_widgets += self._execute(
+            "DELETE FROM spawn_signups WHERE created_at < ? "
+            "AND (closed = 1 OR closes_at IS NULL)",
+            (threads_cutoff,),
+        )
         for parent, child, column in (
             ("spawn_signups", "spawn_signup_members", "signup_id"),
             ("spawn_checkins", "spawn_checkin_users", "checkin_id"),
             ("spawn_shift_boards", "spawn_shift_claims", "board_id"),
             ("spawn_raffles", "spawn_raffle_entries", "raffle_id"),
         ):
-            spawn_widgets += self._execute(
-                f"DELETE FROM {parent} WHERE created_at < ?", (threads_cutoff,)
-            )
+            if parent != "spawn_signups":
+                spawn_widgets += self._execute(
+                    f"DELETE FROM {parent} WHERE created_at < ?", (threads_cutoff,)
+                )
             self._execute(
                 f"DELETE FROM {child} WHERE {column} NOT IN "
                 f"(SELECT id FROM {parent})"
@@ -1412,6 +1441,10 @@ class Database:
         self._execute(
             "DELETE FROM spawn_form_submissions WHERE form_id NOT IN "
             "(SELECT id FROM spawn_forms)"
+        )
+        self._execute(
+            "DELETE FROM spawn_refresh_queue WHERE created_at < ?",
+            (threads_cutoff,),
         )
         return {
             "member_events": member_events,
@@ -1917,90 +1950,149 @@ class Database:
         return [str(row["user_id"]) for row in rows]
 
     def join_signup(self, signup_id: str, user_id: str) -> str:
-        """Add a user under the write lock; returns added/waitlisted/already/already_waitlisted/full/missing."""
+        """Add a user under the write lock; returns added/waitlisted/already/already_waitlisted/full/missing/closed."""
         with self._write_lock:
             conn = self._connect()
-            row = conn.execute(
-                "SELECT capacity, waitlist FROM spawn_signups WHERE id = ?",
-                (signup_id,),
-            ).fetchone()
-            if row is None:
-                return "missing"
-            existing = conn.execute(
-                "SELECT 1 FROM spawn_signup_members WHERE signup_id = ? AND user_id = ?",
-                (signup_id, user_id),
-            ).fetchone()
-            if existing is not None:
-                return "already"
-            capacity = row["capacity"]
-            if capacity is not None:
-                count = conn.execute(
-                    "SELECT COUNT(*) AS n FROM spawn_signup_members WHERE signup_id = ?",
+            try:
+                row = conn.execute(
+                    "SELECT capacity, waitlist, closed, closes_at "
+                    "FROM spawn_signups WHERE id = ?",
                     (signup_id,),
-                ).fetchone()["n"]
-                if int(count) >= int(capacity):
-                    if not row["waitlist"]:
-                        return "full"
-                    waiting = conn.execute(
-                        "SELECT 1 FROM spawn_signup_waitlist WHERE signup_id = ? AND user_id = ?",
-                        (signup_id, user_id),
-                    ).fetchone()
-                    if waiting is not None:
-                        return "already_waitlisted"
-                    conn.execute(
-                        "INSERT INTO spawn_signup_waitlist (signup_id, user_id, created_at) "
-                        "VALUES (?, ?, ?)",
-                        (signup_id, user_id, iso()),
-                    )
-                    conn.commit()
-                    return "waitlisted"
-            conn.execute(
-                "INSERT INTO spawn_signup_members (signup_id, user_id, created_at) "
-                "VALUES (?, ?, ?)",
-                (signup_id, user_id, iso()),
-            )
-            conn.execute(
-                "DELETE FROM spawn_signup_waitlist WHERE signup_id = ? AND user_id = ?",
-                (signup_id, user_id),
-            )
-            conn.commit()
-            return "added"
+                ).fetchone()
+                if row is None:
+                    return "missing"
+                now = utcnow().timestamp()
+                if row["closed"] or (
+                    row["closes_at"] is not None
+                    and float(row["closes_at"]) <= now
+                ):
+                    if not row["closed"]:
+                        conn.execute(
+                            "UPDATE spawn_signups SET closed = 1 WHERE id = ?",
+                            (signup_id,),
+                        )
+                        conn.commit()
+                    return "closed"
+                existing = conn.execute(
+                    "SELECT 1 FROM spawn_signup_members WHERE signup_id = ? AND user_id = ?",
+                    (signup_id, user_id),
+                ).fetchone()
+                if existing is not None:
+                    return "already"
+                capacity = row["capacity"]
+                if capacity is not None:
+                    count = conn.execute(
+                        "SELECT COUNT(*) AS n FROM spawn_signup_members WHERE signup_id = ?",
+                        (signup_id,),
+                    ).fetchone()["n"]
+                    if int(count) >= int(capacity):
+                        if not row["waitlist"]:
+                            return "full"
+                        waiting = conn.execute(
+                            "SELECT 1 FROM spawn_signup_waitlist WHERE signup_id = ? AND user_id = ?",
+                            (signup_id, user_id),
+                        ).fetchone()
+                        if waiting is not None:
+                            return "already_waitlisted"
+                        conn.execute(
+                            "INSERT INTO spawn_signup_waitlist (signup_id, user_id, created_at) "
+                            "VALUES (?, ?, ?)",
+                            (signup_id, user_id, iso()),
+                        )
+                        conn.commit()
+                        return "waitlisted"
+                conn.execute(
+                    "INSERT INTO spawn_signup_members (signup_id, user_id, created_at) "
+                    "VALUES (?, ?, ?)",
+                    (signup_id, user_id, iso()),
+                )
+                conn.execute(
+                    "DELETE FROM spawn_signup_waitlist WHERE signup_id = ? AND user_id = ?",
+                    (signup_id, user_id),
+                )
+                conn.commit()
+                return "added"
+            except Exception:
+                conn.rollback()
+                raise
 
     def leave_signup(self, signup_id: str, user_id: str) -> str:
         with self._write_lock:
             conn = self._connect()
-            removed_wait = conn.execute(
-                "DELETE FROM spawn_signup_waitlist WHERE signup_id = ? AND user_id = ?",
-                (signup_id, user_id),
-            ).rowcount
-            if removed_wait:
-                conn.commit()
-                return "removed_waitlist"
-            removed = conn.execute(
-                "DELETE FROM spawn_signup_members WHERE signup_id = ? AND user_id = ?",
-                (signup_id, user_id),
-            ).rowcount
-            if not removed:
-                conn.commit()
-                return "not_member"
-            waiting = conn.execute(
-                "SELECT user_id FROM spawn_signup_waitlist WHERE signup_id = ? "
-                "ORDER BY created_at, rowid LIMIT 1",
-                (signup_id,),
-            ).fetchone()
-            if waiting is not None:
-                promoted = str(waiting["user_id"])
-                conn.execute(
-                    "INSERT OR IGNORE INTO spawn_signup_members "
-                    "(signup_id, user_id, created_at) VALUES (?, ?, ?)",
-                    (signup_id, promoted, iso()),
-                )
-                conn.execute(
+            try:
+                row = conn.execute(
+                    "SELECT closed, closes_at FROM spawn_signups WHERE id = ?",
+                    (signup_id,),
+                ).fetchone()
+                if row is None:
+                    return "missing"
+                now = utcnow().timestamp()
+                if row["closed"] or (
+                    row["closes_at"] is not None
+                    and float(row["closes_at"]) <= now
+                ):
+                    if not row["closed"]:
+                        conn.execute(
+                            "UPDATE spawn_signups SET closed = 1 WHERE id = ?",
+                            (signup_id,),
+                        )
+                        conn.commit()
+                    return "closed"
+                removed_wait = conn.execute(
                     "DELETE FROM spawn_signup_waitlist WHERE signup_id = ? AND user_id = ?",
-                    (signup_id, promoted),
-                )
-            conn.commit()
-            return "removed"
+                    (signup_id, user_id),
+                ).rowcount
+                if removed_wait:
+                    conn.commit()
+                    return "removed_waitlist"
+                removed = conn.execute(
+                    "DELETE FROM spawn_signup_members WHERE signup_id = ? AND user_id = ?",
+                    (signup_id, user_id),
+                ).rowcount
+                if not removed:
+                    conn.commit()
+                    return "not_member"
+                waiting = conn.execute(
+                    "SELECT user_id FROM spawn_signup_waitlist WHERE signup_id = ? "
+                    "ORDER BY created_at, rowid LIMIT 1",
+                    (signup_id,),
+                ).fetchone()
+                if waiting is not None:
+                    promoted = str(waiting["user_id"])
+                    conn.execute(
+                        "INSERT OR IGNORE INTO spawn_signup_members "
+                        "(signup_id, user_id, created_at) VALUES (?, ?, ?)",
+                        (signup_id, promoted, iso()),
+                    )
+                    conn.execute(
+                        "DELETE FROM spawn_signup_waitlist WHERE signup_id = ? AND user_id = ?",
+                        (signup_id, promoted),
+                    )
+                conn.commit()
+                return "removed"
+            except Exception:
+                conn.rollback()
+                raise
+
+    def queue_refresh(self, kind: str, item_id: str) -> None:
+        self._write(
+            "INSERT INTO spawn_refresh_queue (kind, item_id, created_at) "
+            "VALUES (?, ?, ?) ON CONFLICT(kind, item_id) DO NOTHING",
+            (kind[:40], str(item_id)[:100], iso()),
+        )
+
+    def clear_refresh(self, kind: str, item_id: str) -> None:
+        self._execute(
+            "DELETE FROM spawn_refresh_queue WHERE kind = ? AND item_id = ?",
+            (kind[:40], str(item_id)[:100]),
+        )
+
+    def queued_refreshes(self, kind: str, limit: int = 50) -> list[dict[str, Any]]:
+        return self._all(
+            "SELECT kind, item_id FROM spawn_refresh_queue WHERE kind = ? "
+            "ORDER BY created_at, rowid LIMIT ?",
+            (kind[:40], max(1, limit)),
+        )
 
     # ----------------------------------------------------------- spawned checkins
     def create_checkin(
@@ -2253,6 +2345,9 @@ class Database:
         anonymous: bool,
         created_by: str = "",
     ) -> None:
+        fields_json = json.dumps(fields, ensure_ascii=False)
+        if len(fields_json) > 20000:
+            raise ValueError("form fields payload is too large")
         self._write(
             "INSERT INTO spawn_forms (id, channel_id, destination_channel_id, "
             "title, description, message_text, button_label, fields_json, "
@@ -2265,7 +2360,7 @@ class Database:
                 description[:1000],
                 message_text[:2000],
                 button_label[:100],
-                json.dumps(fields)[:10000],
+                fields_json,
                 1 if anonymous else 0,
                 (created_by or "")[:100],
                 iso(),
@@ -2295,6 +2390,7 @@ class Database:
         user_id: str,
         answers: list[dict[str, Any]],
         summary: str,
+        delivered: bool = False,
     ) -> int:
         safe_answers = [
             {
@@ -2304,16 +2400,40 @@ class Database:
             for item in answers[:20]
             if isinstance(item, dict)
         ]
+        answers_json = json.dumps(safe_answers, ensure_ascii=False)
+        if len(answers_json) > 200000:
+            raise ValueError("form answers payload is too large")
         return self._write(
             "INSERT INTO spawn_form_submissions (form_id, user_id, answers_json, "
-            "summary, created_at) VALUES (?, ?, ?, ?, ?)",
+            "summary, delivered, created_at) VALUES (?, ?, ?, ?, ?, ?)",
             (
                 form_id,
                 (user_id or "")[:100],
-                json.dumps(safe_answers, ensure_ascii=False),
+                answers_json,
                 summary[:20000],
+                1 if delivered else 0,
                 iso(),
             ),
+        )
+
+    def mark_form_delivered(self, submission_id: int) -> None:
+        self._write(
+            "UPDATE spawn_form_submissions SET delivered = 1 WHERE id = ?",
+            (int(submission_id),),
+        )
+
+    def record_form_delivery_failure(self, submission_id: int) -> None:
+        self._write(
+            "UPDATE spawn_form_submissions SET delivery_attempts = delivery_attempts + 1 "
+            "WHERE id = ?",
+            (int(submission_id),),
+        )
+
+    def pending_form_deliveries(self, limit: int = 20) -> list[dict[str, Any]]:
+        return self._all(
+            "SELECT * FROM spawn_form_submissions WHERE delivered = 0 "
+            "AND delivery_attempts < 10 ORDER BY id LIMIT ?",
+            (max(1, limit),),
         )
 
     def form_submission_count(self, form_id: str) -> int:
@@ -2823,6 +2943,45 @@ class Database:
 
     def clear_faq(self) -> int:
         return self._execute("DELETE FROM faq_entries")
+
+    def replace_faq(
+        self, entries: list[dict[str, Any]], created_by: str = ""
+    ) -> int:
+        """Validate all entries, then atomically replace the FAQ table."""
+        normalized: list[tuple[str, str, str]] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise ValueError("each FAQ entry must be an object")
+            question = str(entry.get("question") or "").strip()
+            answer = str(entry.get("answer") or "").strip()
+            if not question or not answer:
+                raise ValueError("each FAQ entry needs a question and answer")
+            normalized.append(
+                (
+                    question[:500],
+                    answer[:4000],
+                    str(entry.get("section_id") or "")[:200],
+                )
+            )
+        if not normalized:
+            raise ValueError("no FAQ entries to import")
+        with self._write_lock:
+            conn = self._connect()
+            try:
+                conn.execute("DELETE FROM faq_entries")
+                now = iso()
+                for question, answer, section_id in normalized:
+                    conn.execute(
+                        "INSERT INTO faq_entries "
+                        "(question, answer, section_id, created_by, created_at) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        (question, answer, section_id, created_by[:100], now),
+                    )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        return len(normalized)
 
     def search_faq(self, query: str, limit: int = 5) -> list[dict[str, Any]]:
         words = {
