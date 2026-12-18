@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 
 from bot.app import run
+from bot.observability import init_sentry
 
 
 def main() -> None:
+    init_sentry()
     try:
         asyncio.run(run())
     except KeyboardInterrupt:
