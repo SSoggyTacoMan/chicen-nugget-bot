@@ -752,6 +752,8 @@ async def web_usergroups(
     try:
         auth = await client.auth_test()
         scope = auth.get("enterprise_id") or auth.get("team_id")
+        if re.fullmatch(r"s0[a-z0-9]{5,}", query, re.IGNORECASE):
+            query = query.upper()
         if re.fullmatch(r"S[A-Z0-9]{6,}", query):
             endpoint, body = "info", {"ids": [query]}
         else:

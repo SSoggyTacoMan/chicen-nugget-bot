@@ -2310,4 +2310,32 @@ def test_web_usergroups_only_for_session_tokens_and_hides_disabled():
         assert body == {"token": "xoxc-test", "ids": ["S0EXAMPLE1"]}
         assert headers == {"Cookie": "d=x"}
 
+        with patch("bot.slack_api._edge_post", AsyncMock(return_value=payload)) as post:
+            await slack_api.web_usergroups(client, "s0example1")
+        assert post.await_args.args[1]["ids"] == ["S0EXAMPLE1"]
+
+    asyncio.run(run())
+
+
+def test_resolve_ping_group_web_fallback_never_guesses():
+    client = AsyncMock()
+    client.token = "xoxc-test"
+    partial = {"id": "S1", "handle": "events-us", "name": "events us"}
+
+    async def run():
+        with patch(
+            "bot.features.spawn.web_usergroups", AsyncMock(return_value=[partial])
+        ) as web:
+            client.usergroups_list.return_value = {"usergroups": []}
+            group, _ = await spawn.resolve_ping_group(client, "events")
+            assert group is None
+
+            web.reset_mock()
+            client.usergroups_list.return_value = {
+                "usergroups": [partial, {"id": "S2", "handle": "events-eu"}]
+            }
+            group, _ = await spawn.resolve_ping_group(client, "events")
+            assert group is None
+            web.assert_not_awaited()
+
     asyncio.run(run())

@@ -102,7 +102,7 @@ def _group_needle(query: str) -> str:
 
 
 def match_usergroup(
-    groups: list[dict[str, Any]], query: str
+    groups: list[dict[str, Any]], query: str, *, exact: bool = False
 ) -> dict[str, Any] | None:
     """Find a usergroup by id, @handle, name, or a unique substring."""
     needle = _group_needle(query).lower()
@@ -116,6 +116,8 @@ def match_usergroup(
         name = str(group.get("name") or "").strip().lstrip("@").lower()
         if needle in {handle, name}:
             return group
+    if exact:
+        return None
     matches = [
         group
         for group in groups
@@ -158,11 +160,12 @@ async def resolve_ping_group(
         )
         return None, f"which ping group? available: {names}"
     group = match_usergroup(groups, raw)
-    if group is None:
+    if group is None and not groups:
         found = await web_usergroups(
             client, _group_needle(raw), include_disabled=include_disabled
         )
-        group = match_usergroup(found, raw)
+        # web results are capped, so a unique substring there proves nothing.
+        group = match_usergroup(found, raw, exact=True)
     if group is None:
         return None, f"could not find a ping group matching {raw!r}."
     return group, ""
