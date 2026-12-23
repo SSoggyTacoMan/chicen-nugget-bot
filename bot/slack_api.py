@@ -731,6 +731,50 @@ async def all_usergroups(
     return [group for group in groups if isinstance(group, dict)]
 
 
+async def _edge_post(url: str, body: dict[str, Any], headers: dict[str, str]) -> Any:
+    async with httpx.AsyncClient(timeout=15) as http:
+        response = await http.post(url, json=body, headers=headers)
+        return response.json()
+
+
+async def web_usergroups(
+    client: AsyncWebClient, query: str, *, include_disabled: bool = False
+) -> list[dict[str, Any]]:
+    """Look up ping groups the way Slack's web client does.
+
+    A browser session (xoxc) token on Enterprise Grid gets ``ok`` with no groups
+    from ``usergroups.list``, so ask the web client's lookup service instead.
+    Returns [] for other token types or when the lookup fails.
+    """
+    token = getattr(client, "token", None)
+    if not isinstance(token, str) or not token.startswith("xoxc"):
+        return []
+    try:
+        auth = await client.auth_test()
+        scope = auth.get("enterprise_id") or auth.get("team_id")
+        if re.fullmatch(r"S[A-Z0-9]{6,}", query):
+            endpoint, body = "info", {"ids": [query]}
+        else:
+            endpoint, body = "search", {"query": query, "count": 30}
+        data = await _edge_post(
+            f"https://edgeapi.slack.com/cache/{scope}/usergroups/{endpoint}",
+            {"token": token, **body},
+            dict(client.headers),
+        )
+        if not data.get("ok"):
+            logger.warning("usergroup web lookup failed: %s", data.get("error"))
+            return []
+        return [
+            group
+            for group in data.get("results") or []
+            if isinstance(group, dict)
+            and (include_disabled or not group.get("date_delete"))
+        ]
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("usergroup web lookup failed: %s", type(exc).__name__)
+        return []
+
+
 async def usergroup_members(client: AsyncWebClient, group_id: str) -> list[str] | None:
     try:
         response = await client.usergroups_users_list(usergroup=group_id)

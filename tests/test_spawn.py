@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from bot import slack_api
 from bot.ai.tools import ToolContext, Toolbox
 from bot.features import approvals, spawn
 from bot.runtime import runtime
@@ -2268,3 +2269,45 @@ def test_form_delivery_schema_default_treats_rollback_writes_as_handled(tmp_path
         assert db.pending_form_deliveries() == []
     finally:
         db.close()
+
+
+@pytest.mark.parametrize("query", ["S0EXAMPLE1", "@event-pings", "event ping group"])
+def test_resolve_ping_group_session_token_falls_back_to_web_lookup(query):
+    """Session tokens on Enterprise Grid get an empty usergroups.list."""
+    client = AsyncMock()
+    client.token = "xoxc-test"
+    client.usergroups_list.return_value = {"usergroups": []}
+    hit = {"id": "S0EXAMPLE1", "handle": "event-pings", "name": "event ping group"}
+
+    async def run():
+        with patch(
+            "bot.features.spawn.web_usergroups", AsyncMock(return_value=[hit])
+        ):
+            group, error = await spawn.resolve_ping_group(client, query)
+        assert (group, error) == (hit, "")
+
+    asyncio.run(run())
+
+
+def test_web_usergroups_only_for_session_tokens_and_hides_disabled():
+    async def run():
+        client = AsyncMock()
+        client.token = "xoxp-test"
+        assert await slack_api.web_usergroups(client, "events") == []
+
+        client.token = "xoxc-test"
+        client.headers = {"Cookie": "d=x"}
+        client.auth_test.return_value = {"team_id": "T1", "enterprise_id": "E1"}
+        payload = {
+            "ok": True,
+            "results": [{"id": "S1", "date_delete": 0}, {"id": "S2", "date_delete": 5}],
+        }
+        with patch("bot.slack_api._edge_post", AsyncMock(return_value=payload)) as post:
+            found = await slack_api.web_usergroups(client, "S0EXAMPLE1")
+        assert [g["id"] for g in found] == ["S1"]
+        url, body, headers = post.await_args.args
+        assert url == "https://edgeapi.slack.com/cache/E1/usergroups/info"
+        assert body == {"token": "xoxc-test", "ids": ["S0EXAMPLE1"]}
+        assert headers == {"Cookie": "d=x"}
+
+    asyncio.run(run())

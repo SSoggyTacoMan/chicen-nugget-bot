@@ -32,6 +32,7 @@ from bot.slack_api import (
     post_ephemeral,
     toggle_usergroup_member,
     update,
+    web_usergroups,
 )
 from bot.utils.text import (
     disarm_broadcasts,
@@ -157,6 +158,11 @@ async def resolve_ping_group(
         )
         return None, f"which ping group? available: {names}"
     group = match_usergroup(groups, raw)
+    if group is None:
+        found = await web_usergroups(
+            client, _group_needle(raw), include_disabled=include_disabled
+        )
+        group = match_usergroup(found, raw)
     if group is None:
         return None, f"could not find a ping group matching {raw!r}."
     return group, ""
