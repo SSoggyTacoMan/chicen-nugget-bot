@@ -5,7 +5,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from bot.ai.agent import Agent, QuotaExhausted
+from bot.ai.agent import (
+    Agent,
+    QuotaExhausted,
+    _compact_context_request,
+    _context_limit_error,
+    _context_window_limit,
+)
 from bot.ai.budget import utc_day
 from bot.ai.providers import FallbackProvider
 from bot.ai.quota import back_notified_key
@@ -15,6 +21,11 @@ UPSTREAM_ERROR = (
     "Error code: 402 - {'error': {'message': 'Insufficient credits. "
     "Add more using https://openrouter.ai/settings/credits', "
     "'code': 402, 'metadata': {'limit_source': 'openrouter_credits'}}}"
+)
+CONTEXT_ERROR = (
+    "Error code: 413 - {'error': {'message': '[413]: {\"errors\":[{\"message\":"
+    "\"AiError: Ai: The estimated number of input and maximum output tokens "
+    "(34665/36149) exceeded this model context window limit (24000).\"}]}'}}"
 )
 
 
@@ -461,6 +472,160 @@ def test_redact_error_strips_key_shaped_text():
     assert "\n" not in out
     assert "401" in out
     assert len(redact_error("x" * 10 + " y" * 300)) <= 200
+
+
+def test_context_limit_detection_and_window_parsing():
+    error = Exception(CONTEXT_ERROR)
+    assert _context_limit_error(error)
+    assert _context_window_limit(str(error)) == 24000
+    assert (
+        _context_window_limit(
+            "This model's maximum context length is 128000 tokens."
+        )
+        == 128000
+    )
+    assert not _context_limit_error(Exception("model not found"))
+    assert _context_window_limit("model not found") is None
+
+
+def test_fallback_context_limit_retries_once_with_compact_request(tmp_path):
+    agent, _, fallback_client = _agent(tmp_path)
+    provider = FallbackProvider(
+        base_url="https://router.example/v1",
+        api_key="fallback-key",
+        models=("fallback-model",),
+        supports_tools=True,
+    )
+    agent._fallback = lambda: (fallback_client, provider)
+    fallback_client.chat.completions.create = AsyncMock(
+        side_effect=[Exception(CONTEXT_ERROR), _response("compact answer")]
+    )
+    messages = [
+        {"role": "system", "content": "core prompt\n\nops manual\n" + "x" * 4000},
+        {"role": "system", "content": "turn note"},
+        {"role": "assistant", "content": "old answer"},
+        {"role": "user", "content": "latest message"},
+    ]
+
+    async def run():
+        response, used = await agent._chat(
+            messages,
+            tools=True,
+            max_tokens=4096,
+            fallback_system="core prompt",
+        )
+        assert used == "fallback"
+        assert response.choices[0].message.content == "compact answer"
+
+    asyncio.run(run())
+    calls = fallback_client.chat.completions.create.call_args_list
+    assert len(calls) == 2
+    first, second = calls[0].kwargs, calls[1].kwargs
+    assert first["model"] == second["model"] == "fallback-model"
+    assert "tools" in first and first["max_tokens"] == 4096
+    assert "tools" not in second and "tool_choice" not in second
+    assert second["max_tokens"] == 1024
+    assert second["messages"][0]["content"] == "core prompt"
+    assert "ops manual" not in json.dumps(second["messages"])
+    assert second["messages"][-1]["content"] == "latest message"
+
+
+def test_compact_context_keeps_tool_groups_and_drops_old_history():
+    messages = [
+        {"role": "system", "content": "core"},
+        {"role": "system", "content": "turn note"},
+        {"role": "user", "content": "oldest " + "x" * 3200},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "search_slack", "arguments": "{}"},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_1", "content": "R" * 2400},
+        {"role": "user", "content": "latest question"},
+    ]
+    compact = _compact_context_request(
+        {
+            "messages": messages,
+            "max_tokens": 200,
+            "tools": [{"type": "function"}],
+            "tool_choice": "auto",
+        },
+        fallback_system="core",
+        limit=1800,
+    )
+    assert compact["max_tokens"] == 200
+    assert "tools" not in compact and "tool_choice" not in compact
+    roles = [message["role"] for message in compact["messages"]]
+    assert roles == ["system", "system", "assistant", "tool", "user"]
+    assert compact["messages"][-1]["content"] == "latest question"
+    assert "oldest" not in json.dumps(compact["messages"])
+
+
+def test_compact_context_drops_orphaned_tool_results():
+    compact = _compact_context_request(
+        {
+            "messages": [
+                {"role": "system", "content": "full prompt"},
+                {"role": "tool", "tool_call_id": "orphan", "content": "ignored"},
+                {"role": "user", "content": "hi"},
+            ],
+            "max_tokens": 500,
+        },
+        fallback_system="core",
+    )
+    assert [message["role"] for message in compact["messages"]] == [
+        "system",
+        "user",
+    ]
+    assert compact["messages"][0]["content"] == "core"
+    assert compact["max_tokens"] == 500
+
+
+def test_context_retry_failure_moves_to_next_model_with_original_request(tmp_path):
+    agent, _, fallback_client = _agent(tmp_path)
+    provider = FallbackProvider(
+        base_url="https://router.example/v1",
+        api_key="fallback-key",
+        models=("small/model", "big/model"),
+        supports_tools=True,
+    )
+    agent._fallback = lambda: (fallback_client, provider)
+    fallback_client.chat.completions.create = AsyncMock(
+        side_effect=[
+            Exception(CONTEXT_ERROR),
+            Exception(CONTEXT_ERROR),
+            _response("big answer"),
+        ]
+    )
+    messages = [
+        {"role": "system", "content": "core\n\nops manual"},
+        {"role": "user", "content": "hi"},
+    ]
+
+    async def run():
+        response, used = await agent._chat(
+            messages, tools=True, fallback_system="core"
+        )
+        assert used == "fallback"
+        assert response.choices[0].message.content == "big answer"
+
+    asyncio.run(run())
+    calls = fallback_client.chat.completions.create.call_args_list
+    assert [call.kwargs["model"] for call in calls] == [
+        "small/model",
+        "small/model",
+        "big/model",
+    ]
+    assert "tools" in calls[0].kwargs
+    assert "tools" not in calls[1].kwargs
+    assert "tools" in calls[2].kwargs
+    assert calls[2].kwargs["messages"][0]["content"] == "core\n\nops manual"
 
 
 def _failing_fallback_agent(tmp_path, *, owner=True):
