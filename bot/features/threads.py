@@ -22,6 +22,23 @@ USERGROUP_RE = re.compile(r"<!subteam\^([A-Z0-9]+)(?:\|[^>]*)?>")
 THREAD_MARKERS = (":thread:", "\U0001f9f5")  # :thread: / 🧵
 
 
+def _guard_groups(db: Any) -> frozenset[str]:
+    """User groups the reply guard protects; empty means every group."""
+    raw = db.kv_get("config:usergroup_guard_groups") if db is not None else None
+    if not isinstance(raw, str):
+        return frozenset()
+    return frozenset(
+        part.strip().upper() for part in raw.split(",") if part.strip()
+    )
+
+
+def _mentions_guarded_group(text: str | None, groups: frozenset[str]) -> bool:
+    found = {match.group(1).upper() for match in USERGROUP_RE.finditer(text or "")}
+    if not found:
+        return False
+    return not groups or bool(found & groups)
+
+
 def has_usergroup_mention(text: str) -> bool:
     return bool(USERGROUP_RE.search(text or ""))
 
@@ -83,7 +100,9 @@ async def on_message(event: dict[str, Any], client) -> None:
                 # They already saw a warning while typing and chose to post.
                 return
             parent = await _parent_message(client, channel, thread_ts)
-            if parent and has_usergroup_mention(parent.get("text") or ""):
+            if parent and _mentions_guarded_group(
+                parent.get("text") or "", _guard_groups(db)
+            ):
                 await post(
                     client,
                     user_id,

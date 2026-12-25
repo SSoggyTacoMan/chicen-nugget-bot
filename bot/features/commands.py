@@ -944,6 +944,10 @@ async def cmd_config(ack, command, client) -> None:
         "pingguard": "usergroup_guard",
         "usergroup_guard_blacklist": "usergroup_guard_blocked",
         "ping_guard_blocked": "usergroup_guard_blocked",
+        "usergroup_guard_groups": "usergroup_guard_groups",
+        "usergroup_guard_whitelist": "usergroup_guard_groups",
+        "ping_guard_groups": "usergroup_guard_groups",
+        "ping_guard_whitelist": "usergroup_guard_groups",
         "thread_helper_blacklist": "thread_helper_blocked",
     }
     known_keys = [
@@ -975,6 +979,7 @@ async def cmd_config(ack, command, client) -> None:
         "ambient_channels",
         "usergroup_guard",
         "usergroup_guard_blocked",
+        "usergroup_guard_groups",
         "thread_helper",
         "thread_helper_blocked",
         "unsubscribe_gag",
@@ -1153,6 +1158,7 @@ async def cmd_config(ack, command, client) -> None:
     if key in FREE_TEXT_CONFIG_KEYS or key in {
         "ai_router_model_tools",
         "usergroup_guard_blocked",
+        "usergroup_guard_groups",
         "thread_helper_blocked",
     }:
         # These values can contain spaces; keep the whole tail, not one token.
@@ -1366,6 +1372,44 @@ async def cmd_config(ack, command, client) -> None:
                 )
                 return
             norm = ",".join(resolved_auto)
+    elif key == "usergroup_guard_groups":
+        if val_lower in {
+            "none", "off", "false", "no", "disable", "disabled", "0",
+            "clear", "all", "*", "any", "every", "everyone",
+        }:
+            norm = ""
+        else:
+            from bot.features import spawn
+
+            tokens = [part for part in re.split(r"[\s,]+", raw_val) if part]
+            resolved_groups: list[str] = []
+            unknown: list[str] = []
+            for part in tokens:
+                mention = re.search(r"subteam\^([A-Z0-9]+)", part, re.IGNORECASE)
+                if mention:
+                    group_id = mention.group(1).upper()
+                elif re.fullmatch(r"S[A-Z0-9]{6,}", part, re.IGNORECASE):
+                    group_id = part.upper()
+                else:
+                    group, _error = await spawn.resolve_ping_group(client, part)
+                    group_id = str((group or {}).get("id") or "").upper()
+                if not group_id:
+                    unknown.append(part)
+                elif group_id not in resolved_groups:
+                    resolved_groups.append(group_id)
+            if unknown or not resolved_groups:
+                missing = ", ".join(
+                    f"`{inline_code(str(part))}`" for part in unknown
+                ) or "nothing"
+                await _say(
+                    client,
+                    command,
+                    f"couldn't find {missing}, so `{key}` is unchanged. "
+                    f"use `/nugget config {key} clear` to guard every ping group.",
+                    ephemeral=True,
+                )
+                return
+            norm = ",".join(resolved_groups)
     elif key in {"ai_provider", "ai_router_provider"}:
         from bot.ai.llm import PROVIDER_AUTO, normalize_provider
 
@@ -1490,6 +1534,17 @@ async def cmd_config(ack, command, client) -> None:
         else:
             mentions = ", ".join(f"<#{cid}>" for cid in norm.split(",") if cid)
             msg = f":white_check_mark: welcomer now watches: {mentions}."
+        await _say(client, command, msg, ephemeral=True)
+        return
+
+    if key == "usergroup_guard_groups":
+        if not norm:
+            msg = ":white_check_mark: ping guard now warns about threads that ping any user group."
+        else:
+            groups = ", ".join(
+                f"<!subteam^{group_id}>" for group_id in norm.split(",") if group_id
+            )
+            msg = f":white_check_mark: ping guard now warns only about threads that ping: {groups}."
         await _say(client, command, msg, ephemeral=True)
         return
 

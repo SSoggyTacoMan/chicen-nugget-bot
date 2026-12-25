@@ -94,6 +94,35 @@ MAX_IDENTICAL_TOOL_CALLS = 2
 REASONING_RETRY_TOKENS = 4096
 MAX_TOOL_RESULT = 7000
 
+# A smaller fallback model can reject the full prompt (tool schemas, ops manual
+# and history) with 413/context-limit. Retrying that model once without tools,
+# with only the core prompt and trimmed history, often still answers the turn.
+CONTEXT_RETRY_MAX_TOKENS = 1024
+CONTEXT_RETRY_RESERVE_TOKENS = 512
+CONTEXT_RETRY_MIN_THINK_TOKENS = 2048
+_CONTEXT_LIMIT_MARKERS = (
+    "context_length_exceeded",
+    "context length",
+    "context window",
+    "maximum context",
+    "max context",
+    "too many tokens",
+    "maximum number of tokens",
+    "token limit",
+    "prompt is too long",
+    "input is too long",
+    "reduce the length of the messages",
+    "exceeded this model context window limit",
+)
+_CONTEXT_WINDOW_PATTERNS = (
+    r"context window limit[^0-9]{0,24}(\d{3,})",
+    r"context (?:window|length)[^0-9]{0,48}(\d{3,})",
+    r"maximum (?:context|input|output)[^0-9]{0,48}(\d{3,})",
+    r"maximum\s+(?:number\s+of\s+)?tokens?[^0-9]{0,24}(\d{3,})",
+    r"limit[^0-9]{0,12}(\d{3,})",
+    r"(\d{3,})\s*(?:tokens?\s*)?maximum",
+)
+
 # Used when an answer for a public channel contains internals the model should
 # not post. Dropping it outright made the bot look like it crashed mid-turn.
 PUBLIC_VETO_REPLY = "that one's about my own setup, so not in a public channel."
@@ -294,6 +323,29 @@ def _error_status(exc: Exception) -> int | None:
         return code
     match = re.match(r"Error code:\s*(\d{3})", str(exc) or "")
     return int(match.group(1)) if match else None
+
+
+def _context_limit_error(exc: Exception) -> bool:
+    """True when the provider rejected the prompt for being too long."""
+    if _error_status(exc) == 413:
+        return True
+    lower = str(exc or "").lower()
+    return any(marker in lower for marker in _CONTEXT_LIMIT_MARKERS)
+
+
+def _context_window_limit(text: str) -> int | None:
+    """The model's context-window token limit, when the provider states it."""
+    for pattern in _CONTEXT_WINDOW_PATTERNS:
+        match = re.search(pattern, text or "", re.IGNORECASE)
+        if not match:
+            continue
+        try:
+            value = int(match.group(1))
+        except (TypeError, ValueError):
+            continue
+        if value >= 1000:
+            return value
+    return None
 
 
 def _image_input_error(lower: str) -> bool:
@@ -900,6 +952,7 @@ class Agent:
                     ephemeral=secret is not None,
                     extra_tools=extra_tools,
                     loaded_tools=frozenset(ctx.loaded_tools),
+                    fallback_system=core_system,
                 )
             if answer and looks_like_pseudo_tool_call(answer, tool_names):
                 logger.info("dropped an answer that narrated a tool call")
@@ -940,6 +993,7 @@ class Agent:
                 user_id=user_id,
                 is_user_identity=is_user_identity,
                 is_owner=ctx.is_owner or ctx.is_admin,
+                fallback_system=core_system,
             )
 
         if meta is not None:
@@ -1068,6 +1122,7 @@ class Agent:
         ephemeral: bool,
         extra_tools: frozenset[str],
         loaded_tools: frozenset[str] = frozenset(),
+        fallback_system: str | None = None,
     ) -> str:
         """Ask for a plain answer with tools off, so a loop can't swallow the turn."""
         final_messages = list(messages)
@@ -1084,6 +1139,7 @@ class Agent:
                 ephemeral=ephemeral,
                 extra_tools=extra_tools,
                 loaded_tools=loaded_tools,
+                fallback_system=fallback_system,
             )
         except (BudgetExceeded, QuotaExhausted):
             raise
@@ -1101,6 +1157,7 @@ class Agent:
         user_id: str,
         is_user_identity: bool,
         is_owner: bool,
+        fallback_system: str | None = None,
     ) -> str:
         """One tools-off retry of a public answer that described the bot's setup.
 
@@ -1118,6 +1175,7 @@ class Agent:
                 user_id=user_id,
                 is_user_identity=is_user_identity,
                 is_owner=is_owner,
+                fallback_system=fallback_system,
             )
         except (BudgetExceeded, QuotaExhausted):
             return ""
@@ -1496,34 +1554,85 @@ class Agent:
                 provider_kwargs["messages"] = with_prompt_cache(
                     provider_kwargs["messages"], model
                 )
+                context_limit: int | None = None
+                context_retried = False
 
                 try:
-                    response = await client.chat.completions.create(
-                        model=model, **provider_kwargs
-                    )
+                    try:
+                        response = await client.chat.completions.create(
+                            model=model, **provider_kwargs
+                        )
+                    except Exception as exc:
+                        if not _context_limit_error(exc):
+                            raise
+                        context_limit = _context_window_limit(str(exc))
+                        compact_kwargs = _compact_context_request(
+                            provider_kwargs,
+                            fallback_system=fallback_system,
+                            limit=context_limit,
+                        )
+                        compact_kwargs["messages"] = with_prompt_cache(
+                            compact_kwargs["messages"], model
+                        )
+                        context_retried = True
+                        provider_kwargs = compact_kwargs
+                        provider_messages = compact_kwargs["messages"]
+                        logger.warning(
+                            "model %s hit its context limit; retrying once with "
+                            "%d messages, no tools and max_tokens=%s",
+                            model,
+                            len(provider_messages),
+                            compact_kwargs.get("max_tokens"),
+                        )
+                        response = await client.chat.completions.create(
+                            model=model, **compact_kwargs
+                        )
                     message = response.choices[0].message
                     budget = int(provider_kwargs.get("max_tokens") or 0)
                     if (
                         _empty_from_length(response)
                         and 0 < budget < REASONING_RETRY_TOKENS
                     ):
-                        # The same model with room to think beats a fallback
-                        # that has the same habit (seen with flash + haiku).
-                        self._record_usage(
-                            model, provider_messages, message, response, user_id=user_id
-                        )
-                        logger.info(
-                            "model %s used all %d tokens without text; retrying with %d",
-                            model,
-                            budget,
-                            REASONING_RETRY_TOKENS,
-                        )
-                        retry_kwargs = dict(provider_kwargs)
-                        retry_kwargs["max_tokens"] = REASONING_RETRY_TOKENS
-                        response = await client.chat.completions.create(
-                            model=model, **retry_kwargs
-                        )
-                        message = response.choices[0].message
+                        retry_tokens = REASONING_RETRY_TOKENS
+                        if context_retried:
+                            retry_tokens = min(
+                                REASONING_RETRY_TOKENS,
+                                max(budget, CONTEXT_RETRY_MIN_THINK_TOKENS),
+                            )
+                            if context_limit is not None:
+                                input_tokens = sum(
+                                    _message_tokens(item) for item in provider_messages
+                                )
+                                headroom = (
+                                    context_limit
+                                    - input_tokens
+                                    - CONTEXT_RETRY_RESERVE_TOKENS
+                                )
+                                retry_tokens = max(
+                                    budget, min(retry_tokens, headroom)
+                                )
+                        if retry_tokens > budget:
+                            # The same model with room to think beats a fallback
+                            # that has the same habit (seen with flash + haiku).
+                            self._record_usage(
+                                model,
+                                provider_messages,
+                                message,
+                                response,
+                                user_id=user_id,
+                            )
+                            logger.info(
+                                "model %s used all %d tokens without text; retrying with %d",
+                                model,
+                                budget,
+                                retry_tokens,
+                            )
+                            retry_kwargs = dict(provider_kwargs)
+                            retry_kwargs["max_tokens"] = retry_tokens
+                            response = await client.chat.completions.create(
+                                model=model, **retry_kwargs
+                            )
+                            message = response.choices[0].message
                     if index:
                         logger.info("ai answered with fallback model %s", model)
                     if provider_name == "fallback":
@@ -1588,7 +1697,7 @@ class Agent:
                     if (
                         provider_name == "primary"
                         and fallback is not None
-                        and is_transient_error(exc)
+                        and (is_transient_error(exc) or _context_limit_error(exc))
                     ):
                         # An alternate main provider (Anthropic, a router, ...)
                         # gets the same fallback courtesy as HCAI outages.
@@ -1702,6 +1811,8 @@ class Agent:
                 "i couldn't open that image. slack gave me something that isn't a "
                 "picture (a login page, usually), so try resending it as a png or jpeg."
             )
+        if _context_limit_error(exc):
+            return "that conversation got too long for the model. try `/forget` and ask again."
         if not self._tracks_hackclub_quota():
             if _auth_rejected(status, lower):
                 return (
@@ -1771,6 +1882,194 @@ def _budget_text(exc: BudgetExceeded) -> str:
         f"i've used up my ai budget for today (${status.spent:.2f} of ${status.limit:.2f}). "
         "it resets at 00:00 UTC."
     )
+
+
+_IMAGE_PART_TYPES = {"image_url", "image", "input_image"}
+_IMAGE_TOKENS = 1024
+
+
+def _content_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for part in content:
+            if isinstance(part, str):
+                parts.append(part)
+            elif isinstance(part, dict):
+                kind = part.get("type")
+                if kind in {"text", "input_text"}:
+                    parts.append(str(part.get("text") or ""))
+                elif kind in _IMAGE_PART_TYPES:
+                    parts.append("[image]")
+        return "\n".join(parts)
+    if content is None:
+        return ""
+    return str(content)
+
+
+def _tool_call_tokens(message: dict[str, Any]) -> int:
+    calls = message.get("tool_calls")
+    if not calls:
+        return 0
+    return estimate_tokens(json.dumps(calls, ensure_ascii=False, default=str))
+
+
+def _message_tokens(message: dict[str, Any]) -> int:
+    content = message.get("content")
+    tokens = estimate_tokens(_content_text(content)) if content else 0
+    if isinstance(content, list):
+        tokens += _IMAGE_TOKENS * sum(
+            1
+            for part in content
+            if isinstance(part, dict) and part.get("type") in _IMAGE_PART_TYPES
+        )
+    tokens += _tool_call_tokens(message)
+    return max(1, tokens + 4)
+
+
+def _message_groups(messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Split non-system messages into trimmable, API-valid groups.
+
+    An assistant message with tool calls stays with its tool results; dropping
+    half would leave an orphaned call or result.
+    """
+    groups: list[list[dict[str, Any]]] = []
+    pending_tools: list[dict[str, Any]] | None = None
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        role = message.get("role")
+        if role == "system":
+            pending_tools = None
+            continue
+        if role == "tool":
+            if pending_tools is not None:
+                pending_tools.append(message)
+            continue
+        group = [message]
+        groups.append(group)
+        if role == "assistant" and message.get("tool_calls"):
+            pending_tools = group
+        else:
+            pending_tools = None
+    return groups
+
+
+def _group_tokens(group: list[dict[str, Any]]) -> int:
+    return sum(_message_tokens(message) for message in group)
+
+
+def _truncate_content(content: Any, max_chars: int) -> Any:
+    if max_chars <= 0:
+        return ""
+    if isinstance(content, str):
+        if len(content) <= max_chars:
+            return content
+        return content[: max(0, max_chars - 1)] + "…"
+    if isinstance(content, list):
+        remaining = max_chars
+        out: list[Any] = []
+        for part in content:
+            if isinstance(part, dict) and part.get("type") in {"text", "input_text"}:
+                text = str(part.get("text") or "")
+                if len(text) > remaining:
+                    keep = max(0, remaining - 1)
+                    text = text[:keep] + ("…" if remaining > 0 else "")
+                if text:
+                    out.append({**part, "text": text})
+                    remaining = max(0, remaining - len(text))
+            else:
+                out.append(part)
+        return out
+    return content
+
+
+def _trim_group(group: list[dict[str, Any]], max_tokens: int) -> list[dict[str, Any]]:
+    """Trim a group's text into roughly ``max_tokens`` without breaking shape."""
+    if max_tokens <= 0:
+        return []
+    if _group_tokens(group) <= max_tokens:
+        return list(group)
+    overhead = 4 * len(group)
+    remaining = max(0, max_tokens - overhead)
+    out: list[dict[str, Any]] = []
+    for index, message in enumerate(group):
+        left = len(group) - index
+        share = remaining // left if left else 0
+        content_tokens = max(
+            0, _message_tokens(message) - 4 - _tool_call_tokens(message)
+        )
+        if content_tokens > share:
+            message = {
+                **message,
+                "content": _truncate_content(message.get("content"), share * 4),
+            }
+        out.append(message)
+        used = max(0, _message_tokens(message) - 4)
+        remaining = max(0, remaining - used)
+    return out
+
+
+def _compact_context_request(
+    kwargs: dict[str, Any],
+    *,
+    fallback_system: str | None = None,
+    limit: int | None = None,
+) -> dict[str, Any]:
+    """A smaller retry of a request whose model rejected it as too long.
+
+    Removes tool schemas, replaces the full system prompt with the core prompt
+    when one is supplied, keeps the newest complete conversation/tool groups
+    within the model's stated context window, and lowers the output budget.
+    """
+    compact = dict(kwargs)
+    compact.pop("tools", None)
+    compact.pop("tool_choice", None)
+    requested = int(kwargs.get("max_tokens") or 0)
+    compact["max_tokens"] = (
+        min(requested, CONTEXT_RETRY_MAX_TOKENS)
+        if requested > 0
+        else CONTEXT_RETRY_MAX_TOKENS
+    )
+    max_tokens = int(compact["max_tokens"])
+
+    messages = [m for m in (kwargs.get("messages") or []) if isinstance(m, dict)]
+    systems = [m for m in messages if m.get("role") == "system"]
+    if systems and fallback_system is not None:
+        systems = [{**systems[0], "content": fallback_system}, *systems[1:]]
+
+    budget: int | None = None
+    if limit is not None and limit > 0:
+        reserve = max(CONTEXT_RETRY_RESERVE_TOKENS, limit // 20)
+        budget = max(0, limit - max_tokens - reserve)
+    remaining = (
+        None
+        if budget is None
+        else max(0, budget - sum(_message_tokens(m) for m in systems))
+    )
+
+    kept: list[list[dict[str, Any]]] = []
+    for group in reversed(_message_groups(messages)):
+        tokens = _group_tokens(group)
+        if remaining is None:
+            # No limit was stated in the error: keep just the newest exchange.
+            kept.append(group)
+            break
+        if tokens <= remaining:
+            kept.append(group)
+            remaining -= tokens
+            continue
+        if not kept:
+            trimmed = _trim_group(group, remaining)
+            if trimmed:
+                kept.append(trimmed)
+        break
+    kept.reverse()
+    compact["messages"] = systems + [
+        message for group in kept for message in group
+    ]
+    return compact
 
 
 def fit_history(

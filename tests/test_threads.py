@@ -140,6 +140,63 @@ def test_usergroup_reply_guard_warns_only_when_the_parent_mentions_a_group(monke
         runtime.settings, runtime.bot_user_id = old_settings, old_bot
 
 
+def test_usergroup_reply_guard_respects_group_whitelist(tmp_path, monkeypatch):
+    from bot.db import Database
+
+    db = Database(str(tmp_path / "guard.db"))
+    db.init()
+    post = AsyncMock()
+    monkeypatch.setattr(threads, "post", post)
+    old_settings, old_bot, old_db = runtime.settings, runtime.bot_user_id, runtime.db
+    event = {
+        "user": "U1",
+        "channel": "C1",
+        "channel_type": "channel",
+        "ts": "2.0",
+        "thread_ts": "1.0",
+    }
+    try:
+        runtime.settings = _settings(usergroup_guard=True, thread_helper=False)
+        runtime.bot_user_id = "U_BOT"
+        runtime.db = db
+        client = SimpleNamespace(
+            conversations_history=AsyncMock(
+                return_value={"messages": [{"text": "<!subteam^S2|other> hi"}]}
+            )
+        )
+
+        asyncio.run(threads.on_message(event, client))
+        assert post.await_count == 1
+
+        post.reset_mock()
+        db.kv_set("config:usergroup_guard_groups", "S1")
+        asyncio.run(threads.on_message(event, client))
+        assert post.await_count == 0
+
+        client.conversations_history.return_value = {
+            "messages": [
+                {"text": "<!subteam^S2|other> <!subteam^S1|mine>"}
+            ]
+        }
+        asyncio.run(threads.on_message(event, client))
+        assert post.await_count == 1
+
+        post.reset_mock()
+        db.kv_set("config:usergroup_guard_groups", "")
+        client.conversations_history.return_value = {
+            "messages": [{"text": "<!subteam^S2|other> hi"}]
+        }
+        asyncio.run(threads.on_message(event, client))
+        assert post.await_count == 1
+    finally:
+        runtime.settings, runtime.bot_user_id, runtime.db = (
+            old_settings,
+            old_bot,
+            old_db,
+        )
+        db.close()
+
+
 def test_parent_lookup_failure_is_ignored(monkeypatch):
     old_settings, old_bot = runtime.settings, runtime.bot_user_id
     try:
