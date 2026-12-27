@@ -575,7 +575,7 @@ async def cmd_pending(ack, command, client) -> None:
         lines.append(f"• `#{row['id']}` <@{row['user_id']}>: {reason} _(requested {when})_")
     adm_chan = admin_channel_id()
     where = f"<#{adm_chan}>" if adm_chan else "the admin DM"
-    lines.append(f"\napprove/deny from {where}, or `/pending` again after acting.")
+    lines.append(f"\napprove/deny from {where}, or `/nugget pending` again after acting.")
     await post_ephemeral(client, channel_id, user_id, "\n".join(lines))
 
 

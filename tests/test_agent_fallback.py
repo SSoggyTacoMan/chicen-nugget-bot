@@ -682,7 +682,8 @@ def test_owner_sees_why_the_fallback_failed(tmp_path):
 
 def test_non_owner_does_not_see_fallback_details(tmp_path):
     answer = _quota_reply(_failing_fallback_agent(tmp_path, owner=False))
-    assert "also failed" in answer
+    assert "resets at 00:00 UTC" in answer
+    assert "hack club ai" not in answer
     assert "fallback said:" not in answer
 
 
@@ -699,7 +700,8 @@ def test_owner_in_a_channel_does_not_see_fallback_details(tmp_path):
             is_dm=False,
         )
     )
-    assert "also failed" in answer
+    assert "resets at 00:00 UTC" in answer
+    assert "hack club ai" not in answer
     assert "fallback said:" not in answer
 
 

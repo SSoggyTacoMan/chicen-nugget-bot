@@ -1145,3 +1145,57 @@ def test_boi_stays_out_of_a_shared_thread_the_app_answered_last(tmp_path):
             db.close()
 
     asyncio.run(run())
+
+
+def _boi_turn(reply, during=None):
+    """Run one owner DM through boi; ``during`` runs while the turn is in flight."""
+
+    async def run():
+        client = AsyncMock()
+        gw = UserGateway(token="xoxc-test", cookie="xoxd-test", user_id="U_ALT", user_client=client)
+        settings = MagicMock()
+        settings.owner_user_id = "U_OWNER"
+        settings.ai_enabled = True
+        old = (runtime.settings, runtime.agent)
+        runtime.settings, runtime.agent = settings, MagicMock(reply=reply)
+        event = {"type": "message", "channel": "D_T", "user": "U_OWNER", "text": "dig into this", "ts": "7.0"}
+        try:
+            with patch("bot.user_gateway.fetch_slack_images", AsyncMock(return_value=[])), \
+                 patch("bot.user_gateway.user_retry_after", return_value=0):
+                task = asyncio.create_task(gw._handle_event(event))
+                if during is not None:
+                    await during()
+                await task
+        finally:
+            runtime.settings, runtime.agent = old
+        return client
+
+    return asyncio.run(run())
+
+
+def test_stop_cancels_a_boi_turn_without_an_error_message():
+    from bot.ai.turns import registry
+
+    registry.reset()
+
+    async def forever(**_kwargs):
+        await asyncio.Event().wait()
+
+    async def stop():
+        for _ in range(200):
+            if registry.all():
+                break
+            await asyncio.sleep(0.01)
+        assert registry.cancel_for(channel_id="D_T", thread_ts=None, user_id="U_OWNER") == 1
+
+    client = _boi_turn(forever, stop)
+    client.chat_postMessage.assert_not_awaited()
+    client.reactions_remove.assert_awaited_once()
+    assert registry.all() == []
+
+
+def test_boi_crash_tells_the_owner_where_to_look():
+    client = _boi_turn(AsyncMock(side_effect=RuntimeError("boom")))
+    text = client.chat_postMessage.await_args.kwargs["text"]
+    assert "didn't go through" in text and "/nugget doctor" in text
+    assert "boom" not in text

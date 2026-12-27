@@ -174,7 +174,7 @@ async def cmd_poll(ack, command, client) -> None:
             client,
             channel_id,
             user_id,
-            'usage: `/poll "question" "option one" "option two"` (2-10 options). '
+            'usage: `/nugget poll "question" "option one" "option two"` (2-10 options). '
             'you can also separate options with `|`.',
         )
         return
@@ -272,7 +272,7 @@ async def cmd_pollclose(ack, command, client) -> None:
     channel_id = command.get("channel_id")
     poll_id = (command.get("text") or "").strip().lstrip("#")
     if not poll_id:
-        await post_ephemeral(client, channel_id, user_id, "usage: `/pollclose <poll-id>`")
+        await post_ephemeral(client, channel_id, user_id, "usage: `/nugget pollclose <poll-id>`")
         return
     poll = runtime.db.poll(poll_id)
     if not poll:

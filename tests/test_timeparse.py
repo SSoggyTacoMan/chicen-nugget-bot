@@ -184,3 +184,27 @@ def test_parse_when_huge_amounts_do_not_overflow():
     # normal input still parses
     parsed = parse_when("in 30 minutes call mom", now=now, tz=UTC)
     assert parsed is not None and parsed.rest == "call mom"
+
+
+def test_weekdays_skip_the_weekend():
+    result = parse("weekdays 09:00 meds")
+    assert result is not None
+    assert result.recurrence == "weekdays:09:00"
+    assert result.when == datetime(2026, 11, 10, 9, 0, tzinfo=timezone.utc)
+    friday = datetime(2026, 11, 13, 9, 0, tzinfo=timezone.utc)
+    assert next_occurrence("weekdays:09:00", friday, UTC) == datetime(
+        2026, 11, 16, 9, 0, tzinfo=timezone.utc
+    )
+    assert parse("every weekday at 9am standup").recurrence == "weekdays:09:00"
+    assert next_occurrence("weekdays:nope", friday, UTC) is None
+
+
+def test_relative_times_are_real_time_across_daylight_saving():
+    berlin = ZoneInfo("Europe/Berlin")
+    # clocks jump 02:00 -> 03:00 on this night
+    before = datetime(2026, 3, 29, 1, 30, tzinfo=berlin)
+    result = parse_when("in 2h check", now=before, tz=berlin)
+    elapsed = result.when.astimezone(timezone.utc) - before.astimezone(timezone.utc)
+    assert elapsed == timedelta(hours=2)
+    # a daily alarm still means the clock on the wall
+    assert next_occurrence("daily:09:00", before, berlin).hour == 9

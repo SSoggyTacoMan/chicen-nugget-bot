@@ -46,26 +46,36 @@ class RateLimiter:
                 self._hits.pop(key, None)
 
 
-def ai_retry_after(user_id: str) -> int:
-    """0 when this user (and the workspace) may start another AI call."""
+def ai_retry_after(user_id: str, *, bucket: str = "") -> int:
+    """0 when this user (and the workspace) may start another AI call.
+
+    ``bucket`` counts separately. Messages the bot only listens to use
+    ``"gate:"``, so chatting in an ambient channel never spends the allowance
+    for actually asking something.
+    """
     from bot.runtime import runtime  # local import avoids a runtime<->limits cycle
 
     limiter = runtime.ai_limiter
     if limiter is not None:
-        allowed, retry = limiter.allow(user_id)
+        allowed, retry = limiter.allow(f"{bucket}{user_id}")
         if not allowed:
             return retry
 
     shared = runtime.ai_global_limiter
     if shared is not None:
-        allowed, retry = shared.allow("global")
+        allowed, retry = shared.allow(f"{bucket}global")
         if not allowed:
             return retry
     return 0
+
+
+def gate_retry_after(user_id: str) -> int:
+    """The limit for deciding whether to speak, separate from being asked to."""
+    return ai_retry_after(user_id, bucket="gate:")
 
 
 # The old name is still used by a few call sites and plugins.
 user_retry_after = ai_retry_after
 
 
-__all__ = ["RateLimiter", "ai_retry_after", "user_retry_after"]
+__all__ = ["RateLimiter", "ai_retry_after", "gate_retry_after", "user_retry_after"]

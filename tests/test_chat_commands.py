@@ -730,7 +730,7 @@ def test_help_output_is_chunked_within_slacks_text_limit():
         with patch("bot.features.commands.post_ephemeral", new=fake_ephemeral):
             await cmd_help(
                 AsyncMock(),
-                {"channel_id": "C1", "user_id": "U1", "text": ""},
+                {"channel_id": "C1", "user_id": "U1", "text": "all"},
                 AsyncMock(),
             )
 

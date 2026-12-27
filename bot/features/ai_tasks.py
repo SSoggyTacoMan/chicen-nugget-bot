@@ -159,7 +159,7 @@ async def cmd_task(ack, command, client) -> None:
                 client,
                 channel_id,
                 user_id,
-                "no scheduled AI tasks. add one with `/nugget task add daily 09:00 summarize #general`.",
+                "no scheduled AI tasks. add one with `/nugget aitask add daily 09:00 summarize #general`.",
             )
             return
         lines = ["*scheduled AI tasks*"]
@@ -202,7 +202,7 @@ async def cmd_task(ack, command, client) -> None:
     try:
         task_id = int(rest.split()[0])
     except (IndexError, ValueError):
-        await post_ephemeral(client, channel_id, user_id, f"use `/nugget task {action} <id>`.")
+        await post_ephemeral(client, channel_id, user_id, f"use `/nugget aitask {action} <id>`.")
         return
     task = db.scheduled_task(task_id)
     if task is None or task.get("user_id") != user_id:

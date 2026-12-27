@@ -2455,7 +2455,7 @@ class Toolbox:
             ),
             tool(
                 "manage_scheduled_tasks",
-                "List, pause, resume, or remove scheduled AI tasks created with schedule_task or `/nugget task`. Owner only; changes ask for approval.",
+                "List, pause, resume, or remove scheduled AI tasks created with schedule_task or `/nugget aitask`. Owner only; changes ask for approval.",
                 {
                     "action": {
                         "type": "string",

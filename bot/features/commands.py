@@ -11,8 +11,10 @@ from typing import Any
 
 from bot import ambient, emoji_export, image_access, integrations, nonai
 from bot.ai.providers import fallback_provider
+from bot.config import dm_ai_allowed
+from bot.ai.quota import KIND_DAILY, primary_status
 from bot.ai.quota import describe as quota_description
-from bot.features import retention
+from bot.features import mutes, retention
 from bot.features.stats import (
     build_digest,
     collect_system_diagnostics,
@@ -129,110 +131,210 @@ def _private_access(user: str) -> bool:
     )
 
 
-HELP = """*{bot}: everything lives under `/nugget`*
+# (topic, title, [(who, line)]). ``who`` hides commands that would only answer
+# "only admins can do that"; the handlers still do the real permission check.
+HELP_SECTIONS: tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...] = (
+    (
+        "basics",
+        "basics",
+        (
+            ("any", "`/nugget` - a random nugget fact"),
+            ("any", "`/nugget help [topic|all]` - the short version, one topic, or everything"),
+            ("any", "`/nugget status` - am i up, will i answer here, what you have open"),
+            ("any", "`/nugget home` - refresh your App Home tab"),
+            ("any", "`/nugget stop` - cancel the reply i'm working on here"),
+            ("any", "`/nugget ping` - check i'm alive"),
+            ("any", "`/nugget accounts` - the bot, Boi, your profile and Jev, explained"),
+            ("any", "`/nugget whois @someone` · `/nugget id` - profile card · channel and user ids"),
+        ),
+    ),
+    (
+        "reminders",
+        "reminders",
+        (
+            ("any", "`/nugget reminder 10m stretch` - i DM you when it's time"),
+            ("any", "`/nugget reminder tomorrow 09:00 standup` · `weekdays 08:30 meds` · `weekly mon 18:00 recap`"),
+            ("any", "`/nugget timer 10m [label]` · `/nugget alarm daily 07:30 [label]`"),
+            ("any", "`/nugget reminders` - list yours · `/nugget cancel <id>`"),
+            ("admin", "`/nugget reminder #general daily 09:00 good morning` - remind a channel"),
+            ("admin", "`/nugget schedule <#channel> <when> <text>` - schedule a channel message"),
+            ("admin", "`/nugget reminders all` - everyone's"),
+        ),
+    ),
+    (
+        "tasks",
+        "tasks",
+        (
+            ("any", "`/nugget todo` - your open tasks (`/nugget todo all` includes done ones)"),
+            ("any", "`/nugget todo add <text>` · `/nugget todo done <id>` · `/nugget todo rm <id>`"),
+            ("any", "`/nugget todo undone <id>` - reopen one · `/nugget todo clear` - drop finished ones"),
+        ),
+    ),
+    (
+        "fun",
+        "fun",
+        (
+            ("any", "`/nugget roll 2d6+3` - dice (`d20`, `4d8-1`) · `/nugget flip` - coin flip"),
+            ("any", "`/nugget choose pizza | tacos | sushi` - i pick one"),
+            ("any", "`/nugget 8ball <question>` - magic 8-ball"),
+            ("any", "`/nugget poll \"lunch?\" \"pizza\" \"tacos\"` · `/nugget pollclose <id>`"),
+            ("owner", "`/nugget game [tictactoe|connect4|hangman|wordle|mastermind|move|status|quit]` - games in a DM"),
+        ),
+    ),
+    (
+        "ai",
+        "ai and media",
+        (
+            ("any", "`/nugget ask <question>` - one-off answer, no tools"),
+            ("any", "`/nugget summarize [n]` - catch up on this channel"),
+            ("any", "`/nugget imagine <prompt> [--wide|--tall|--ratio 4:3]` - make an image, if you have access"),
+            ("any", "`/nugget emoji export :peak:` - an emoji as a png (`--bg white`, `--size 512`)"),
+            ("admin", "`/nugget speak <text>` - voice clip"),
+            ("owner", "`/nugget huddle` - summarize the last huddle that had slack ai notes"),
+        ),
+    ),
+    (
+        "chats",
+        "dm chats and memory",
+        (
+            ("any", "`/nugget chats` - your DM chats, one thread each"),
+            ("any", "`/nugget chat new [title]` (or `/nugget newchat`) · `/nugget chat use <n>`"),
+            ("any", "`/nugget secret [title]` - a chat i don't save · `/nugget end [--burn]` - end it"),
+            ("any", "`/nugget forget` - wipe what i stored for this chat · `/nugget forget 10` - only the last 10 turns"),
+            ("any", "`/nugget forget everything about <topic>` · `/nugget forget all`"),
+            ("owner", "`/nugget compact` - turn a long chat into a summary and keep the last 6 turns"),
+            ("admin", "`/nugget memory [status|search|backfill]` - semantic memory"),
+        ),
+    ),
+    (
+        "privacy",
+        "quiet and conduct",
+        (
+            ("any", "`/nugget mute` - i stop replying to you · `/nugget unmute` - i start again"),
+            ("any", "`/nugget report [what happened]` - privately tell the owner and moderators"),
+            ("admin", "`/nugget mute here` · `/nugget unmute here` · `/nugget mute list` - quiet a channel or thread"),
+            ("admin", "`/nugget ban @user [90m|12h|7d|perm] [reason]` · `/nugget unban @user` · `/nugget bans`"),
+        ),
+    ),
+    (
+        "community",
+        "welcome, access and help channels",
+        (
+            ("any", "`/nugget access` - request tier 2 access"),
+            ("any", "`/nugget pinggroup [join|leave]` - the ping group"),
+            ("admin", "`/nugget pinggroup panel` - post a join/leave panel"),
+            ("staff", "`/nugget pending` · `/nugget accesspanel` - access requests"),
+            ("staff", "`/nugget snippet [list|add|remove]` - canned replies, triggered with `?name`"),
+            ("staff", "`/nugget pingpolice [list|add|off|on|remove|stats]` - warn before a thread re-pings a group"),
+            ("admin", "`/nugget faq [list|add|remove|clear|import]` · `/nugget helpchannel [list|add|remove]`"),
+            ("admin", "`/nugget anchor [status|propose|approve|deny|on|off|repost|remove]` - pinned channel guide"),
+        ),
+    ),
+    (
+        "owner",
+        "personal extras",
+        (
+            ("owner", "`/nugget aitask [list|add|pause|resume|run|remove]` - run a prompt as a real turn later"),
+            ("owner", "`/nugget messages [today|yesterday|YYYY-MM-DD]` - your message count and average"),
+            ("owner", "`/nugget morning` · `/nugget wrapup` · `/nugget sky` · `/nugget weekly` - preview the optional DMs"),
+            ("owner", "`/nugget journal [today|yesterday|YYYY-MM-DD|7d]` - your stored recaps"),
+            ("owner", "`/nugget news` · `/nugget hackatime_watch` - check now"),
+            ("owner", "`/nugget boi [name <new name>]` - show or rename the Boi account"),
+            ("owner", "`/nugget control [create|set #channel|status|off]` - private room with the bots"),
+            ("owner", "`/nugget mcp [list|add|token|refresh|tools|enable|disable|remove]` - MCP servers"),
+        ),
+    ),
+    (
+        "admin",
+        "setup and admin",
+        (
+            ("admin", "`/nugget setup` - connect Google, Mac, GitHub, email or your profile"),
+            ("admin", "`/nugget setup status` - what's connected · `/nugget setup disconnect <name>`"),
+            ("admin", "`/nugget doctor` - check scopes, ai, browser, sandbox, github and storage"),
+            ("admin", "`/nugget config` - runtime settings · `/nugget config <key> <value>`"),
+            ("admin", "`/nugget budget` · `/nugget quality [7d]` - ai spend · ratings and latency"),
+            ("admin", "`/nugget stats` · `/nugget digest` · `/nugget recap` - workspace numbers and posts"),
+            ("admin", "`/nugget sysinfo` · `/nugget storage [prune]` - host and disk"),
+            ("admin", "`/nugget imageaccess [list|add @user|remove @user]` - who may make images"),
+        ),
+    ),
+)
 
-*basics*
-• `/nugget` - a random nugget fact · `/nugget 8ball <question>` - magic 8-ball
-• `/nugget help` - this message
-• `/nugget accounts` - explain the bot, Boi, your profile, and Jev
-• `/nugget boi [name <new name>]` - owner: show or rename the Boi Slack account
-• `/nugget control [create|set #channel|status|off]` - owner: private room with the bots
-• `/nugget ping` - check I'm alive
-• `/nugget stop` - cancel the reply I'm working on in this thread
-• `/nugget messages [today|yesterday|YYYY-MM-DD]` - owner: your message count and 14-day average
-• `/nugget morning` / `/nugget wrapup` / `/nugget sky` - owner: preview the optional DMs
-• `/nugget game [tictactoe|connect4|hangman|wordle|mastermind|move|status|quit]` - owner: games in a DM
-• `/nugget aitask [list|add|pause|resume|run|remove]` - owner: run a prompt as a real agent turn later
-• `/nugget compact` - owner: replace a long DM/thread with a summary and keep the last 6 turns
-• `/nugget weekly` - owner: preview the weekly journal recap
-• `/nugget news` - owner: check Hack Club news now
-• `/nugget hackatime_watch` - owner: check the Hackatime total
-• `/nugget ban @user [90m|12h|7d|perm] [reason]` - admin: block someone from the bot
-• `/nugget unban @user` / `/nugget bans` - admin: manage the ban list
-• `/nugget quality [7d]` - admin: answer ratings, latency, spend and top tools
-• `/nugget faq [list|add|remove|clear|import]` - admin: the FAQ used for help-channel first passes
-• `/nugget helpchannel [list|add|remove]` - admin: enable the help first pass (`ask` or `suggest`)
-• `/nugget snippet [list|add|remove]` - staff: canned replies, triggered with `?name`
-• `/nugget pingpolice [list|add|off|on|remove|stats]` - staff: warn people while they type in a thread that pinged a user group
-• `/nugget anchor [status|propose|approve|deny|on|off|repost|remove]` - admin: pinned channel guide with approvals
-• `/nugget home` - refresh the App Home tab
-• `/nugget mcp [list|add|token|refresh|tools|enable|disable|remove]` - owner: connect MCP servers
-• `/nugget id` - show channel/user ids
-• `/nugget whois @someone`
+HELP_TOPIC_ALIASES = {
+    "reminder": "reminders", "remind": "reminders", "timer": "reminders", "timers": "reminders",
+    "todo": "tasks", "todos": "tasks", "task": "tasks",
+    "games": "fun", "game": "fun", "poll": "fun", "polls": "fun", "dice": "fun",
+    "media": "ai", "image": "ai", "images": "ai", "emoji": "ai",
+    "chat": "chats", "memory": "chats", "secret": "chats", "forget": "chats",
+    "mute": "privacy", "conduct": "privacy", "report": "privacy", "ban": "privacy",
+    "welcome": "community", "access": "community", "faq": "community", "help": "community",
+    "setup": "admin", "config": "admin", "personal": "owner", "extras": "owner",
+}
 
-*fun*
-• `/nugget roll 2d6+3` - dice (`d20`, `4d8-1`) · `/nugget flip` - coin flip
-• `/nugget choose pizza | tacos | sushi` - pick one for you
-• `/nugget poll "lunch?" "pizza" "tacos"` - run a quick poll (`/nugget pollclose <id>` to close)
 
-*welcoming / access*
-• `/nugget access` - request tier 2 access
-• `/nugget pending` - admin: list pending requests
-• `/nugget accesspanel` - admin: post/update the access panel
-• `/nugget pinggroup [join|leave|panel]` - manage the ping group
+def _help_section(title: str, lines: list[str]) -> str:
+    return f"*{title}*\n" + "\n".join(f"• {line}" for line in lines)
 
-*setup*
-• `/nugget setup` - connect Google, Mac, GitHub, email, or your Slack profile
-• `/nugget setup status` - see what is connected
-• `/nugget setup disconnect <name>` - remove stored credentials
 
-*reminders*
-• `/nugget reminder 10m stretch` - DM reminder
-• `/nugget timer 10m stretch` - countdown timer
-• `/nugget alarm daily 07:30 wake up` - daily alarm
-• `/nugget reminder tomorrow 09:00 standup`
-• `/nugget reminder #general daily 09:00 good morning` - admin only
-• `/nugget reminder weekly mon 18:00 weekly recap`
-• `/nugget reminders` - list yours (`/nugget reminders all` for admins)
-• `/nugget cancel <id>`
-• `/nugget schedule <#channel> <when> <text>` - admin scheduled message
-• `/nugget recap` - admin: post the daily recap prompt now
-• `/nugget journal [today|yesterday|YYYY-MM-DD|7d]` - owner: your stored recap journal
+# Every command, whoever may run it. The doc test checks handlers against this.
+HELP = "\n\n".join(
+    _help_section(title, [f"{line}" + ("" if who == "any" else f" ({who})") for who, line in rows])
+    for _, title, rows in HELP_SECTIONS
+)
 
-*ai / media*
-• `/nugget ask <question>` - one-shot ai answer
-• `/nugget emoji export :peak:` - download a custom emoji as a png (private)
-• `/nugget emoji :peak: --bg white --size 512` - flatten a transparent png
-• `/nugget chats` - your DM chats, one thread each
-• `/nugget chat new [title]` (or `/nugget newchat`) - start a new DM chat
-• `/nugget chat use <n>` - switch to an earlier chat
-• `/nugget secret [title]` - unsaved, in-memory chat (web only)
-• `/nugget end [--burn]` - end a secret chat, optionally delete my replies
-• `/nugget summarize [n]` - ai catch-up for this channel
-• `/nugget imagine <prompt> [--wide|--tall|--ratio 4:3]` - image generation
-• `/nugget speak <text>` - generate a voice clip with qwen3 tts
-• `/nugget huddle` - summarize the last huddle with slack ai notes
-• `/nugget imageaccess [list|add @user|remove @user]` - admin: who may make images
-• `/nugget budget` - admin: today's ai spend and limits
-• `/nugget memory [status|search|backfill]` - admin: semantic memory
-• `/nugget forget` - wipe stored ai memory for this chat (DM or channel)
-• `/nugget forget 10` - DM: wipe the last 10 stored turns in this chat
-• `/nugget forget everything about <topic>` - wipe matching notes and turns (owner: every saved chat)
-• `/nugget forget all` - wipe every DM chat in your DMs
+HELP_SHORT = """*{bot}, the short version*
+{talk}
 
-*tasks*
-• `/nugget todo` - list your pending tasks (`/nugget todo all` for all)
-• `/nugget todo add <text>` - add a new task
-• `/nugget todo done <id>` - complete a task
-• `/nugget todo rm <id>` - remove a task
+• `/nugget reminder 10m stretch` - i DM you when it's time
+• `/nugget todo add buy milk` - your list, also on my Home tab
+• `/nugget summarize` - catch up on this channel
+• `/nugget poll "lunch?" "pizza" "tacos"` · `/nugget choose a | b` · `/nugget flip`
+• `/nugget status` - am i up, will i answer here
+• `/nugget mute` - i stop replying to you
 
-*conduct*
-• `/nugget mute` - stop me replying to you until you unmute
-• `/nugget unmute` - let me answer you again
-• `/nugget mute here` - admin: quiet this channel/thread until someone @mentions me
-• `/nugget unmute here` - admin: wake this channel/thread again
-• `/nugget mute list` - admin: list quiet channels and threads
-• `/nugget report [what happened]` - privately relay a conduct report to the owner and moderators
+*more:* `/nugget help &lt;topic&gt;` with {topics}
+`/nugget help all` lists everything you can use"""
 
-*developer & admin*
-• `/nugget sysinfo` - admin: host diagnostics (RAM, CPU, disk, commit)
-• `/nugget storage [prune]` - admin: data usage and retention cleanup
-• `/nugget doctor` - admin: scopes, boi, ai, browser, sandbox, github, sqlite
-• `/nugget config` - view or change runtime settings (recaps, tier2, admin_channel, welcomer, etc.)
-• `/nugget stats` - admin workspace stats
-• `/nugget digest` - admin: daily digest now
 
-or just DM me / mention me and talk to my AI brain."""
+def _help_roles(user_id: str) -> frozenset[str]:
+    settings = runtime.settings
+    roles = {"any"}
+    if getattr(settings, "is_moderator", lambda _user: False)(user_id) is True:
+        roles.add("staff")
+    if settings.is_admin(user_id) is True:
+        roles |= {"staff", "admin"}
+    if user_id == settings.owner_user_id:
+        roles |= {"staff", "admin", "owner"}
+    return frozenset(roles)
+
+
+def build_help(topic: str, user_id: str) -> str:
+    """Help for this person: a short card, one topic, or everything they can run."""
+    roles = _help_roles(user_id)
+    visible = {
+        key: _help_section(title, lines)
+        for key, title, rows in HELP_SECTIONS
+        if (lines := [line for who, line in rows if who in roles])
+    }
+    # `<when>` is a placeholder, not a Slack entity.
+    visible = {key: escape_mrkdwn(text) for key, text in visible.items()}
+    wanted = topic.strip().lower()
+    if wanted in {"all", "everything", "full"}:
+        return "\n\n".join(visible.values())
+    wanted = HELP_TOPIC_ALIASES.get(wanted, wanted)
+    if wanted in visible:
+        return visible[wanted]
+    topics = ", ".join(f"`{key}`" for key in visible)
+    if wanted:
+        return f"no help topic called `{inline_code(topic.strip()[:40])}`. try {topics}, or `all`."
+    talk = (
+        "dm me or @mention me and just talk. most of this works in plain words too."
+        if dm_ai_allowed(runtime.settings, user_id)
+        else "@mention me in a channel i'm in and just talk."
+    )
+    return HELP_SHORT.format(
+        bot=escape_mrkdwn(runtime.settings.bot_name), talk=talk, topics=topics
+    )
 
 
 # --------------------------------------------------------------------- basic
@@ -241,7 +343,7 @@ async def cmd_help(ack, command, client) -> None:
     await _say(
         client,
         command,
-        HELP.format(bot=runtime.settings.bot_name),
+        build_help(command.get("text") or "", command.get("user_id") or ""),
         ephemeral=True,
     )
 
@@ -262,6 +364,63 @@ async def cmd_ping(ack, command, client) -> None:
         f":ping_pong: pong - {escape_mrkdwn(settings.bot_name)} is awake "
         f"({elapsed:.0f} ms api round trip, up {format_uptime(runtime.started_at)}). ai: {ai}",
     )
+
+
+def _ai_state() -> str:
+    """One plain clause about whether replies work, with no provider details."""
+    settings = runtime.settings
+    if not settings.ai_enabled or runtime.agent is None:
+        return "off. commands still work"
+    if runtime.budget is not None and runtime.budget.exhausted():
+        return "out of budget for today, back at 00:00 UTC"
+    blocked, kind = primary_status(runtime.db) if runtime.db is not None else (False, "")
+    if not blocked:
+        return "on"
+    backup = fallback_provider(settings, runtime.db) is not None
+    if kind == KIND_DAILY:
+        return "on the backup model until 00:00 UTC" if backup else "out of budget for today, back at 00:00 UTC"
+    return "on the backup model for now" if backup else "down right now, retrying by itself"
+
+
+def _reply_state(channel: str, user_id: str) -> str:
+    settings = runtime.settings
+    if channel.startswith("D"):
+        return (
+            "i answer everything"
+            if dm_ai_allowed(settings, user_id)
+            else "i only chat in dms with the owner and admins. @mention me in a channel"
+        )
+    if not settings.ai_allowed(channel):
+        return "i don't chat in this channel. commands still work"
+    if mutes.is_muted(runtime.db, channel, None):
+        return "quiet until someone @mentions me"
+    if ambient.allowed(settings, runtime.db, channel):
+        return "i answer mentions, and sometimes chime in"
+    return "i answer when you @mention me or say my name"
+
+
+async def cmd_status(ack, command, client) -> None:
+    """Is it up, will it answer here, and what does this person have open."""
+    await ack()
+    from bot.features import home
+
+    user = command.get("user_id") or ""
+    channel = command.get("channel_id") or ""
+    settings = runtime.settings
+    lines = [
+        f"*{escape_mrkdwn(settings.bot_name)} is up* · {format_uptime(runtime.started_at)}",
+        f"• ai: {_ai_state()}",
+        f"• here: {_reply_state(channel, user)}",
+        f"• you: {home.day_summary(runtime.db, user)}",
+    ]
+    if settings.is_admin(user) is True:
+        states = home.connection_states(runtime.db, settings)
+        connected = sum(1 for state in states if state["connected"])
+        lines.append(
+            f"• setup: {connected}/{len(states)} connected · `/nugget setup status` for details, "
+            "`/nugget doctor` for a full check"
+        )
+    await _say(client, command, "\n".join(lines), ephemeral=True)
 
 
 async def cmd_accounts(ack, command, client) -> None:
@@ -534,7 +693,7 @@ async def cmd_emoji(ack, command, client) -> None:
             await _say(
                 client,
                 command,
-                f":x: couldn't export `:{inline_code(str(name))}:`. check my logs?",
+                f":x: couldn't export `:{inline_code(str(name))}:`. try again in a bit.",
                 ephemeral=not is_dm,
             )
 
@@ -553,6 +712,12 @@ async def cmd_remind(ack, command, client) -> None:
     await _create_reminder(client, command, require_channel=False)
 
 
+async def cmd_timer(ack, command, client) -> None:
+    """Timers and alarms are fine without a label; reminders need a text."""
+    await ack()
+    await _create_reminder(client, command, require_channel=False, default_text="time's up")
+
+
 async def cmd_schedule(ack, command, client) -> None:
     await ack()
     if not runtime.settings.is_admin(command.get("user_id")):
@@ -561,7 +726,13 @@ async def cmd_schedule(ack, command, client) -> None:
     await _create_reminder(client, command, require_channel=True)
 
 
-async def _create_reminder(client, command: dict[str, Any], *, require_channel: bool) -> None:
+async def _create_reminder(
+    client,
+    command: dict[str, Any],
+    *,
+    require_channel: bool,
+    default_text: str = "",
+) -> None:
     settings = runtime.settings
     raw = (command.get("text") or "").strip()
     user_id = command.get("user_id")
@@ -571,13 +742,20 @@ async def _create_reminder(client, command: dict[str, Any], *, require_channel: 
 
     target, rest = await _extract_target(client, raw)
     if target is None:
-        await _usage_reminder(client, command)
+        name = raw.split()[0]
+        await _say(
+            client,
+            command,
+            f"i can't find a channel called `{inline_code(name)}`. pick it from the "
+            "`#` menu, or add me to it if it's private.",
+            ephemeral=True,
+        )
         return
     if require_channel and target == "dm":
         await _say(
             client,
             command,
-            "usage: `/schedule <#channel> <when> <text>` - I need a channel to post in.",
+            "usage: `/nugget schedule <#channel> <when> <text>` - I need a channel to post in.",
             ephemeral=True,
         )
         return
@@ -590,12 +768,24 @@ async def _create_reminder(client, command: dict[str, Any], *, require_channel: 
         target_value = target
 
     parsed = parse_when(rest, tz=tzinfo())
+    time_only = None if parsed else parse_when(rest, tz=tzinfo(), require_rest=False)
+    if time_only and default_text:
+        parsed = time_only
+    elif time_only:
+        await _say(
+            client,
+            command,
+            "got the time, but what should i say? put it after, like "
+            f"`/nugget reminder {inline_code(rest.strip()[:60])} stretch`.",
+            ephemeral=True,
+        )
+        return
     if not parsed:
         await _say(
             client,
             command,
             "couldn't read the time. try `10m`, `tomorrow 09:00`, `daily 08:30`, "
-            "`weekly mon 18:00`, or `in 2h`.",
+            "`weekdays 09:00`, `weekly mon 18:00` or `in 2h`.",
             ephemeral=True,
         )
         return
@@ -606,14 +796,15 @@ async def _create_reminder(client, command: dict[str, Any], *, require_channel: 
         user_id=user_id,
         target=target_value,
         parsed=parsed,
-        text=parsed.rest,
+        text=parsed.rest or default_text,
         tz=tzinfo(),
     )
     if not reminder:
         await _say(
             client,
             command,
-            "you've hit your reminder limit; cancel some first.",
+            "you've hit your reminder limit. `/nugget reminders` lists them, "
+            "`/nugget cancel <id>` clears one.",
             ephemeral=True,
         )
         return
@@ -642,9 +833,9 @@ async def _usage_reminder(client, command) -> None:
     await _say(
         client,
         command,
-        "usage: `/reminder <when> <text>` or `/reminder <#channel> <when> <text>`\n"
-        "examples: `/reminder 10m stretch`, `/reminder tomorrow 09:00 standup`, "
-        "`/reminder #general daily 09:00 good morning`",
+        "usage: `/nugget reminder <when> <text>`\n"
+        "like `/nugget reminder 10m stretch`, `/nugget reminder tomorrow 09:00 standup` "
+        "or `/nugget reminder weekdays 08:30 meds`",
         ephemeral=True,
     )
 
@@ -656,7 +847,7 @@ async def cmd_reminders(ack, command, client) -> None:
     show_all = text in {"all", "everything"} and runtime.settings.is_admin(user_id)
     rows = runtime.db.list_reminders(None if show_all else user_id)
     if not rows:
-        await _say(client, command, "you have no active reminders.", ephemeral=True)
+        await _say(client, command, "no reminders yet. `/nugget reminder 10m stretch` sets one.", ephemeral=True)
         return
     tz = tzinfo()
     lines = ["*active reminders*"]
@@ -670,7 +861,7 @@ async def cmd_cancel(ack, command, client) -> None:
     await ack()
     raw = (command.get("text") or "").strip().lstrip("#")
     if not raw.isdigit():
-        await _say(client, command, "usage: `/cancel <reminder-id>`", ephemeral=True)
+        await _say(client, command, "usage: `/nugget cancel <id>`. `/nugget reminders` shows the ids.", ephemeral=True)
         return
     reminder_id = int(raw)
     reminder = runtime.db.reminder(reminder_id)
@@ -715,6 +906,10 @@ async def cmd_roll(ack, command, client) -> None:
     )
 
 
+async def cmd_flip(ack, command, client) -> None:
+    await cmd_roll(ack, {**command, "text": "coin"}, client)
+
+
 async def cmd_choose(ack, command, client) -> None:
     await ack()
     raw = command.get("text") or ""
@@ -722,7 +917,7 @@ async def cmd_choose(ack, command, client) -> None:
     if len(options) < 2:
         options = [item.strip() for item in raw.split(",") if item.strip()]
     if len(options) < 2:
-        await _say(client, command, "usage: `/choose pizza | tacos | sushi`", ephemeral=True)
+        await _say(client, command, "usage: `/nugget choose pizza | tacos | sushi`", ephemeral=True)
         return
     choice = random.choice(options)
     await post(client, command["channel_id"], f"<@{command['user_id']}> I pick: *{escape_mrkdwn(choice)}*")
@@ -1735,7 +1930,7 @@ async def cmd_todo(ack, command, client) -> None:
         tasks = runtime.db.list_tasks(user, show_all=show_all) if runtime.db else []
         if not tasks:
             msg = (
-                "you don't have any pending tasks! :tada:"
+                "nothing on your list. `/nugget todo add <text>` adds something."
                 if not show_all
                 else "you don't have any tasks recorded yet."
             )
@@ -1747,6 +1942,9 @@ async def cmd_todo(ack, command, client) -> None:
             title = escape_mrkdwn(str(t["title"]))
             title = f"~{title}~" if t["done"] else title
             lines.append(f"{box} `#{t['id']}` {title}")
+        hidden = 0 if show_all else runtime.db.active_task_count(user) - len(tasks)
+        if hidden > 0:
+            lines.append(f"...and {hidden} more")
         lines.append("\n_use `/nugget todo add <text>`, `/nugget todo done <id>`, `/nugget todo rm <id>`_")
         await _say(client, command, "\n".join(lines), ephemeral=True)
         return
@@ -1755,16 +1953,7 @@ async def cmd_todo(ack, command, client) -> None:
         if not arg:
             await _say(client, command, "usage: `/nugget todo add <task description>`", ephemeral=True)
             return
-        task_id = runtime.db.add_task(user, arg) if runtime.db else 0
-        if not task_id:
-            await _say(
-                client,
-                command,
-                "you have 200 pending tasks already. finish or remove some first (`/nugget todo clear`).",
-                ephemeral=True,
-            )
-            return
-        await _say(client, command, f":white_check_mark: added task `#{task_id}`: {inline_code(arg)}", ephemeral=True)
+        await _add_task(client, command, user, arg)
         return
 
     if sub in {"done", "complete", "check", "finish", "x"}:
@@ -1812,8 +2001,21 @@ async def cmd_todo(ack, command, client) -> None:
         return
 
     # Treat bare `/nugget todo buy milk` as adding a task directly
-    task_id = runtime.db.add_task(user, text) if runtime.db else 0
-    await _say(client, command, f":white_check_mark: added task `#{task_id}`: {inline_code(text)}", ephemeral=True)
+    await _add_task(client, command, user, text)
+
+
+async def _add_task(client, command: dict[str, Any], user: str, title: str) -> None:
+    task_id = runtime.db.add_task(user, title) if runtime.db else 0
+    if not task_id:
+        await _say(
+            client,
+            command,
+            "you have 200 pending tasks already. finish or remove some first "
+            "(`/nugget todo done <id>`, `/nugget todo rm <id>`).",
+            ephemeral=True,
+        )
+        return
+    await _say(client, command, f":white_check_mark: added task `#{task_id}`: {escape_mrkdwn(title)}", ephemeral=True)
 
 
 # ------------------------------------------------------------------- helpers

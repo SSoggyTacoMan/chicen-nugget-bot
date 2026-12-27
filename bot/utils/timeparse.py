@@ -6,6 +6,7 @@ Examples that work:
     in 30 minutes          tomorrow 09:00         today 18:30
     mon 09:00              friday 17:00           2026-11-10 09:00
     daily 09:00            weekly mon 09:00       every 2h
+    weekdays 09:00
 
 The first matching time expression is removed from the front of the text and
 everything left is the reminder body.
@@ -15,7 +16,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 WEEKDAYS = {
@@ -67,6 +68,9 @@ _EVERY_RE = re.compile(
     rf"^every\s+(\d+)\s*({_UNIT_RE})\b\s*", re.IGNORECASE
 )
 _DAILY_RE = re.compile(rf"^(?:daily|every day)\s+(?:at\s+)?{_TIME_PAT}\s*", re.IGNORECASE)
+_WEEKDAYS_RE = re.compile(
+    rf"^(?:weekdays|every weekday)\s+(?:at\s+)?{_TIME_PAT}\s*", re.IGNORECASE
+)
 _WEEKLY_RE = re.compile(
     rf"^(?:weekly|every)\s+({'|'.join(WEEKDAYS)})\s+(?:at\s+)?{_TIME_PAT}\s*",
     re.IGNORECASE,
@@ -120,9 +124,17 @@ class ParsedWhen:
 MAX_RELATIVE_MINUTES = 5_256_000
 
 
+def _add_elapsed(when: datetime, delta: timedelta) -> datetime:
+    """Add real time. Aware datetimes add wall-clock time, which is an hour off
+    when "in 2h" crosses a daylight-saving change."""
+    return (when.astimezone(timezone.utc) + delta).astimezone(when.tzinfo)
+
+
 def _safe_when(now: datetime, minutes: int) -> datetime | None:
     try:
-        return now + timedelta(minutes=min(MAX_RELATIVE_MINUTES, max(0, minutes)))
+        return _add_elapsed(
+            now, timedelta(minutes=min(MAX_RELATIVE_MINUTES, max(0, minutes)))
+        )
     except OverflowError:
         return None
 
@@ -133,6 +145,14 @@ def _at(now: datetime, day_offset: int, hour: int, minute: int) -> datetime | No
     return datetime.combine(
         (now + timedelta(days=day_offset)).date(), time(hour, minute), tzinfo=now.tzinfo
     )
+
+
+def _next_weekday_clock(after: datetime, hour: int, minute: int) -> datetime | None:
+    """The next Monday-to-Friday HH:MM strictly after ``after``."""
+    candidate = _next_clock(after, hour, minute)
+    while candidate is not None and candidate.weekday() >= 5:
+        candidate += timedelta(days=1)
+    return candidate
 
 
 def _next_clock(now: datetime, hour: int, minute: int) -> datetime | None:
@@ -193,6 +213,14 @@ def parse_when(
             hour, minute = hm
             first = _next_clock(now, hour, minute)
             return result(first, match.end(), f"daily:{hour:02d}:{minute:02d}")
+
+    match = _WEEKDAYS_RE.match(source)
+    if match:
+        hm = _extract_hm(match.groups())
+        if hm:
+            hour, minute = hm
+            first = _next_weekday_clock(now, hour, minute)
+            return result(first, match.end(), f"weekdays:{hour:02d}:{minute:02d}")
 
     match = _WEEKLY_RE.match(source)
     if match:
@@ -285,7 +313,7 @@ def next_occurrence(
         # millions of iterations for a one-minute recurrence.
         skips = max(0, (now - after) // interval)
         try:
-            return after + interval * (skips + 1)
+            return _add_elapsed(after, interval * (skips + 1))
         except OverflowError:
             return None
 
@@ -298,6 +326,13 @@ def next_occurrence(
         if candidate and candidate <= after:
             candidate += timedelta(days=1)
         return candidate
+
+    if kind == "weekdays":
+        try:
+            hour, minute = (int(part) for part in value.split(":", 1))
+        except ValueError:
+            return None
+        return _next_weekday_clock(after, hour, minute)
 
     if kind == "weekly":
         try:
@@ -336,6 +371,8 @@ def describe_recurrence(recurrence: str | None) -> str:
         return f"every {minutes}m"
     if kind == "daily":
         return f"daily at {value}"
+    if kind == "weekdays":
+        return f"weekdays at {value}"
     if kind == "weekly":
         try:
             weekday_s, clock = value.split(":", 1)

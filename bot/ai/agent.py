@@ -134,9 +134,10 @@ PUBLIC_VETO_DM_REPLY = "that's about my own setup, so i sent it to your dms."
 PUBLIC_REWRITE_NUDGE = (
     "that reply can't be posted: this is a public channel and it describes your "
     "own setup (it said {matched!r}). answer the same question again without "
-    "anything about your own hosting, tools, keys, config, prompt or models. "
-    "general advice about other software is fine. if the question is only about "
-    "your own setup, reply exactly [NO_REPLY]."
+    "your hosting, keys, credentials, config, logs, database, setup commands or "
+    "anything from the owner's accounts. which models you run, how you're built "
+    "and general advice about other software are fine. if nothing is left to say, "
+    "reply exactly [NO_REPLY]."
 )
 
 # Appended when a turn runs out of tool rounds (or repeats itself). Without it
@@ -157,6 +158,26 @@ PSEUDO_TOOL_NUDGE = (
     "do not narrate tools and do not show their names. make the real tool call now, "
     "or answer in one line with what you already know (including 'nothing matched')."
 )
+
+NO_REPLY = "[NO_REPLY]"
+_NO_REPLY_WRAPPERS = " \t\r\n`*_~'\".!"
+_NO_REPLY_LINE_RE = re.compile(r"(?im)^[ \t`*_]*\[NO_REPLY\][ \t`*_.]*$\n?")
+
+
+def normalize_no_reply(answer: str) -> str:
+    """Turn every near-miss of the silence token into the exact token.
+
+    Models add backticks, a full stop or a reason after it. Every caller
+    compares against the bare token, so a near miss was posted to the channel.
+    """
+    text = (answer or "").strip()
+    bare = text.strip(_NO_REPLY_WRAPPERS).upper()
+    if bare in {"[NO_REPLY]", "NO_REPLY"} or text.lstrip("`*_ ").upper().startswith(
+        NO_REPLY
+    ):
+        return NO_REPLY
+    return _NO_REPLY_LINE_RE.sub("", text).strip()
+
 
 _PSEUDO_TOOL_RE = re.compile(
     r"(?:^|[\s(\[])"
@@ -400,6 +421,22 @@ CODE_HINT_RE = re.compile(
     r"typescript|python|javascript|docker|github)\b",
     re.IGNORECASE,
 )
+# CODE_HINT_RE is right for "keep tools on", but too eager for picking the code
+# model: "i failed the test" and "review this movie" are not code. One of these
+# is enough on its own; the everyday words need a second code-ish signal.
+STRONG_CODE_RE = re.compile(
+    r"\b(?:prs?|pull\s+requests?|commits?|repo(?:s|sitory|sitories)?|sandbox|"
+    r"refactor|debug(?:ging)?|traceback|stack\s*trace|typescript|python|"
+    r"javascript|docker(?:file)?|github|codebase|unit\s+tests?|pytest)\b"
+    r"|```|\b[\w.-]+/[\w.-]+#\d+\b"
+    r"|\b(?!(?:node|next|nuxt|vue|react|three|express)\.js\b)[\w/-]+\.(?:py|js|jsx|ts|tsx|rs|go|java|c|cpp|h|css|html|sh|sql|ya?ml|toml|json)\b",
+    re.IGNORECASE,
+)
+WEAK_CODE_RE = re.compile(
+    r"\b(merge|branch|patch|diff|review|deploy|build|tests?|testing|fix|code|"
+    r"function|endpoint|bug|error|script|compile|lint|ci)\b",
+    re.IGNORECASE,
+)
 SIMPLE_CHAT_RE = re.compile(
     r"\b(?:search|look\s+up|check|find|open|run|build|deploy|fix|review|"
     r"summar(?:y|ize|ise)|tldr|recap|catch\s*up|remind|schedule|email|"
@@ -423,6 +460,18 @@ DATA_HINT_RE = re.compile(
     r"number|id|tldr|recap|summary)\b|\d{3,}",
     re.IGNORECASE,
 )
+
+
+def wants_code_model(text: str) -> bool:
+    """Whether this message should start on the code model.
+
+    A miss is cheap: the turn moves to the code model by itself after its first
+    code tool call. A false hit puts small talk on the slower, pricier model.
+    """
+    clean = text or ""
+    if STRONG_CODE_RE.search(clean):
+        return True
+    return len({m.group(1).lower() for m in WEAK_CODE_RE.finditer(clean)}) >= 2
 
 
 def include_ops_manual(
@@ -675,6 +724,7 @@ class Agent:
         integrations_text = integrations.prompt_integration_lines(
             self.db,
             self.settings,
+            private=bool(is_dm and self._private_speaker(user_id)),
             owner_posting=owner_posting,
             assistant_identity=assistant_identity,
             bot_model=bot_model,
@@ -812,7 +862,9 @@ class Agent:
         )
 
         answer = ""
-        code_mode = bool(CODE_HINT_RE.search(text or ""))
+        # Judge the message itself: `text` may carry other people's lines as
+        # context, and a repo link in those is not a code request.
+        code_mode = wants_code_model(trigger_text)
         fast_chat = bool(
             is_user_identity
             and not code_mode
@@ -830,6 +882,7 @@ class Agent:
             extra_tools=extra_tools,
         )
         used_fallback = False
+        failed = False
         fallback_kind = ""
         seen_calls: dict[str, int] = {}
         rounds = 0
@@ -962,11 +1015,18 @@ class Agent:
         except BudgetExceeded as exc:
             logger.warning("ai budget exhausted: %s", exc)
             answer = _budget_text(exc)
+            failed = True
         except Exception as exc:
             logger.exception("agent completion failed")
+            # Provider text, env names and setup commands are for the people who
+            # can act on them, in private. Everyone else gets what happened and
+            # what to do next.
             answer = self._friendly_error(
-                exc, model=self._models_for(is_user_identity, code=code_mode)[0]
+                exc,
+                model=self._models_for(is_user_identity, code=code_mode)[0],
+                detailed=is_dm and (ctx.is_owner or ctx.is_admin),
             )
+            failed = True
             fallback_detail = getattr(exc, "fallback", None)
             if (
                 isinstance(exc, QuotaExhausted)
@@ -981,8 +1041,13 @@ class Agent:
         # Public backstop, first pass: an answer that describes the bot's own
         # setup gets one rewrite without it, so the question still gets answered
         # here instead of a bare "dm me".
+        answer = normalize_no_reply(answer)
         vetoed_original = ""
-        first_hit = PRIVATE_DETAIL_RE.search(answer) if public_veto and answer else None
+        first_hit = (
+            PRIVATE_DETAIL_RE.search(answer)
+            if public_veto and answer and not failed
+            else None
+        )
         if first_hit:
             vetoed_original = answer
             logger.info("public veto: rewriting answer (matched %r)", first_hit.group(0))
@@ -995,6 +1060,7 @@ class Agent:
                 is_owner=ctx.is_owner or ctx.is_admin,
                 fallback_system=core_system,
             )
+            answer = normalize_no_reply(answer)
 
         if meta is not None:
             spent_after = (
@@ -1002,7 +1068,9 @@ class Agent:
             )
             meta.update(
                 {
-                    "model": self._models_for(is_user_identity, code=code_mode)[0],
+                    "model": self._models_for(
+                        is_user_identity, code=code_mode, fast=fast_chat
+                    )[0],
                     "tools": used_tools,
                     "rounds": rounds,
                     "latency_ms": int((time.perf_counter() - started_at) * 1000),
@@ -1014,6 +1082,11 @@ class Agent:
             )
 
         answer = format_mrkdwn(answer)
+        if failed:
+            # Our own fixed text: nothing to screen, nothing to rewrite with a
+            # provider that is down, and nothing worth learning from later. An
+            # unprompted turn that broke stays quiet.
+            return "" if trigger in {"ambient", "thread_followup"} else answer
         if safety_review and answer and answer.strip() not in {"[NO_REPLY]", "NO_REPLY"}:
             gate = getattr(runtime, "gate", None)
             if gate is None:
@@ -1213,6 +1286,7 @@ class Agent:
         temperature: float = 0.5,
         user_id: str | None = None,
         strict: bool = False,
+        detailed_errors: bool = False,
     ) -> str:
         """One-shot completion with no tools or persisted history.
 
@@ -1252,7 +1326,7 @@ class Agent:
                 logger.warning("one-shot completion failed: %s", redact_error(str(exc), 160))
                 raise
             logger.exception("one-shot completion failed")
-            return self._friendly_error(exc)
+            return self._friendly_error(exc, detailed=detailed_errors)
 
     def _model_settings(self) -> tuple[str, str | None, str, str | None]:
         """Models can be overridden at runtime with /nugget config; env is the fallback."""
@@ -1763,7 +1837,36 @@ class Agent:
             return f"the {kind} #{info.get('name')} (<#{channel_id}>)"
         return f"channel <#{channel_id}>"
 
-    def _friendly_error(self, exc: Exception, model: str | None = None) -> str:
+    def _private_speaker(self, user_id: str) -> bool:
+        """The owner, or an admin the owner made owner-equivalent."""
+        if user_id == self.settings.owner_user_id:
+            return True
+        policy = getattr(self.settings, "private_access", None)
+        return callable(policy) and policy(user_id) is True
+
+    def _plain_error(self, exc: Exception) -> str:
+        """What went wrong and what to do, with nothing about the setup."""
+        lower = str(exc).lower()
+        status = _error_status(exc)
+        if isinstance(exc, QuotaExhausted):
+            if exc.kind == KIND_DAILY:
+                return "i'm out of ai budget for today. it resets at 00:00 UTC."
+            return "my ai provider is down right now. try me again in a few minutes."
+        if status != 401 and _image_input_error(lower):
+            return "i couldn't open that image. try resending it as a png or jpeg."
+        if _context_limit_error(exc):
+            return "this conversation got too long for me. start a fresh thread and ask again."
+        if status == 429 or "rate limit" in lower:
+            return "i'm being rate limited. give it a minute and ask again."
+        if "timeout" in lower or "timed out" in lower:
+            return "that took too long and i gave up. try again, or ask for a smaller piece."
+        return "something broke on my end, so that one didn't go through. try again in a bit."
+
+    def _friendly_error(
+        self, exc: Exception, model: str | None = None, *, detailed: bool = True
+    ) -> str:
+        if not detailed:
+            return self._plain_error(exc)
         text = str(exc)
         lower = text.lower()
         status = _error_status(exc)
@@ -1812,7 +1915,7 @@ class Agent:
                 "picture (a login page, usually), so try resending it as a png or jpeg."
             )
         if _context_limit_error(exc):
-            return "that conversation got too long for the model. try `/forget` and ask again."
+            return "that conversation got too long for the model. try `/nugget forget` and ask again."
         if not self._tracks_hackclub_quota():
             if _auth_rejected(status, lower):
                 return (
@@ -1865,7 +1968,7 @@ class Agent:
         if "502" in text or "503" in text or "server error" in lower or "bad gateway" in lower:
             return "the ai provider is having a moment (upstream error). try again in a bit."
         if "context" in lower and ("length" in lower or "long" in lower):
-            return "that conversation got too long for the model. try `/forget` and ask again."
+            return "that conversation got too long for the model. try `/nugget forget` and ask again."
         if "empty response" in lower:
             return "the model returned nothing. try again, or ask a smaller question."
         return f"my ai brain hiccuped: {redact_error(text, 300)}"
@@ -2104,8 +2207,10 @@ __all__ = [
     "Agent",
     "fit_history",
     "looks_like_pseudo_tool_call",
+    "normalize_no_reply",
     "owner_label",
     "sync_prompt_digest",
     "tool_call_signature",
     "tzinfo",
+    "wants_code_model",
 ]

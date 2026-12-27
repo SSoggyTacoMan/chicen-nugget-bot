@@ -2,8 +2,9 @@
 
 Slack's streaming API is still sharp-edged: a stream can expire before the final
 text arrives. This wrapper therefore treats streaming as a presentation layer,
-not a delivery guarantee. If start or stop fails, the caller posts the answer
-normally; the placeholder is deleted first so the user never sees it twice.
+not a delivery guarantee. If start or stop fails, or the answer is longer than a
+stream can hold, the caller posts it normally; the placeholder is deleted first
+so the user never sees it twice.
 """
 
 from __future__ import annotations
@@ -127,14 +128,14 @@ class ReplySurface:
         if not body:
             # A no-reply or cancelled turn should remove the placeholder, not
             # leave a "_done._" message in the channel.
-            try:
-                await self.client.chat_delete(channel=self.channel, ts=self.ts)
-                self._streamed = True
-                return True
-            except Exception:  # noqa: BLE001
-                logger.debug("could not delete the empty stream", exc_info=True)
-                return False
-        body = body[:MAX_STREAM_CHARS]
+            self._streamed = await self._discard()
+            return self._streamed
+        if len(body) > MAX_STREAM_CHARS:
+            # Cutting it here would drop the end of the answer without a word.
+            # The normal path splits it into messages instead.
+            logger.info("answer is too long to stream; using a normal reply")
+            await self._discard()
+            return False
         try:
             extra: dict[str, str] = {}
             if self.recipient_team_id:
@@ -151,10 +152,15 @@ class ReplySurface:
             return True
         except Exception:  # noqa: BLE001 - the caller will post normally
             logger.warning("stream stop failed; falling back to a normal post", exc_info=True)
-            try:
-                await self.client.chat_delete(channel=self.channel, ts=self.ts)
-            except Exception:  # noqa: BLE001
-                logger.debug("could not delete the failed stream placeholder", exc_info=True)
+            await self._discard()
+            return False
+
+    async def _discard(self) -> bool:
+        try:
+            await self.client.chat_delete(channel=self.channel, ts=self.ts)
+            return True
+        except Exception:  # noqa: BLE001 - a leftover placeholder is cosmetic
+            logger.debug("could not delete the stream placeholder", exc_info=True)
             return False
 
     async def abort(self) -> None:

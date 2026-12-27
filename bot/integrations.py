@@ -331,8 +331,14 @@ def prompt_integration_lines(
     assistant_identity: bool = False,
     bot_model: str,
     assistant_model: str,
+    private: bool = True,
 ) -> str:
-    """Accurate, compact integration status for the persona prompt."""
+    """Accurate, compact integration status for the persona prompt.
+
+    ``private`` is a DM with the owner (or an owner-equivalent admin). Any other
+    turn only learns whether a service is connected: account names and setup
+    steps would otherwise sit in the context of a stranger's conversation.
+    """
     google = google_credentials(db, settings)
     mac = mac_config(db, settings)
     github = github_config(db, settings)
@@ -386,6 +392,26 @@ def prompt_integration_lines(
     ]
     api_state = ", ".join(connected_apis) if connected_apis else "none"
     watcher_state = ", ".join(_active_watchers(db, settings)) or "off"
+    if not private:
+        google_ok = bool(
+            (google["refresh_token"] and google["client_id"] and google["client_secret"])
+            or google["access_token"]
+        )
+        email_ok = bool(imap["host"] and imap["user"] and imap["password"])
+
+        def state(ok: bool) -> str:
+            return "connected (owner only)" if ok else "not connected"
+
+        return (
+            f"- GitHub: {'connected (owner only)' if github['token'] else 'public reads only'}\n"
+            f"- Extra APIs: {state(bool(connected_apis))}\n"
+            f"- Google Workspace: {state(google_ok)}\n"
+            f"- Mac control: {state(bool(mac['url'] or sys.platform == 'darwin'))}\n"
+            f"- Email: {state(email_ok)}\n"
+            f"- {assistant_name(settings, db)} user account: "
+            f"{'connected' if assistant_identity else 'not connected'}\n"
+            "- anything marked owner only is used in the owner's DMs, never in a shared room"
+        )
     return (
         f"- GitHub & Hackatime: {gh_state}\n"
         f"- Extra APIs (generic api_request): {api_state}\n"

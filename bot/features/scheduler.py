@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import suppress
-from datetime import datetime
+from datetime import datetime, timezone
 
 from bot.features import (
     ai_tasks,
@@ -25,12 +25,14 @@ from bot.reminders import create_reminder, dm_target
 from bot.runtime import runtime
 from bot.slack_api import post
 from bot.utils.text import disarm_broadcasts, disarm_mentions, redact_error
-from bot.utils.timeparse import next_occurrence, parse_when
+from bot.utils.timeparse import format_when, next_occurrence, parse_when
 from bot.utils.tz import tzinfo
 
 logger = logging.getLogger(__name__)
 
 TICK_SECONDS = 15
+# Past this, a delivered reminder says when it was meant to arrive.
+LATE_AFTER_SECONDS = 600
 _task: asyncio.Task | None = None
 _scheduled_jobs: set[asyncio.Task] = set()
 
@@ -366,6 +368,17 @@ async def _tick() -> None:
                 )
 
 
+def _late_note(reminder: dict) -> str:
+    """Own up to a DM reminder that arrives well after it was due (after downtime)."""
+    due = reminder.get("next_run")
+    if not due or not str(reminder.get("target") or "").startswith("dm:"):
+        return ""
+    if datetime.now(timezone.utc).timestamp() - float(due) < LATE_AFTER_SECONDS:
+        return ""
+    tz = tzinfo()
+    return f"\n_sorry, late. this was due {format_when(datetime.fromtimestamp(float(due), tz), tz)}_"
+
+
 async def _deliver(reminder: dict) -> bool:
     client = runtime.client
     if client is None:
@@ -429,7 +442,7 @@ async def _deliver(reminder: dict) -> bool:
     else:
         # reminder text is user-written and lands in a channel; never let it
         # broadcast-ping everyone on delivery
-        text = disarm_mentions(disarm_broadcasts(reminder["text"]))
+        text = disarm_mentions(disarm_broadcasts(reminder["text"])) + _late_note(reminder)
 
     target = reminder["target"]
     delivered = False

@@ -123,3 +123,100 @@ def test_stream_finish_disarms_broadcast_mentions():
         assert "@channel" in body
 
     asyncio.run(main())
+
+
+def test_overlong_answer_is_posted_normally_instead_of_cut():
+    from bot.slack_stream import MAX_STREAM_CHARS
+
+    async def main():
+        client = AsyncMock()
+        client.chat_startStream.return_value = {"ts": "1.1"}
+        surface = ReplySurface(client, "D1", "1.0", enabled=True)
+        await surface.start()
+        assert await surface.finish("x" * (MAX_STREAM_CHARS + 1)) is False
+        client.chat_delete.assert_awaited_once()
+        client.chat_stopStream.assert_not_awaited()
+
+    asyncio.run(main())
+
+
+def _run_streamed_dm(tmp_path, monkeypatch, client, reply):
+    """One owner DM with streaming on; returns what the normal path posted."""
+    from types import SimpleNamespace
+
+    from bot.db import Database
+    from bot.features import agent as feature
+    from bot.runtime import runtime
+
+    db = Database(str(tmp_path / "stream.db"))
+    db.init()
+    db.kv_set("config:stream_replies", "on")
+    settings = _settings()
+    settings.dm_ai_allowed.return_value = True
+    settings.ai_enabled = True
+    old = {k: getattr(runtime, k) for k in ("db", "settings", "agent", "user_id", "user_client")}
+    runtime.db, runtime.settings, runtime.user_id, runtime.user_client = db, settings, "", None
+    runtime.agent = SimpleNamespace(reply=reply)
+    posted = []
+
+    async def chunks(_client, _channel, text, **_kw):
+        posted.append(text)
+        return ["9.9"]
+
+    monkeypatch.setattr(feature, "_post_chunks", chunks)
+    monkeypatch.setattr(feature, "user_retry_after", lambda _user: 0)
+    monkeypatch.setattr(feature, "fetch_slack_images", AsyncMock(return_value=[]))
+    monkeypatch.setattr(feature, "transcribe_slack_audio", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        feature.dm_chats,
+        "route_dm",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                conversation="dm:U_OWNER:1.0", thread_ts="1.0", secret=None,
+                text="", redirected=False, chat_ts="1.0", title="",
+            )
+        ),
+    )
+    try:
+        asyncio.run(
+            feature._handle_dm(
+                {"user": "U_OWNER", "channel": "D1", "text": "how's the build", "ts": "1.2", "thread_ts": "1.0"},
+                client,
+            )
+        )
+    finally:
+        for key, value in old.items():
+            setattr(runtime, key, value)
+    return posted
+
+
+def _stream_client():
+    client = AsyncMock()
+    client.chat_startStream.return_value = {"ts": "5.5"}
+    return client
+
+
+def test_streamed_dm_delivers_the_answer(tmp_path, monkeypatch):
+    # finish() used to run before finish(answer): it deleted the placeholder,
+    # reported success, and the answer was never sent anywhere.
+    client = _stream_client()
+    posted = _run_streamed_dm(tmp_path, monkeypatch, client, AsyncMock(return_value="build's green"))
+    assert client.chat_stopStream.await_args.kwargs["markdown_text"] == "build's green"
+    client.chat_delete.assert_not_awaited()
+    assert posted == []
+
+
+def test_streamed_dm_falls_back_when_the_stream_expired(tmp_path, monkeypatch):
+    client = _stream_client()
+    client.chat_stopStream.side_effect = RuntimeError("message_not_in_streaming_state")
+    posted = _run_streamed_dm(tmp_path, monkeypatch, client, AsyncMock(return_value="build's green"))
+    assert posted == ["build's green"]
+    client.chat_delete.assert_awaited_once()
+
+
+def test_streamed_dm_with_no_reply_removes_the_placeholder(tmp_path, monkeypatch):
+    client = _stream_client()
+    posted = _run_streamed_dm(tmp_path, monkeypatch, client, AsyncMock(return_value="[NO_REPLY]"))
+    assert posted == []
+    client.chat_delete.assert_awaited_once()
+    client.chat_stopStream.assert_not_awaited()
