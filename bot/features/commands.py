@@ -15,6 +15,7 @@ from bot.config import dm_ai_allowed
 from bot.ai.quota import KIND_DAILY, primary_status
 from bot.ai.quota import describe as quota_description
 from bot.features import mutes, retention
+from bot.features.control import is_control_channel
 from bot.features.stats import (
     build_digest,
     collect_system_diagnostics,
@@ -190,7 +191,7 @@ HELP_SECTIONS: tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...] = (
             ("any", "`/nugget imagine <prompt> [--wide|--tall|--ratio 4:3]` - make an image, if you have access"),
             ("any", "`/nugget emoji export :peak:` - an emoji as a png (`--bg white`, `--size 512`)"),
             ("admin", "`/nugget speak <text>` - voice clip"),
-            ("owner", "`/nugget huddle` - summarize the last huddle that had slack ai notes"),
+            ("private", "`/nugget huddle` - summarize the last huddle that had slack ai notes"),
         ),
     ),
     (
@@ -202,7 +203,7 @@ HELP_SECTIONS: tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...] = (
             ("any", "`/nugget secret [title]` - a chat i don't save · `/nugget end [--burn]` - end it"),
             ("any", "`/nugget forget` - wipe what i stored for this chat · `/nugget forget 10` - only the last 10 turns"),
             ("any", "`/nugget forget everything about <topic>` · `/nugget forget all`"),
-            ("owner", "`/nugget compact` - turn a long chat into a summary and keep the last 6 turns"),
+            ("private", "`/nugget compact` - turn a long chat into a summary and keep the last 6 turns"),
             ("admin", "`/nugget memory [status|search|backfill]` - semantic memory"),
         ),
     ),
@@ -276,9 +277,12 @@ def _help_section(title: str, lines: list[str]) -> str:
     return f"*{title}*\n" + "\n".join(f"• {line}" for line in lines)
 
 
+# "private" is the owner, plus admins when ADMIN_PRIVATE_ACCESS is on.
+_ROLE_LABELS = {"private": "owner or trusted admin"}
+
 # Every command, whoever may run it. The doc test checks handlers against this.
 HELP = "\n\n".join(
-    _help_section(title, [f"{line}" + ("" if who == "any" else f" ({who})") for who, line in rows])
+    _help_section(title, [f"{line}" + ("" if who == "any" else f" ({_ROLE_LABELS.get(who, who)})") for who, line in rows])
     for _, title, rows in HELP_SECTIONS
 )
 
@@ -305,7 +309,16 @@ def _help_roles(user_id: str) -> frozenset[str]:
         roles |= {"staff", "admin"}
     if user_id == settings.owner_user_id:
         roles |= {"staff", "admin", "owner"}
+    if user_id == settings.owner_user_id or ("admin" in roles and _private_access(user_id)):
+        roles.add("private")
     return frozenset(roles)
+
+
+def commands_for(user_id: str) -> frozenset[str]:
+    """Subcommand names this person's help lists."""
+    roles = _help_roles(user_id)
+    lines = [line for _, _, rows in HELP_SECTIONS for who, line in rows if who in roles]
+    return frozenset(re.findall(r"/nugget ([a-z0-9_]+)", "\n".join(lines)))
 
 
 def build_help(topic: str, user_id: str) -> str:
@@ -384,6 +397,14 @@ def _ai_state() -> str:
 
 def _reply_state(channel: str, user_id: str) -> str:
     settings = runtime.settings
+    if runtime.db is not None and runtime.db.is_opted_out(user_id):
+        return "you've muted me, so i won't reply. `/nugget unmute` turns me back on"
+    if is_control_channel(channel, runtime.db, settings):
+        return (
+            "i answer everything"
+            if dm_ai_allowed(settings, user_id)
+            else "only the owner and admins get answers here"
+        )
     if channel.startswith("D"):
         return (
             "i answer everything"

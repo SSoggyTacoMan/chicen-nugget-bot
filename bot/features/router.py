@@ -28,6 +28,7 @@ from bot.features.ai_commands import (
     cmd_summarize,
 )
 from bot.features.commands import (
+    commands_for,
     cmd_accounts,
     cmd_boi,
     cmd_budget,
@@ -406,7 +407,11 @@ async def cmd_router(ack, command, client) -> None:
     if handler is None:
         await ack()
         head = rest.split()[0]
-        close = difflib.get_close_matches(head.lower(), SUBCOMMANDS, n=1, cutoff=0.6)
+        # Only suggest what the help would show this person.
+        allowed = commands_for(command.get("user_id") or "")
+        close = difflib.get_close_matches(
+            head.lower(), [name for name in SUBCOMMANDS if name in allowed], n=1, cutoff=0.6
+        )
         hint = f"did you mean `/nugget {close[0]}`?" if close else "`/nugget help` has the list."
         await post_ephemeral(
             client,

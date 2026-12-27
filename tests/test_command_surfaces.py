@@ -166,3 +166,41 @@ def test_closed_dm_is_explained_once_a_day(env, monkeypatch):
         asyncio.run(agent._handle_dm({"user": "U1", "channel": "D1", "text": text}, AsyncMock()))
     post.assert_awaited_once()
     assert "@mention me" in post.await_args.args[2]
+
+
+def test_status_reports_a_personal_mute(env):
+    env.db.opt_out("U_OWNER", source="asked")
+    said = env.run("status", user="U_OWNER", channel="D1")
+    assert "/nugget unmute" in said
+    assert "i answer everything" not in said
+
+
+def test_status_knows_the_control_channel(env):
+    env.db.kv_set("config:control_channel_id", "CCONTROL")
+    env.settings.ai_allowed.return_value = False
+    assert "i answer everything" in env.run("status", user="U_OWNER", channel="CCONTROL")
+
+
+def test_suggestions_only_name_commands_you_can_run(env):
+    assert "/nugget setup" not in env.run("setpu")
+    assert "did you mean `/nugget setup`" in env.run("setpu", user="U_ADMIN")
+
+
+def test_private_access_admins_see_private_commands(env):
+    env.settings.private_access.side_effect = lambda user: user == "U_OWNER"
+    assert "/nugget huddle" not in env.run("help all", user="U_ADMIN")
+    env.settings.private_access.side_effect = lambda user: user in {"U_OWNER", "U_ADMIN"}
+    shown = env.run("help all", user="U_ADMIN")
+    assert "/nugget huddle" in shown and "/nugget compact" in shown
+    assert "/nugget mcp" not in shown
+
+
+def test_closed_dm_notice_retries_after_a_failed_post(monkeypatch):
+    from bot.features import agent as agent_features
+
+    post = AsyncMock(side_effect=[None, {"ts": "1.0"}, {"ts": "2.0"}])
+    monkeypatch.setattr(agent_features, "post", post)
+    agent_features._closed_dm_notice.pop("U_RETRY", None)
+    for _ in range(3):
+        asyncio.run(agent_features._explain_closed_dm("D9", "U_RETRY", AsyncMock()))
+    assert post.await_count == 2

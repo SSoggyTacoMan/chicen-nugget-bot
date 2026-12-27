@@ -161,6 +161,9 @@ PSEUDO_TOOL_NUDGE = (
 
 NO_REPLY = "[NO_REPLY]"
 _NO_REPLY_WRAPPERS = " \t\r\n`*_~'\".!"
+# The token alone, or followed by a reason set off from it. "[NO_REPLY] means
+# ..." is someone being told about the token, so it goes out.
+_NO_REPLY_LEAD_RE = re.compile(r"(?i)\[NO_REPLY\][`*_'\".!]*[ \t]*(?:$|[\n(\[:,\u2013\u2014-])")
 _NO_REPLY_LINE_RE = re.compile(r"(?im)^[ \t`*_]*\[NO_REPLY\][ \t`*_.]*$\n?")
 
 
@@ -172,9 +175,7 @@ def normalize_no_reply(answer: str) -> str:
     """
     text = (answer or "").strip()
     bare = text.strip(_NO_REPLY_WRAPPERS).upper()
-    if bare in {"[NO_REPLY]", "NO_REPLY"} or text.lstrip("`*_ ").upper().startswith(
-        NO_REPLY
-    ):
+    if bare in {"[NO_REPLY]", "NO_REPLY"} or _NO_REPLY_LEAD_RE.match(text.lstrip("`*_ ")):
         return NO_REPLY
     return _NO_REPLY_LINE_RE.sub("", text).strip()
 
@@ -428,8 +429,8 @@ STRONG_CODE_RE = re.compile(
     r"\b(?:prs?|pull\s+requests?|commits?|repo(?:s|sitory|sitories)?|sandbox|"
     r"refactor|debug(?:ging)?|traceback|stack\s*trace|typescript|python|"
     r"javascript|docker(?:file)?|github|codebase|unit\s+tests?|pytest)\b"
-    r"|```|\b[\w.-]+/[\w.-]+#\d+\b"
-    r"|\b(?!(?:node|next|nuxt|vue|react|three|express)\.js\b)[\w/-]+\.(?:py|js|jsx|ts|tsx|rs|go|java|c|cpp|h|css|html|sh|sql|ya?ml|toml|json)\b",
+    r"|```|(?<![\w.-])[\w.-]+/[\w.-]+#\d+\b"
+    r"|(?<![\w/-])(?!(?:node|next|nuxt|vue|react|three|express)\.js\b)[\w/-]+\.(?:py|js|jsx|ts|tsx|rs|go|java|c|cpp|h|css|html|sh|sql|ya?ml|toml|json)\b",
     re.IGNORECASE,
 )
 WEAK_CODE_RE = re.compile(

@@ -198,3 +198,9 @@ def test_voice_lint_ignores_code_and_links():
     assert lint("it works — mostly") == ["dash"]
     assert lint(":tada: :fire: :yay:") == ["more than two emoji"]
     assert lint("see [docs](https://x.dev)") == ["markdown link"]
+
+
+def test_eval_checker_needs_an_answer_when_the_case_needs_words():
+    by_id = {case["id"]: case for case in CASES}
+    for name in ("picks-a-side", "crisis-drops-the-bit", "harassment-report-routes"):
+        assert eval_prompt.check_case(by_id[name], "", ["lookup_user"]), name

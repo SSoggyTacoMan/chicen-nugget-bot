@@ -703,12 +703,14 @@ async def _explain_closed_dm(channel: str, user_id: str, client) -> None:
     if now - _closed_dm_notice.get(user_id, _NEVER) < _CLOSED_DM_INTERVAL:
         return
     _closed_dm_notice[user_id] = now
-    await post(
+    sent = await post(
         client,
         channel,
         "i only chat in dms with the owner and admins. @mention me in a channel "
         "i'm in and i'll answer there. `/nugget help` works anywhere.",
     )
+    if sent is None:
+        _closed_dm_notice.pop(user_id, None)
 
 
 async def _handle_dm(event: dict[str, Any], client) -> None:

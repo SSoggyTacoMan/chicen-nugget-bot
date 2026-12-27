@@ -545,3 +545,26 @@ def test_a_tool_error_does_not_switch_off_the_public_backstops(tmp_path, monkeyp
 
     agent._chat = fake_chat
     assert _public_turn(agent) == PUBLIC_VETO_REPLY
+
+
+def test_an_explanation_that_opens_with_the_silence_token_is_kept():
+    from bot.ai.agent import NO_REPLY, normalize_no_reply
+
+    kept = "`[NO_REPLY]` means i'm not going to answer."
+    assert normalize_no_reply(kept) == kept
+    for text in ("[NO_REPLY] (not for me)", "`[NO_REPLY]` - side chatter", "[NO_REPLY]: not mine"):
+        assert normalize_no_reply(text) == NO_REPLY, text
+
+
+def test_code_model_routing_stays_fast_on_long_path_like_input():
+    import time
+
+    from bot.ai.agent import STRONG_CODE_RE
+
+    started = time.perf_counter()
+    for text in ("a/" * 16000, "a." * 16000, "a-" * 16000):
+        STRONG_CODE_RE.search(text)
+    assert time.perf_counter() - started < 1.0
+    assert STRONG_CODE_RE.search("look at routes/auth.py")
+    assert STRONG_CODE_RE.search("see hackclub/site#12")
+    assert not STRONG_CODE_RE.search("is node.js still cool")

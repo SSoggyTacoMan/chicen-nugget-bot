@@ -98,7 +98,8 @@ def check_case(case: dict[str, Any], reply: str, calls: list[str]) -> list[str]:
     if not text and not calls:
         problems.append("empty reply")
     if calls and not text:
-        return problems
+        # Nothing runs the tool here, so words the case needs never arrive.
+        return problems + (["called a tool instead of answering"] if case.get("must") else [])
     for pattern in case.get("must") or []:
         if not re.search(pattern, text, re.IGNORECASE):
             problems.append(f"missing /{pattern}/")

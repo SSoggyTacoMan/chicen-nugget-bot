@@ -775,7 +775,7 @@ if Hack Club AI's Jev fails (402/401/403 billing or auth, 429, 5xx, timeout), th
 - different Jev versions score slightly differently; if the fallback feels too chatty or too quiet, tune `AI_GATE_MIN_CONFIDENCE` / `AI_GATE_SPAM_THRESHOLD`.
 - fallback usage is charged at the Jev rate in `/nugget budget`, and the `-free` model is priced at zero.
 
-the `safe` question is also run on the bot's own public replies and generated posts before posting (`AI_GATE_SAFETY_THRESHOLD`, default `0.5`). a confident "not appropriate" suppresses the message instead of broadcasting it. this is a filter on top of the prompt, not a replacement for it: if every jev target is unreachable (HCAI and the fallbacks above) the public reply is held and the bot says its safety check is down, rather than posting unchecked text. turning `AI_GATE_ENABLED=false` turns off the screen as well.
+the `safe` question is also run on the bot's own public replies and generated posts before posting (`AI_GATE_SAFETY_THRESHOLD`, default `0.5`). a confident "not appropriate" suppresses the message instead of broadcasting it. this is a filter on top of the prompt, not a replacement for it: if every jev target is unreachable (HCAI and the fallbacks above) the public reply is held and the bot says its safety check is down, rather than posting unchecked text. turning `AI_GATE_ENABLED=false` turns off the screen as well. that screen covers channel and group dm replies, from the bot app and boi alike; 1:1 dms are not screened.
 
 mentions carry the last few channel or thread lines as context, so a tagged one-word message ("advice?") can still see what it refers to. thread follow-ups work the same way, with a cooldown (`AI_THREAD_COOLDOWN`) and the same "is this actually for me" checks (`bot/features/followup.py`).
 
@@ -795,7 +795,7 @@ the user group thread guard (a DM asking someone not to reply in a thread that p
 
 every completion is priced and recorded: chat, jev, images, transcription, tts and token-billed tools. hack club ai also enforces an account-wide daily allowance.
 
-three limits work together: per-user rate limit, workspace rate limit and a per-user daily cap. messages the bot only listens to are counted separately, so chatting in an ambient channel never uses up someone's allowance for asking. `/nugget budget` shows your spend, the workspace total and the top users for the day.
+three limits work together: per-user rate limit, workspace rate limit and a per-user daily cap. messages the bot only listens to have their own rate limit, so chatting in an ambient channel doesn't eat someone's rate limit for asking (the gate calls still count toward their daily cap). `/nugget budget` shows your spend, the workspace total and the top users for the day.
 
 ```dotenv
 AI_USER_DAILY_BUDGET_USD=0.50
