@@ -2666,7 +2666,7 @@ def test_forget_tool_and_memory_injection(tmp_path):
             is_dm=False,
         )
         assert "durable test memory" not in captured_prompts[-1]
-        assert "none\n- long-term memory" in captured_prompts[-1]
+        assert captured_prompts[-1].rstrip().endswith("in a shared room:\n\nnone")
 
     asyncio.run(run())
 

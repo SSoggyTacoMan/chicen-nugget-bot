@@ -370,7 +370,7 @@ mcp servers aren't wired yet. for now it's these presets plus the built-in googl
 | boi chat | `anthropic/claude-sonnet-5.5` | `openai/gpt-6.1-sol` |
 | code turns | `anthropic/claude-sonnet-5.5` | `openai/gpt-6.1-sol` |
 
-short/simple Boi messages use the quick model (`AI_ASSISTANT_FAST_MODEL`, default `anthropic/claude-haiku-5.5`), then luna (`AI_ASSISTANT_FAST_FALLBACK_MODEL`), then the main Boi model; anything that needs tools, code or a longer answer goes to the main Boi model. set it empty to disable the fast path. `AI_CODE_MODEL` is set by default. a `sandbox`, `github_write`, `browser`, `api_request`, `run_code`, `inspect_code` or `clone_repo` call switches the rest of that turn to the code model. normal chat stays on the identity model.
+short/simple Boi messages use the quick model (`AI_ASSISTANT_FAST_MODEL`, default `anthropic/claude-haiku-5.5`), then luna (`AI_ASSISTANT_FAST_FALLBACK_MODEL`), then the main Boi model; anything that needs tools, code or a longer answer goes to the main Boi model. set it empty to disable the fast path. `AI_CODE_MODEL` is set by default. a `sandbox`, `github_write`, `browser`, `api_request`, `run_code`, `inspect_code` or `clone_repo` call switches the rest of that turn to the code model. a message only starts there when it is clearly about code (a PR, a repo, a file name, a traceback, or two code words together), and only the message itself counts, not the channel lines around it. normal chat stays on the identity model.
 
 ### chat providers
 
@@ -586,7 +586,7 @@ the gated set is GitHub writes, non-GET/HEAD/OPTIONS `api_request`, `forget`, sa
 
 off by default. `/nugget config stream_replies on` lets owner/admin turns in an existing thread use Slack's `chat.startStream`/`chat.appendStream`/`chat.stopStream`: tool steps appear as italic progress lines, and the final answer is delivered by `stopStream`. Secrets chats never stream, and ambient/follow-up turns stay quiet. streaming turns off while Boi is configured, because Slack's stream API cannot show Boi's custom name/avatar.
 
-streaming uses `chat:write`; the start/stop calls pass the workspace and user ids, which Slack needs for stream ownership. the fallback is the important part. if `startStream` fails, the turn uses the normal progress message and posts normally. if `stopStream` fails after the stream started, the placeholder is deleted and the caller posts the answer with `chat.postMessage`, once. gorkie's own TODO documents Slack expiring long streams; this wrapper treats streaming as presentation, not delivery.
+streaming uses `chat:write`; the start/stop calls pass the workspace and user ids, which Slack needs for stream ownership. the fallback is the important part. if `startStream` fails, the turn uses the normal progress message and posts normally. if `stopStream` fails after the stream started, the placeholder is deleted and the caller posts the answer with `chat.postMessage`, once. an answer over Slack's 12,000-character stream limit takes the same path, so it is split into messages instead of cut. gorkie's own TODO documents Slack expiring long streams; this wrapper treats streaming as presentation, not delivery.
 
 ## MCP servers
 
@@ -671,7 +671,7 @@ quick add stays inline: type a task and press Enter, or type a reminder such as 
 
 every Home action answers on the tab itself, in one line right above quick add, instead of an ephemeral DM the person would never see from Home: `added · buy milk`, the reminder confirmation, `snoozed #12 until …`, `stopped 1 turn`, or why a reminder time couldn't be read. a successful add clears both inputs (by giving them fresh block ids); a failed one keeps the typed text so it can be fixed. checking off a single task shows `done · <task>` with an **Undo** button that reopens it. that line disappears on the next refresh.
 
-the rest of the personal tab is built for one glance: the next three reminders are marked when overdue and each has an overflow menu for 10m/1h/3h snoozes, tomorrow at 9:00, or cancel, with a `+N more` pointer when the list is longer; open tasks are checkboxes scoped to the caller (the first eight, with a pointer to `/nugget todo all`); **quiet mode** is a single compact checkbox, the Home version of `/nugget mute`; the caller's recent notes appear as short bullets when they exist; and a **Message nugget** button deep-links to the bot DM when the bot user id is known, while **Stop my turns** cancels every reply turn that person has running. weather is shown in the header line when `WEATHER_DEFAULT_LOCATION` is configured. the command list was removed — `/nugget help` lists everything.
+the rest of the personal tab is built for one glance: the next three reminders are marked when overdue and each has an overflow menu for 10m/1h/3h snoozes, tomorrow at 9:00, or cancel, with a `+N more` pointer when the list is longer; open tasks are checkboxes scoped to the caller (the first eight, with a pointer to `/nugget todo all`); **quiet mode** is a single compact checkbox, the Home version of `/nugget mute`; the caller's recent notes appear as short bullets when they exist; and a **Message nugget** button deep-links to the bot DM when the bot user id is known, while **Stop my turns** cancels every reply turn that person has running. weather is shown in the header line when `WEATHER_DEFAULT_LOCATION` is configured. the command list was removed. `/nugget help` has it.
 
 admin tools are deliberately separated at the very bottom in one card marked `admins only`: setup status (`2/6 connected`, next missing service) and today's AI spend. **Setup** DMs the full setup panel with the same AI, welcome, Google, GitHub, email, voice and image forms as `/nugget setup`; **Status** DMs the detailed diagnostics (models, uptime, spend, message counts, workspace totals, database size, open work, quality and surfaces). the behavior toggles that used to crowd Home live in `/nugget setup ai`. members never receive the admin card, spend, quality, workspace totals, database size or setup controls.
 
@@ -795,7 +795,7 @@ the user group thread guard (a DM asking someone not to reply in a thread that p
 
 every completion is priced and recorded: chat, jev, images, transcription, tts and token-billed tools. hack club ai also enforces an account-wide daily allowance.
 
-three limits work together: per-user rate limit, workspace rate limit and a per-user daily cap. `/nugget budget` shows your spend, the workspace total and the top users for the day.
+three limits work together: per-user rate limit, workspace rate limit and a per-user daily cap. messages the bot only listens to are counted separately, so chatting in an ambient channel never uses up someone's allowance for asking. `/nugget budget` shows your spend, the workspace total and the top users for the day.
 
 ```dotenv
 AI_USER_DAILY_BUDGET_USD=0.50
@@ -807,12 +807,13 @@ AI_MAX_CONTEXT_CHARS=24000
 
 ## commands
 
-everything lives under `/nugget`. `/nugget help` is the full list.
+everything lives under `/nugget`. `/nugget help` starts short, `/nugget help <topic>` opens one area and `/nugget help all` lists every command your role can run. a mistyped command suggests the closest real one.
 
 | command | what it does | who |
 |---|---|---|
 | `/nugget` | random nugget fact | anyone |
-| `/nugget help` | command list | anyone |
+| `/nugget help [topic\|all]` | a short card, one topic, or every command you can run | anyone |
+| `/nugget status` | whether ai is up, whether i answer in this channel, your open tasks and next reminder | anyone |
 | `/nugget ping` | bot and slack api latency | anyone |
 | `/nugget stop` | cancel the turn running in this thread | anyone |
 | `/nugget quality [7d]` | answer ratings, latency, spend and top tools | admin |
@@ -877,8 +878,11 @@ reminder syntax:
 in 2 hours meeting
 tomorrow 09:00 standup
 daily 08:30 good morning
+weekdays 09:00 standup
 weekly mon 18:00 weekly recap
 ```
+
+`/nugget timer` and `/nugget alarm` work without a label; a reminder needs its text. "in 2 hours" is real elapsed time, even across a clock change, while daily, weekday and weekly times follow the wall clock. a DM reminder delivered more than 10 minutes late says when it was due.
 
 times use `TIMEZONE`. the first time expression is removed from the front and the rest becomes the reminder body.
 
@@ -1103,11 +1107,20 @@ tests/                     pytest suite
 
 ## prompt layout
 
-`prompts/system.md` is the always-loaded core. it holds the persona, voice, when-to-speak rules, public self-veto, safety and conduct, truth rules, permissions, and compact tool policy. keep it personality-first.
+`prompts/system.md` is the always-loaded core. it opens with a five-step priority order (safety and consent, truth, was this for me, helping, voice) so rules that pull against each other have a winner. then come voice, when to speak, truth, tools, roles and privacy, conduct and a few examples. everything that depends on the instance or the turn is at the end, so the start of the prompt stays the same and can be cached. keep it short: a test fails past about 4,200 words, and procedures belong in `ops.md` or a playbook.
 
 `prompts/ops.md` is the detailed manual. it holds the full tool catalog, setup flows, sandboxes, github work, boi mode, artifacts, and worked examples. it is attached automatically for owner/admin DMs and explicit reaction or shortcut tool requests. public and guest turns get the core only. if an owner/admin turn needs the manual but it is not attached, the core tells the model to load `inspect_code` with `find_tools('read local code')` and read `prompts/ops.md`.
 
 editing either file changes the persona digest, so stored chat history clears once on the next start. deploy both files together.
+
+### checking a prompt change
+
+- `pytest tests/test_prompt.py tests/test_prompt_golden.py` needs no credentials. it checks that hard rules are still there, that examples follow the prompt's own voice rules, and that every tool and command the prompts name exists.
+- `python scripts/eval_prompt.py` runs `tests/evals/persona_cases.json` against the configured model and checks each reply: silence when it wasn't addressed, the right tool, length, privacy and house style. it needs `AI_API_KEY` and costs one completion per case. tools are offered but never run, and slack is never touched. `--list` shows the cases, `--only stop` filters, `--runs 3` repeats.
+
+add a case when you see a bad reply in the wild.
+
+when a turn fails, the owner or an admin in a DM gets the actionable error. everyone else gets what happened and when to retry, with no provider text or setup steps, and failed turns aren't stored as history.
 
 ## development
 
