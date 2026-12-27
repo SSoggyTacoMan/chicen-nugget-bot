@@ -191,6 +191,7 @@ def test_user_gateway_channel_mention():
             mock_agent.reply.assert_called_once()
             call_kwargs = mock_agent.reply.call_args[1]
             assert call_kwargs["trigger"] == "mention"
+            assert call_kwargs["safety_review"] is True
             assert call_kwargs["thread_ts"] == "200.000"
             mock_db.mark_thread.assert_called_with("C_TEST", "200.000", owner="user")
             mock_client.chat_postMessage.assert_called_once()
@@ -298,6 +299,7 @@ def test_user_gateway_mpim_mention():
 
             mock_agent.reply.assert_called_once()
             call_kwargs = mock_agent.reply.call_args[1]
+            assert call_kwargs["safety_review"] is True
             assert call_kwargs["trigger"] == "mpim_mention"
             assert call_kwargs["conversation"] == "user_mpim:G_TEST"
             assert call_kwargs["is_mpim"] is True
@@ -378,6 +380,7 @@ def test_user_gateway_handle_dm_success():
                 await gw._handle_event(event)
 
             mock_agent.reply.assert_called_once()
+            assert mock_agent.reply.call_args[1]["safety_review"] is False
             mock_client.chat_postMessage.assert_called_once()
             call_kw = mock_client.chat_postMessage.call_args[1]
             assert call_kw["channel"] == "D_TEST"

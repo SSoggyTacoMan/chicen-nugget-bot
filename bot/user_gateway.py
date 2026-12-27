@@ -556,6 +556,7 @@ class UserGateway:
                         images=images,
                         context=context,
                         public_veto=bool(not is_dm and not is_mpim),
+                        safety_review=not is_dm,
                         client=self.user_client,
                         message_ts=event.get("ts"),
                     ),
