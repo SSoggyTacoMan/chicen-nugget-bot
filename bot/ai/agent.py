@@ -974,14 +974,14 @@ class Agent:
                     result = await self.toolbox.execute(call.function.name, args, ctx)
                     # One line per call so a slow or wrong turn can be traced
                     # from the log; argument values stay out (they can be private).
-                    failed = result.lstrip().startswith('{"error"')
+                    tool_failed = result.lstrip().startswith('{"error"')
                     logger.info(
                         "tool %s round=%d %.1fs %d chars%s",
                         call.function.name,
                         rounds,
                         time.monotonic() - started,
                         len(result),
-                        f" error={result[:160]!r}" if failed else "",
+                        f" error={result[:160]!r}" if tool_failed else "",
                     )
                     messages.append(
                         {

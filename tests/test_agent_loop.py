@@ -524,3 +524,24 @@ def test_only_a_private_owner_turn_sees_account_names(tmp_path, monkeypatch):
     assert "private@example.com" not in guest + owner_public
     assert "- Email: connected (owner only)" in guest
     assert "private@example.com" in owner_dm
+
+
+def test_a_tool_error_does_not_switch_off_the_public_backstops(tmp_path, monkeypatch):
+    """A failed tool call is not a failed turn: the answer still gets screened."""
+    agent = _agent(tmp_path)
+    monkeypatch.setattr(
+        "bot.ai.agent.channel_info",
+        AsyncMock(return_value={"is_private": False, "name": "general"}),
+    )
+    agent.toolbox.execute = AsyncMock(return_value='{"error": "not found"}')
+    replies = [
+        _response(tool_calls=[_tool_call("search_slack", '{"query": "x"}')]),
+        _response("my vps keeps the token in my .env"),
+        _response("my vps keeps the token in my .env"),
+    ]
+
+    async def fake_chat(messages, *args, **kwargs):
+        return replies.pop(0), "primary"
+
+    agent._chat = fake_chat
+    assert _public_turn(agent) == PUBLIC_VETO_REPLY

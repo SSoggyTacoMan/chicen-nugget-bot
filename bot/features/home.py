@@ -1498,7 +1498,7 @@ def _clear_inputs(user_id: str) -> None:
     _INPUT_NONCE[user_id] = _INPUT_NONCE.get(user_id, 0) + 1
 
 
-async def _no_calendar() -> None:
+async def _nothing() -> None:
     return None
 
 
@@ -1514,8 +1514,9 @@ async def publish_home(
             _display_name(client, user_id),
             _calendar_events(runtime.db, runtime.settings, now)
             if operator and private
-            else _no_calendar(),
-            _weather_line(runtime.settings),
+            else _nothing(),
+            # The place is the owner's, so nobody else gets its weather.
+            _weather_line(runtime.settings) if private else _nothing(),
         )
         common = {
             "display_name": display_name,
