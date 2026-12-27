@@ -108,7 +108,11 @@ def test_status_for_members_and_admins(env):
 def test_status_is_honest_about_outages_and_quiet_channels(env, monkeypatch):
     monkeypatch.setattr(commands, "primary_status", lambda _db: (True, "daily"))
     monkeypatch.setattr(commands, "fallback_provider", lambda *_a: None)
+    env.settings.ai_base_url = "https://ai.hackclub.com/proxy/v1"
     assert "out of budget for today" in env.run("status")
+    # the quota record is Hack Club AI's, so it says nothing about another provider
+    env.settings.ai_base_url = "https://api.openai.com/v1"
+    assert "ai: on" in env.run("status")
     env.settings.ai_allowed.return_value = False
     assert "don't chat in this channel" in env.run("status")
 

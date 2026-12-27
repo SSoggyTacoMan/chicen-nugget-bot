@@ -10,6 +10,7 @@ import time
 from typing import Any
 
 from bot import ambient, emoji_export, image_access, integrations, nonai
+from bot.ai.llm import is_hackclub_ai
 from bot.ai.providers import fallback_provider
 from bot.config import dm_ai_allowed
 from bot.ai.quota import KIND_DAILY, primary_status
@@ -386,7 +387,9 @@ def _ai_state() -> str:
         return "off. commands still work"
     if runtime.budget is not None and runtime.budget.exhausted():
         return "out of budget for today, back at 00:00 UTC"
-    blocked, kind = primary_status(runtime.db) if runtime.db is not None else (False, "")
+    # Quota records are Hack Club AI's. Routing ignores them for other providers.
+    tracked = runtime.db is not None and is_hackclub_ai(settings.ai_base_url)
+    blocked, kind = primary_status(runtime.db) if tracked else (False, "")
     if not blocked:
         return "on"
     backup = fallback_provider(settings, runtime.db) is not None
