@@ -9,8 +9,8 @@ import time
 from typing import Any
 
 from bot import ambient, nonai
-from bot.ai.limits import user_retry_after
-from bot.ai.turns import run_turn
+from bot.ai.limits import gate_retry_after, user_retry_after
+from bot.ai.turns import TURN_FAILED, TURN_FAILED_OPERATOR, run_turn
 from bot.boi_delivery import boi_customization, boi_typing
 from bot.config import dm_ai_allowed
 from bot.features import dm_chats, mutes
@@ -76,6 +76,9 @@ _last_reaction: dict[tuple[str, str, str, str], float] = {}
 # freshly started host 0.0 would look like "just replied" and silence the first
 # follow-up, reaction or ambient reply for the whole cooldown window.
 _NEVER = float("-inf")
+# user_id -> monotonic time they were last told that DMs aren't open to them.
+_closed_dm_notice: dict[str, float] = {}
+_CLOSED_DM_INTERVAL = 86400.0
 _NAME_TTL = 6 * 3600.0
 _NAME_CACHE_MAX = 2000
 _NAME_ADDRESS = (
@@ -99,6 +102,7 @@ def _prune_tracking() -> None:
         (_last_ambient, 3600.0, 500),
         (_last_thread, 3600.0, 500),
         (_last_unsubscribe, 60.0, 500),
+        (_closed_dm_notice, _CLOSED_DM_INTERVAL, 1000),
     ):
         if len(mapping) <= cap:
             continue
@@ -675,7 +679,7 @@ async def _handle_control_message(event: dict[str, Any], client) -> None:
             return
         except Exception:
             logger.exception("control channel agent turn failed")
-            answer = "something broke on my side. check my logs?"
+            answer = TURN_FAILED_OPERATOR
     finally:
         await progress.finish()
     if not answer or answer.strip() in {"[NO_REPLY]", "NO_REPLY"}:
@@ -693,6 +697,22 @@ async def _handle_control_message(event: dict[str, Any], client) -> None:
         logger.warning("control channel reply was not delivered to %s", channel)
 
 
+async def _explain_closed_dm(channel: str, user_id: str, client) -> None:
+    """Tell someone once a day that DMs aren't open, instead of ignoring them."""
+    now = time.monotonic()
+    if now - _closed_dm_notice.get(user_id, _NEVER) < _CLOSED_DM_INTERVAL:
+        return
+    _closed_dm_notice[user_id] = now
+    sent = await post(
+        client,
+        channel,
+        "i only chat in dms with the owner and admins. @mention me in a channel "
+        "i'm in and i'll answer there. `/nugget help` works anywhere.",
+    )
+    if sent is None:
+        _closed_dm_notice.pop(user_id, None)
+
+
 async def _handle_dm(event: dict[str, Any], client) -> None:
     settings = runtime.settings
     user_id = event["user"]
@@ -700,6 +720,8 @@ async def _handle_dm(event: dict[str, Any], client) -> None:
         return
     if not dm_ai_allowed(settings, user_id):
         logger.info("ignored AI dm from non-admin %s", user_id)
+        if not asks_for_silence(event.get("text") or ""):
+            await _explain_closed_dm(event["channel"], user_id, client)
         return
     if runtime.agent is None or not settings.ai_enabled:
         await post(
@@ -830,52 +852,50 @@ async def _handle_dm(event: dict[str, Any], client) -> None:
     )
     if not streamed:
         progress.start()
+    # A stream is finished with the answer in it, so nothing may finish it before
+    # that: an early finish() deletes the placeholder and reports it delivered.
     try:
-        try:
-            async with boi_typing(
-                event["channel"], reply_thread_ts
-            ), runtime.lock(conversation):
-                try:
-                    answer = await run_turn(
-                        conversation,
-                        runtime.agent.reply(
-                            conversation=conversation,
-                            user_id=user_id,
-                            text=text,
-                            channel_id=event.get("channel"),
-                            thread_ts=reply_thread_ts,
-                            is_dm=True,
-                            trigger="dm",
-                            images=images,
-                            secret=secret,
-                            message_ts=message_ts,
-                            progress=progress,
-                            meta=turn_meta,
-                        ),
+        async with boi_typing(
+            event["channel"], reply_thread_ts
+        ), runtime.lock(conversation):
+            try:
+                answer = await run_turn(
+                    conversation,
+                    runtime.agent.reply(
+                        conversation=conversation,
                         user_id=user_id,
-                        channel_id=event.get("channel") or "",
+                        text=text,
+                        channel_id=event.get("channel"),
                         thread_ts=reply_thread_ts,
-                    )
-                except asyncio.CancelledError:
-                    logger.info("dm turn cancelled in %s", conversation)
-                    if secret is None:
-                        try:
-                            await post(
-                                client,
-                                event["channel"],
-                                "_stopped._",
-                                thread_ts=reply_thread_ts,
-                            )
-                        except Exception:  # noqa: BLE001
-                            pass
-                    return
-                except Exception:
-                    logger.exception("dm agent turn failed")
-                    answer = "something broke on my side. check my logs?"
-        finally:
-            await progress.finish()
+                        is_dm=True,
+                        trigger="dm",
+                        images=images,
+                        secret=secret,
+                        message_ts=message_ts,
+                        progress=progress,
+                        meta=turn_meta,
+                    ),
+                    user_id=user_id,
+                    channel_id=event.get("channel") or "",
+                    thread_ts=reply_thread_ts,
+                )
+            except asyncio.CancelledError:
+                logger.info("dm turn cancelled in %s", conversation)
+                if secret is None:
+                    try:
+                        await post(
+                            client,
+                            event["channel"],
+                            "_stopped._",
+                            thread_ts=reply_thread_ts,
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+                return
+            except Exception:
+                logger.exception("dm agent turn failed")
+                answer = TURN_FAILED_OPERATOR
         if not answer or answer.strip() in {"[NO_REPLY]", "NO_REPLY"}:
-            await progress.finish()
             return
         sent: list[str] = []
         if streamed:
@@ -910,6 +930,7 @@ async def _handle_dm(event: dict[str, Any], client) -> None:
                 meta=turn_meta,
             )
     finally:
+        await progress.finish()
         if message_ts:
             await unreact(client, event["channel"], message_ts, "eyes")
 
@@ -1061,7 +1082,7 @@ async def _handle_thread_continuation(event: dict[str, Any], client) -> None:
         return  # app_mention owns this one
     if runtime.user_id and f"<@{runtime.user_id}>" in text:
         return  # user gateway owns this one
-    if user_retry_after(user_id):
+    if gate_retry_after(user_id):
         return
     if len(text) < 4:
         return
@@ -1293,7 +1314,7 @@ async def _maybe_ambient(event: dict[str, Any], client) -> None:
         return
     if len(text) < 4:
         return
-    if user_retry_after(user_id):
+    if gate_retry_after(user_id):
         return
     if is_quiet_now(settings):
         return
@@ -1323,10 +1344,8 @@ async def _maybe_ambient(event: dict[str, Any], client) -> None:
         return
 
     _last_ambient[channel] = time.monotonic()
-    if runtime.db is not None:
-        note_proactive(runtime.db, settings)
     logger.info("gate let %s through in %s (%s)", user_id, channel, decision.kind)
-    await _handle_channel(
+    posted = await _handle_channel(
         event,
         client,
         text=incoming_text(
@@ -1340,6 +1359,9 @@ async def _maybe_ambient(event: dict[str, Any], client) -> None:
         jev=decision.hint(),
         context="\n".join(recent[-4:]),
     )
+    if posted and runtime.db is not None:
+        # Deciding to stay quiet doesn't use up one of the day's unprompted replies.
+        note_proactive(runtime.db, settings)
 
 
 async def _user_name(client, user_id: str) -> str:
@@ -1399,6 +1421,8 @@ async def _handle_channel(
         return False
     retry = user_retry_after(user_id)
     if retry:
+        if trigger in {"ambient", "thread_followup"}:
+            return False  # nobody asked, so nobody needs to hear about a limit
         await post_ephemeral(
             client, channel, user_id, f"slow down a lil, try again in {retry}s :3"
         )
@@ -1501,13 +1525,9 @@ async def _handle_channel(
         posted = True
     except Exception:
         logger.exception("channel agent turn failed")
-        await post(
-            client,
-            channel,
-            "something broke while i was thinking. check my logs?",
-            thread_ts=reply_thread_ts,
-        )
-        posted = True
+        if trigger not in {"ambient", "thread_followup"}:
+            await post(client, channel, TURN_FAILED, thread_ts=reply_thread_ts)
+            posted = True
     finally:
         await progress.finish()
         if message_ts and trigger in {"mention", "mpim_mention", "named", "thread_followup"}:

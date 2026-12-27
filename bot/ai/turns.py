@@ -19,6 +19,13 @@ from typing import Any, Coroutine
 
 logger = logging.getLogger(__name__)
 
+# Said when a turn dies outside the agent's own error handling.
+TURN_FAILED = "something broke on my end, so that one didn't go through. try again in a bit."
+TURN_FAILED_OPERATOR = (
+    "something broke on my end, so that one didn't go through. the traceback is in my "
+    "logs, and `/nugget doctor` checks the usual suspects."
+)
+
 
 @dataclass
 class ActiveTurn:
@@ -111,21 +118,25 @@ class TurnRegistry:
         """Cancel the caller's turn in this thread, or any matching turn for an admin.
 
         A channel-root invocation (no ``thread_ts``) targets every thread in the
-        channel, but a non-admin only ever cancels their own turns.
+        channel, but a non-admin only ever cancels their own turns. Matching on
+        where the turn runs instead of its key covers DMs, group DMs, the control
+        channel and Boi's turns, which all use different key shapes.
         """
-        if thread_ts:
-            keys = [f"ch:{channel_id}:{thread_ts}"]
-        elif channel_id.startswith("D"):
-            # DM conversations are ``dm:<user>`` or ``dm:<user>:<thread>``.
+        keys = [
+            key
+            for key, turn in self._turns.items()
+            if turn.channel_id == channel_id
+            and (not thread_ts or turn.thread_ts == thread_ts)
+        ]
+        if not keys and channel_id.startswith("D") and not thread_ts:
+            # The app and Boi have different DM channels with the same person.
             # Match the separator too: ``dm:U1`` must not also match ``dm:U10``.
-            dm_prefix = f"dm:{user_id}"
+            prefixes = (f"dm:{user_id}", f"user_dm:{user_id}")
             keys = [
                 key
                 for key in self._turns
-                if key == dm_prefix or key.startswith(f"{dm_prefix}:")
+                if key in prefixes or key.startswith(tuple(f"{p}:" for p in prefixes))
             ]
-        else:
-            keys = [key for key in self._turns if key.startswith(f"ch:{channel_id}:")]
         cancelled = 0
         for key in keys:
             if self.cancel_conversation(key, user_id=user_id, is_admin=is_admin):
@@ -173,4 +184,11 @@ async def run_turn(
         registry.unregister(conversation, task)
 
 
-__all__ = ["ActiveTurn", "TurnRegistry", "registry", "run_turn"]
+__all__ = [
+    "ActiveTurn",
+    "TURN_FAILED",
+    "TURN_FAILED_OPERATOR",
+    "TurnRegistry",
+    "registry",
+    "run_turn",
+]

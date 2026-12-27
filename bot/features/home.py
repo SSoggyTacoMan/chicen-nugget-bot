@@ -203,6 +203,15 @@ def _day_summary(db: Any, user_id: str, now: datetime) -> str:
     return " · ".join(parts) if parts else "nothing on deck"
 
 
+def day_summary(db: Any, user_id: str) -> str:
+    """The Home summary line, for `/nugget status`."""
+    return _day_summary(db, user_id, _aware_now())
+
+
+def connection_states(db: Any, settings: Any) -> list[dict[str, Any]]:
+    return _connection_states(db, settings)
+
+
 def _parse_iso(value: Any) -> datetime | None:
     raw = str(value or "")
     if not raw:
@@ -459,7 +468,8 @@ _WEATHER_ERROR_TTL = 300.0
 
 
 async def _weather_line(settings: Any) -> str | None:
-    location = getattr(settings, "weather_default_location", None)
+    override = runtime.db.kv_get("config:weather_location") if runtime.db else None
+    location = override or getattr(settings, "weather_default_location", None)
     if not isinstance(location, str) or not location.strip():
         return None
     key = location.strip().lower()
@@ -736,7 +746,7 @@ def _admin_blocks(
             hint = "next: add a Slack user token for boi in `.env` (see README)."
         else:
             hint = (
-                f"next: connect *{first['label']}* — "
+                f"next: connect *{first['label']}* for "
                 f"{SETUP_BENEFITS.get(first['key'], 'open setup')}."
             )
     else:
@@ -816,7 +826,7 @@ def _notes_blocks(db: Any, user_id: str) -> list[dict[str, Any]]:
         lines.append(f"• {disarm_broadcasts(_escape_mrkdwn(_short(str(note.get('text') or ''), 80)))}")
     text = "*notes* · your recent ones\n" + "\n".join(lines)
     if len(notes) == 3:
-        text += "\n+more · `/nugget note list`"
+        text += "\n_ask me what i remember to see the rest_"
     return [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]
 
 
@@ -828,8 +838,7 @@ def _empty_day_blocks() -> list[dict[str, Any]]:
                 "type": "mrkdwn",
                 "text": (
                     "*your day*\n"
-                    "Nothing queued yet. Add a task or reminder above — "
-                    "or message me and just ask."
+                    "Nothing queued yet. Add a task or a reminder above."
                 ),
             },
         },
@@ -1082,7 +1091,7 @@ def _reminder_empty_blocks() -> list[dict[str, Any]]:
                 "type": "mrkdwn",
                 "text": (
                     "*reminders* · none yet\n"
-                    "_set one above or open the form — i'll DM you on time_"
+                    "_set one above or open the form. i'll DM you on time_"
                 ),
             },
             "accessory": {
@@ -1100,7 +1109,7 @@ def _mute_blocks(db: Any, user_id: str) -> list[dict[str, Any]]:
     option = {
         "text": {
             "type": "plain_text",
-            "text": "quiet mode — don't reply to me",
+            "text": "quiet mode: don't reply to me",
         },
         "value": "mute",
     }
@@ -1457,7 +1466,7 @@ def build_guest_home(
             {"type": "divider"},
             *_controls_blocks(settings),
             _footer(
-                "private to you · `/nugget help` lists every command · ask me anything in a DM"
+                "private to you · `/nugget help` shows what i can do · @mention me in a channel to ask something"
             ),
         ]
     )
@@ -1489,7 +1498,7 @@ def _clear_inputs(user_id: str) -> None:
     _INPUT_NONCE[user_id] = _INPUT_NONCE.get(user_id, 0) + 1
 
 
-async def _no_calendar() -> None:
+async def _nothing() -> None:
     return None
 
 
@@ -1505,8 +1514,9 @@ async def publish_home(
             _display_name(client, user_id),
             _calendar_events(runtime.db, runtime.settings, now)
             if operator and private
-            else _no_calendar(),
-            _weather_line(runtime.settings),
+            else _nothing(),
+            # The place is the owner's, so nobody else gets its weather.
+            _weather_line(runtime.settings) if private else _nothing(),
         )
         common = {
             "display_name": display_name,
@@ -1723,9 +1733,11 @@ async def on_home_task_add(ack, body, client) -> None:
     text = _input_value(body, TASK_INPUT_BLOCK, TASK_INPUT_ACTION)
     notice = None
     if text and runtime.db is not None:
-        runtime.db.add_task(user_id, text[:300])
-        _clear_inputs(user_id)
-        notice = _notice(f"📝 added · {_escape_mrkdwn(_short(text, 80))}")
+        if runtime.db.add_task(user_id, text[:300]):
+            _clear_inputs(user_id)
+            notice = _notice(f"📝 added · {_escape_mrkdwn(_short(text, 80))}")
+        else:
+            notice = _notice("⚠️ your list is full (200 open tasks). finish a few first.")
     await publish_home(client, user_id, notice=notice)
 
 
@@ -1776,7 +1788,7 @@ async def _create_and_report(
         tz=tz,
     )
     if reminder is None:
-        notice = _notice("⚠️ you've hit your reminder limit; cancel some first.")
+        notice = _notice("⚠️ you've hit your reminder limit. cancel one below first.")
     else:
         _clear_inputs(user_id)
         notice = _notice("⏰ " + confirmation_text(reminder, tz, target))
@@ -1957,6 +1969,8 @@ __all__ = [
     "build_guest_home",
     "build_home",
     "cmd_home",
+    "connection_states",
+    "day_summary",
     "on_app_home_opened",
     "on_home_behavior",
     "on_home_gag",

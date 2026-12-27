@@ -23,6 +23,7 @@ import aiohttp
 from slack_sdk.web.async_client import AsyncWebClient
 
 from bot.ai.limits import user_retry_after
+from bot.ai.turns import TURN_FAILED, TURN_FAILED_OPERATOR, run_turn
 from bot.boi_delivery import post_as_boi
 from bot.features import control as control_channel
 from bot.features import mutes
@@ -540,25 +541,41 @@ class UserGateway:
                 runtime.lock(conv_key),
                 self.typing(channel, thread_ts=reply_thread_ts),
             ):
-                answer = await runtime.agent.reply(
-                    conversation=conv_key,
+                answer = await run_turn(
+                    conv_key,
+                    runtime.agent.reply(
+                        conversation=conv_key,
+                        user_id=sender_id,
+                        text=clean_text,
+                        channel_id=channel,
+                        thread_ts=reply_thread_ts,
+                        is_dm=is_dm,
+                        is_mpim=is_mpim,
+                        trigger=trigger,
+                        jev="",
+                        images=images,
+                        context=context,
+                        public_veto=bool(not is_dm and not is_mpim),
+                        safety_review=not is_dm,
+                        client=self.user_client,
+                        message_ts=event.get("ts"),
+                    ),
                     user_id=sender_id,
-                    text=clean_text,
                     channel_id=channel,
                     thread_ts=reply_thread_ts,
-                    is_dm=is_dm,
-                    is_mpim=is_mpim,
-                    trigger=trigger,
-                    jev="",
-                    images=images,
-                    context=context,
-                    public_veto=bool(not is_dm and not is_mpim),
-                    client=self.user_client,
-                    message_ts=event.get("ts"),
                 )
+        # `/nugget stop` cancels only the turn, so swallowing that is the point.
+        except asyncio.CancelledError:  # NOSONAR python:S7497
+            logger.info("boi turn cancelled in %s", conv_key)
+            await self._release(channel, msg_ts)
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                raise  # the gateway itself is shutting down
+            return
         except Exception:
             logger.exception("user gateway agent turn failed")
-            answer = "something broke while thinking. check my logs?"
+            # A follow-up nobody tagged us in just stays quiet.
+            answer = "" if followup else TURN_FAILED_OPERATOR if is_dm else TURN_FAILED
 
         if not answer or answer.strip() in {"[NO_REPLY]", "NO_REPLY"}:
             await self._release(channel, msg_ts)

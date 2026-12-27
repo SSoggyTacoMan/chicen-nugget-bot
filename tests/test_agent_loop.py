@@ -426,3 +426,145 @@ def test_system_prompt_is_identical_between_turns(tmp_path, monkeypatch):
     assert seen[0][0] == seen[1][0]
     assert "20:40" in seen[0][1] and "20:41" in seen[1][1]
     assert "20:4" not in seen[0][0]
+
+
+def test_near_misses_of_the_silence_token_stay_silent():
+    from bot.ai.agent import NO_REPLY, normalize_no_reply
+
+    for text in ("[NO_REPLY]", "NO_REPLY", "`[NO_REPLY]`", "[NO_REPLY].", "[no_reply]\n\n(not for me)", '"[NO_REPLY]"'):
+        assert normalize_no_reply(text) == NO_REPLY, text
+    assert normalize_no_reply("sure, done\n[NO_REPLY]") == "sure, done"
+    # talking about the token is a normal sentence
+    kept = "i send `[NO_REPLY]` when a message isn't for me"
+    assert normalize_no_reply(kept) == kept
+    assert normalize_no_reply("") == ""
+
+
+def _failing_turn(tmp_path, monkeypatch, exc, *, user_id="U1", trigger="mention", is_dm=False):
+    agent = _agent(tmp_path)
+    monkeypatch.setattr(
+        "bot.ai.agent.channel_info",
+        AsyncMock(return_value={"is_private": False, "name": "general"}),
+    )
+    agent._chat = AsyncMock(side_effect=exc)
+    answer = asyncio.run(
+        agent.reply(
+            conversation="c", user_id=user_id, text="hey", channel_id="D1" if is_dm else "C1",
+            thread_ts=None, is_dm=is_dm, trigger=trigger,
+            public_veto=not is_dm, safety_review=not is_dm,
+        )
+    )
+    return agent, answer
+
+
+def test_public_errors_are_plain_and_never_leak_the_setup(tmp_path, monkeypatch):
+    from bot.ai.agent import QuotaExhausted
+
+    for exc in (
+        Exception("Error code: 401 - Incorrect API key provided: sk-abc at https://internal.example"),
+        QuotaExhausted("primary", kind="upstream"),
+        QuotaExhausted("primary", "fallback at https://internal.example died", kind="daily"),
+        RuntimeError("weird upstream thing at 10.0.0.4"),
+    ):
+        agent, answer = _failing_turn(tmp_path, monkeypatch, exc)
+        # It used to match the public veto, ask the dead provider for a rewrite
+        # and end up as "that one's about my own setup".
+        assert answer != PUBLIC_VETO_REPLY
+        assert agent._chat.await_count == 1
+        for leak in (".env", "AI_API_KEY", "setup", "internal", "10.0.0.4", "sk-abc", "401"):
+            assert leak not in answer
+        assert "again" in answer or "resets" in answer
+
+
+def test_errors_are_not_stored_as_things_the_bot_said(tmp_path, monkeypatch):
+    agent, answer = _failing_turn(tmp_path, monkeypatch, RuntimeError("boom"))
+    assert answer
+    assert [row["role"] for row in agent.db.history("c", 10)] == ["user"]
+
+
+def test_unprompted_turns_stay_quiet_when_they_fail(tmp_path, monkeypatch):
+    for trigger in ("ambient", "thread_followup"):
+        _, answer = _failing_turn(tmp_path, monkeypatch, RuntimeError("boom"), trigger=trigger)
+        assert answer == ""
+
+
+def test_owner_dm_keeps_the_actionable_error(tmp_path, monkeypatch):
+    _, answer = _failing_turn(
+        tmp_path, monkeypatch, Exception("Error code: 401 - bad key"),
+        user_id="U_OWNER", trigger="dm", is_dm=True,
+    )
+    assert "AI_API_KEY" in answer
+
+
+def test_only_a_private_owner_turn_sees_account_names(tmp_path, monkeypatch):
+    agent = _agent(tmp_path)
+    monkeypatch.setattr(
+        "bot.ai.agent.channel_info",
+        AsyncMock(return_value={"is_private": False, "name": "general"}),
+    )
+    for key, value in {
+        "imap_host": "imap.example.com", "imap_user": "private@example.com", "imap_password": "pw",
+    }.items():
+        agent.db.kv_set(f"config:{key}", value)
+    seen = []
+
+    async def fake_chat(messages, *args, **kwargs):
+        seen.append(messages[0]["content"])
+        return _response("ok"), "primary"
+
+    agent._chat = fake_chat
+    for user, is_dm in (("U1", False), ("U_OWNER", False), ("U_OWNER", True)):
+        asyncio.run(
+            agent.reply(
+                conversation="c", user_id=user, text="hey", channel_id="C1",
+                thread_ts=None, is_dm=is_dm, trigger="dm" if is_dm else "mention",
+            )
+        )
+    guest, owner_public, owner_dm = seen
+    assert "private@example.com" not in guest + owner_public
+    assert "- Email: connected (owner only)" in guest
+    assert "private@example.com" in owner_dm
+
+
+def test_a_tool_error_does_not_switch_off_the_public_backstops(tmp_path, monkeypatch):
+    """A failed tool call is not a failed turn: the answer still gets screened."""
+    agent = _agent(tmp_path)
+    monkeypatch.setattr(
+        "bot.ai.agent.channel_info",
+        AsyncMock(return_value={"is_private": False, "name": "general"}),
+    )
+    agent.toolbox.execute = AsyncMock(return_value='{"error": "not found"}')
+    replies = [
+        _response(tool_calls=[_tool_call("search_slack", '{"query": "x"}')]),
+        _response("my vps keeps the token in my .env"),
+        _response("my vps keeps the token in my .env"),
+    ]
+
+    async def fake_chat(messages, *args, **kwargs):
+        return replies.pop(0), "primary"
+
+    agent._chat = fake_chat
+    assert _public_turn(agent) == PUBLIC_VETO_REPLY
+
+
+def test_an_explanation_that_opens_with_the_silence_token_is_kept():
+    from bot.ai.agent import NO_REPLY, normalize_no_reply
+
+    kept = "`[NO_REPLY]` means i'm not going to answer."
+    assert normalize_no_reply(kept) == kept
+    for text in ("[NO_REPLY] (not for me)", "`[NO_REPLY]` - side chatter", "[NO_REPLY]: not mine"):
+        assert normalize_no_reply(text) == NO_REPLY, text
+
+
+def test_code_model_routing_stays_fast_on_long_path_like_input():
+    import time
+
+    from bot.ai.agent import STRONG_CODE_RE
+
+    started = time.perf_counter()
+    for text in ("a/" * 16000, "a." * 16000, "a-" * 16000):
+        STRONG_CODE_RE.search(text)
+    assert time.perf_counter() - started < 1.0
+    assert STRONG_CODE_RE.search("look at routes/auth.py")
+    assert STRONG_CODE_RE.search("see hackclub/site#12")
+    assert not STRONG_CODE_RE.search("is node.js still cool")

@@ -178,3 +178,24 @@ def test_registry_sweeps_finished_turns_past_the_cap():
             await blocker
 
     asyncio.run(main())
+
+
+def test_stop_reaches_group_dms_dm_threads_and_boi():
+    async def main():
+        for conversation, channel, thread in (
+            ("mpim:G1:1.1", "G1", None),
+            ("dm:U1:3.3", "D1", "3.3"),
+            ("user_dm:U1", "D9", None),
+            ("user_ch:C1:4.4", "C1", "4.4"),
+            ("control:C2", "C2", "5.5"),
+        ):
+            reg = TurnRegistry()
+            task = asyncio.create_task(asyncio.Event().wait())
+            reg.register(conversation, task, user_id="U1", channel_id=channel, thread_ts=thread)
+            other = {"channel_id": channel, "thread_ts": thread, "user_id": "U2"}
+            assert reg.cancel_for(**other) == 0
+            assert reg.cancel_for(channel_id=channel, thread_ts=thread, user_id="U1") == 1
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(main())

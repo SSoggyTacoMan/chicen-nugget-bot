@@ -48,10 +48,13 @@ logger = logging.getLogger(__name__)
 MAX_SUMMARY_MESSAGES = 200
 MAX_TRANSCRIPT_CHARS = 45_000
 
-ASK_SYSTEM = """you are {bot}, answering a one-off /ask in a Slack workspace.
-be direct, casual and useful. answer first, then a little color if it helps.
-use Slack mrkdwn: *bold*, _italic_, `code`. no markdown headings. keep it under 250 words.
-if you are unsure, say so instead of inventing facts. current time: {now}."""
+ASK_SYSTEM = """you are {bot}, a regular in a hack club slack, answering a one-off question.
+lowercase, plain and direct. answer first, in as few sentences as it needs, under 250 words.
+if they ask you to choose, choose and say why. no greeting, no offers, no recap.
+use slack mrkdwn: *bold*, _italic_, `code`. no headings, no em dashes.
+you have no tools here, so you can't look anything up. never invent links, versions, prices or quotes.
+if the answer could have changed or you're not sure, say that in a few words. keep it fine for all ages.
+current time: {now}."""
 
 SUMMARY_SYSTEM = """you are {bot}, writing a short catch-up for a Slack channel.
 summarise the messages into 3-6 crisp bullets: decisions, questions, links, and anything
@@ -77,7 +80,7 @@ async def cmd_ask(ack, command, client) -> None:
         )
         return
     if not question:
-        await post_ephemeral(client, channel, user, "usage: `/ask <question>`")
+        await post_ephemeral(client, channel, user, "usage: `/nugget ask <question>`")
         return
     retry = user_retry_after(user)
     if retry:
@@ -93,6 +96,7 @@ async def cmd_ask(ack, command, client) -> None:
         text=question,
         max_tokens=min(runtime.settings.ai_max_tokens, 900),
         user_id=user,
+        detailed_errors=channel.startswith("D") and runtime.settings.is_admin(user),
     )
     await _post_answer(client, channel, user, question, answer)
 
@@ -142,7 +146,7 @@ async def cmd_summarize(ack, command, client) -> None:
     if not await _ai_ready(client, channel, user):
         return
     if channel.startswith("D"):
-        await post_ephemeral(client, channel, user, "run `/summarize` in a channel, not in DMs.")
+        await post_ephemeral(client, channel, user, "run `/nugget summarize` in a channel, not in DMs.")
         return
     if not _ai_allowed(channel, user):
         await post_ephemeral(
@@ -662,7 +666,7 @@ async def cmd_imagine(ack, command, client) -> None:
             client,
             channel,
             user,
-            "usage: `/imagine a tiny nugget astronaut --wide` (ratios: `--square`, `--wide`, `--tall`, `--ratio 4:3`)",
+            "usage: `/nugget imagine a tiny nugget astronaut --wide` (ratios: `--square`, `--wide`, `--tall`, `--ratio 4:3`)",
         )
         return
     gate = runtime.gate or Gate(settings, budget=getattr(runtime, "budget", None))
@@ -690,7 +694,7 @@ async def cmd_imagine(ack, command, client) -> None:
         return
     except Exception:
         logger.exception("image generation failed")
-        await post_ephemeral(client, channel, user, "image generation broke. check my logs?")
+        await post_ephemeral(client, channel, user, "that image didn't work out, something broke on my end. try again in a bit.")
         return
 
     if runtime.budget is not None:
@@ -790,7 +794,7 @@ async def cmd_speak(ack, command, client) -> None:
         return
     except Exception:
         logger.exception("tts failed")
-        await post_ephemeral(client, channel, user, "voice generation broke. check my logs?")
+        await post_ephemeral(client, channel, user, "that clip didn't work out, something broke on my end. try again in a bit.")
         return
 
     if runtime.budget is not None:

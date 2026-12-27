@@ -124,7 +124,7 @@ def test_cmd_todo_slash(tmp_path):
 
             # Bare list empty
             await cmd_todo(AsyncMock(), {**cmd, "text": ""}, AsyncMock())
-            assert "don't have any pending tasks" in captured[-1]
+            assert "nothing on your list" in captured[-1]
 
             # Add with "add"
             await cmd_todo(AsyncMock(), {**cmd, "text": "add Build feature X"}, AsyncMock())

@@ -2455,7 +2455,7 @@ class Toolbox:
             ),
             tool(
                 "manage_scheduled_tasks",
-                "List, pause, resume, or remove scheduled AI tasks created with schedule_task or `/nugget task`. Owner only; changes ask for approval.",
+                "List, pause, resume, or remove scheduled AI tasks created with schedule_task or `/nugget aitask`. Owner only; changes ask for approval.",
                 {
                     "action": {
                         "type": "string",
@@ -6849,7 +6849,9 @@ class Toolbox:
                     f"duration must look like 90m, 12h, 7d, or perm (got {duration!r})"
                 )
             parsed = parse_when(duration, tz=tzinfo(), require_rest=False)
-            if parsed is None or parsed.when <= datetime.now(tzinfo()):
+            # Timestamps, not datetimes: same-zone comparison goes by the wall
+            # clock and is wrong across the autumn change.
+            if parsed is None or parsed.when.timestamp() <= datetime.now(tzinfo()).timestamp():
                 return _error("that ban duration is not valid; use 90m, 12h, 7d, or perm")
             expires_at = iso(parsed.when)
         reason = str(args.get("reason") or "").strip()[:500]

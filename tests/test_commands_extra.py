@@ -302,7 +302,7 @@ def test_cmd_reminders_and_cancel_cover_the_common_branches(tmp_path, monkeypatc
                 SimpleNamespace(),
             )
         )
-        assert "no active reminders" in ephemeral.await_args.args[3]
+        assert "no reminders yet" in ephemeral.await_args.args[3]
 
         reminder_id = db.add_reminder(
             user_id="U1",

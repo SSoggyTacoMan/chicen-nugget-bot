@@ -57,7 +57,7 @@ def test_ask_validates_empty_question_and_rate_limit(monkeypatch):
         monkeypatch.setattr(ai_commands, "post_ephemeral", ephemeral)
         monkeypatch.setattr(ai_commands, "user_retry_after", lambda _user: 0)
         asyncio.run(ai_commands.cmd_ask(AsyncMock(), _command(" "), SimpleNamespace()))
-        assert "usage: `/ask" in ephemeral.await_args.args[3]
+        assert "usage: `/nugget ask" in ephemeral.await_args.args[3]
 
         monkeypatch.setattr(ai_commands, "user_retry_after", lambda _user: 7)
         asyncio.run(ai_commands.cmd_ask(AsyncMock(), _command("hello"), SimpleNamespace()))

@@ -237,7 +237,7 @@ def test_task_command_remove_pause_resume_and_run(tmp_path, monkeypatch):
                 SimpleNamespace(),
             )
         )
-        assert "use `/nugget task pause <id>`" in ephemeral.await_args.args[3]
+        assert "use `/nugget aitask pause <id>`" in ephemeral.await_args.args[3]
 
         asyncio.run(
             ai_tasks.cmd_task(

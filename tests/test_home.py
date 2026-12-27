@@ -1473,3 +1473,35 @@ def test_connection_states_escapes_config_values(monkeypatch):
     text = json.dumps(blocks)
     assert "<!channel>" not in text and "<@U999>" not in text
     assert "&lt;!channel&gt;" in text and "&lt;@U999&gt;" in text
+
+
+def test_owner_weather_location_is_not_shown_to_members(tmp_path, monkeypatch):
+    async def main():
+        db = _db(tmp_path)
+        db.kv_set("config:weather_location", "Ownerville")
+        old = (runtime.db, runtime.settings)
+        settings = _settings()
+        settings.owner_user_id = "U_OWNER"
+        settings.is_admin.side_effect = lambda user: False
+        settings.private_access.side_effect = lambda user: user == "U_OWNER"
+        runtime.db, runtime.settings = db, settings
+        asked = []
+
+        async def fake_weather(_settings_arg):
+            asked.append(True)
+            return "Ownerville: 3C"
+
+        monkeypatch.setattr(home, "_weather_line", fake_weather)
+        try:
+            client = AsyncMock()
+            await home.publish_home(client, "U_MEMBER")
+            blocks = client.views_publish.await_args.kwargs["view"]["blocks"]
+            assert not asked
+            assert "Ownerville" not in _text(blocks)
+
+            await home.publish_home(client, "U_OWNER")
+            assert asked
+        finally:
+            runtime.db, runtime.settings = old
+
+    asyncio.run(main())

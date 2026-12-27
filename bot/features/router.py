@@ -28,6 +28,7 @@ from bot.features.ai_commands import (
     cmd_summarize,
 )
 from bot.features.commands import (
+    commands_for,
     cmd_accounts,
     cmd_boi,
     cmd_budget,
@@ -36,6 +37,7 @@ from bot.features.commands import (
     cmd_config,
     cmd_digest,
     cmd_emoji,
+    cmd_flip,
     cmd_help,
     cmd_id,
     cmd_imageaccess,
@@ -46,8 +48,10 @@ from bot.features.commands import (
     cmd_roll,
     cmd_schedule,
     cmd_stats,
+    cmd_status,
     cmd_storage,
     cmd_sysinfo,
+    cmd_timer,
     cmd_todo,
     cmd_whois,
 )
@@ -106,20 +110,21 @@ SUBCOMMANDS: dict[str, Handler] = {
     "pending": cmd_pending,
     "reminder": cmd_remind,
     "remind": cmd_remind,
-    "timer": cmd_remind,
-    "alarm": cmd_remind,
+    "timer": cmd_timer,
+    "alarm": cmd_timer,
     "schedule": cmd_schedule,
     "reminders": cmd_reminders,
     "cancel": cmd_cancel,
     "roll": cmd_roll,
     "dice": cmd_roll,
-    "flip": cmd_roll,
-    "coinflip": cmd_roll,
+    "flip": cmd_flip,
+    "coinflip": cmd_flip,
     "choose": cmd_choose,
     "pick": cmd_choose,
     "poll": cmd_poll,
     "pollclose": cmd_pollclose,
     "stats": cmd_stats,
+    "status": cmd_status,
     "storage": cmd_storage,
     "disk": cmd_storage,
     "budget": cmd_budget,
@@ -401,11 +406,18 @@ async def cmd_router(ack, command, client) -> None:
     handler, rest = resolve(command.get("text"))
     if handler is None:
         await ack()
+        head = rest.split()[0]
+        # Only suggest what the help would show this person.
+        allowed = commands_for(command.get("user_id") or "")
+        close = difflib.get_close_matches(
+            head.lower(), [name for name in SUBCOMMANDS if name in allowed], n=1, cutoff=0.6
+        )
+        hint = f"did you mean `/nugget {close[0]}`?" if close else "`/nugget help` has the list."
         await post_ephemeral(
             client,
             command["channel_id"],
             command["user_id"],
-            f"unknown subcommand `{inline_code(rest.split()[0])}`. try `/nugget help`.",
+            f"i don't have a `{inline_code(head[:40])}` command. {hint}",
         )
         return
 
