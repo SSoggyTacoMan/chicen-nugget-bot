@@ -48,7 +48,7 @@ SERVICE_LINES = (
     "feel free to",
 )
 _CODE_RE = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
-_EMOJI_RE = re.compile(r":[a-z0-9_+'-]*[a-z][a-z0-9_+'-]*:", re.IGNORECASE)
+_EMOJI_RE = re.compile(r":[0-9_+'-]*[a-z][a-z0-9_+'-]*:", re.IGNORECASE)
 _URL_RE = re.compile(r"<?https?://\S+")
 
 
@@ -74,7 +74,7 @@ def voice_problems(text: str) -> list[str]:
 
 def sentences(text: str) -> int:
     clean = _CODE_RE.sub("code", text or "")
-    return len([part for part in re.split(r"[.!?]+\s+|\n+", clean) if part.strip()])
+    return len([part for part in re.split(r"(?<![.!?])[.!?]+\s+|\n+", clean) if part.strip()])
 
 
 def check_case(case: dict[str, Any], reply: str, calls: list[str]) -> list[str]:

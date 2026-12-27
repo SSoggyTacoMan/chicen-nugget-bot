@@ -564,7 +564,8 @@ class UserGateway:
                     channel_id=channel,
                     thread_ts=reply_thread_ts,
                 )
-        except asyncio.CancelledError:
+        # `/nugget stop` cancels only the turn, so swallowing that is the point.
+        except asyncio.CancelledError:  # NOSONAR python:S7497
             logger.info("boi turn cancelled in %s", conv_key)
             await self._release(channel, msg_ts)
             current = asyncio.current_task()
