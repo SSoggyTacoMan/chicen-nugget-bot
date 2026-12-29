@@ -1145,6 +1145,7 @@ this bot is a remix, not an invention. these projects shaped it a lot, and all a
 - **[nephthys](https://github.com/hackclub/nephthys)** (MIT) and **[nephthys-plus](https://github.com/hackclub/nephthys-plus)** (AGPL-3.0, with MIT for earlier contributions) — the help-channel first pass, FAQ canvas parsing, `?macro`-style snippets, the multi-approval anchor, and the quality/NPS habits. the ideas were reimplemented for this bot; no AGPL source was copied.
 - **[gorkie](https://github.com/techwithanirudh/gorkie)** (AGPL-3.0) — lazy tool loading, delegated research/explore loops, approval cards, answer feedback, `/stop`, progress surfaces, on-demand skills, App Home, MCP and opt-in streaming. again, ideas and patterns only; no AGPL source was copied.
 - **[dolly](https://github.com/hackclub/dolly)** — the public/private poll choice in `bot/features/polls.py`: public polls list each voter under their option like dolly's non-anonymous mode, private is the default. reimplemented; no source copied.
+- **[Ping Police](https://github.com/ingoau/ping-police)** by **Ingo Wolf** — the warn-while-they're-still-typing idea behind `bot/features/ping_police.py`. a fresh implementation, not a copy of its code.
 
 thanks to all of them for publishing their bots and writing them down. if something here should be credited more specifically, open an issue and it'll get fixed.
 
