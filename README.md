@@ -578,7 +578,7 @@ nothing is cancelled on restart because there is nothing left to cancel; a stopp
 
 ## approval cards
 
-a tool call that changes something outside the sandbox does not run on the model's word. `bot/features/approvals.py` posts one card with the tool, the action, the redacted arguments, who asked and an expiry (five minutes by default, `config:approval_timeout_minutes`). Approve runs it exactly once with the original arguments; Deny, expiry or a restart leaves it unrun. only the requester or the owner can click.
+a tool call that changes something outside the sandbox does not run on the model's word. `bot/features/approvals.py` posts one card with the tool, the action, the redacted arguments, who asked and an expiry (five minutes by default, `config:approval_timeout_minutes`). the card is an ephemeral message in the thread where the request happened, so only the requester sees it (it falls back to their DM when ephemeral posting is unavailable, and DMs get a normal card). Approve runs it exactly once with the original arguments; Deny, expiry or a restart leaves it unrun. only the requester or the owner can click.
 
 the gated set is GitHub writes, non-GET/HEAD/OPTIONS `api_request`, `forget`, sandbox deletion, `bot_config` sets/resets, image-access changes and channel leave/create. reads, searches and normal chat tools never ask. the model gets a `pending_approval` tool result and is told to say the card is waiting, not that the action happened. approval rows live in SQLite, so a restart cannot turn a pending action into a surprise.
 
@@ -848,7 +848,7 @@ everything lives under `/nugget`. `/nugget help` starts short, `/nugget help <to
 | `/nugget unmute here` | wake this channel/thread | admin |
 | `/nugget mute list` | list quiet channels and threads | admin |
 | `/nugget report [what happened]` | privately relay a conduct report to the owner and moderators | anyone |
-| `/nugget poll "q" "a" "b"` | live button poll | anyone |
+| `/nugget poll [public|private] "q" "a" "b"` | live button poll (private: tallies only · public: names under each option) | anyone |
 | `/nugget pollclose <id>` | close a poll and post the results | anyone |
 | `/nugget roll [2d6+3]` · `/nugget flip` | roll dice (`d20`, `4d8-1`) · flip a coin | anyone |
 | `/nugget choose a | b | c` | pick one option for you | anyone |
@@ -1144,6 +1144,7 @@ this bot is a remix, not an invention. these projects shaped it a lot, and all a
 
 - **[nephthys](https://github.com/hackclub/nephthys)** (MIT) and **[nephthys-plus](https://github.com/hackclub/nephthys-plus)** (AGPL-3.0, with MIT for earlier contributions) — the help-channel first pass, FAQ canvas parsing, `?macro`-style snippets, the multi-approval anchor, and the quality/NPS habits. the ideas were reimplemented for this bot; no AGPL source was copied.
 - **[gorkie](https://github.com/techwithanirudh/gorkie)** (AGPL-3.0) — lazy tool loading, delegated research/explore loops, approval cards, answer feedback, `/stop`, progress surfaces, on-demand skills, App Home, MCP and opt-in streaming. again, ideas and patterns only; no AGPL source was copied.
+- **[dolly](https://github.com/hackclub/dolly)** — the public/private poll choice in `bot/features/polls.py`: public polls list each voter under their option like dolly's non-anonymous mode, private is the default. reimplemented; no source copied.
 
 thanks to all of them for publishing their bots and writing them down. if something here should be credited more specifically, open an issue and it'll get fixed.
 
