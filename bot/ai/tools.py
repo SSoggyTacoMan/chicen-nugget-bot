@@ -2803,6 +2803,10 @@ class Toolbox:
                         "items": {"type": "string"},
                         "description": "2-10 answer options.",
                     },
+                    "public": {
+                        "type": "boolean",
+                        "description": "Show who voted for each option under the tally. Default false (private: only counts are shown).",
+                    },
                     "channel": {
                         "type": "string",
                         "description": "Channel id, #name, or 'here' (default: this channel).",
@@ -8078,7 +8082,9 @@ class Toolbox:
             return _error(target_error or "could not resolve channel")
         if runtime.db is None:
             return _error("the database isn't ready")
-        poll_id = polls.new_poll(question, options, ctx.user_id)
+        poll_id = polls.new_poll(
+            question, options, ctx.user_id, anonymous=not args.get("public")
+        )
         payload = polls.poll_message(poll_id)
         if payload is None:
             return _error("could not create the poll")
