@@ -431,12 +431,13 @@ def _rule_for_group(env):
     env.db.add_ping_thread_groups("C1", "1.0", ["S0GROUP01"])
 
 
-def test_first_reply_warning_goes_to_channel_view(env):
+def test_first_reply_warning_stays_in_thread(env):
     _rule_for_group(env)
     env.client.conversations_replies.return_value = {"messages": [{"ts": "1.0", "reply_count": 0}]}
     asyncio.run(ping_police.on_typing(_typing()))
+    assert env.client.conversations_replies.await_count == 0
     kwargs = env.client.chat_postEphemeral.await_args.kwargs
-    assert "thread_ts" not in kwargs
+    assert kwargs["thread_ts"] == "1.0"
     # Still counts for this thread, so the after-reply DM stays quiet.
     assert ping_police.recently_warned("C1", "1.0", "U1")
 
@@ -444,14 +445,6 @@ def test_first_reply_warning_goes_to_channel_view(env):
 def test_warning_stays_in_thread_with_replies(env):
     _rule_for_group(env)
     asyncio.run(ping_police.on_typing(_typing()))
-    assert env.client.chat_postEphemeral.await_args.kwargs["thread_ts"] == "1.0"
-
-
-def test_seen_reply_marks_thread_active_without_lookup(env):
-    _rule_for_group(env)
-    ping_police.note_message({"channel": "C1", "ts": "1.5", "thread_ts": "1.0", "user": "U9", "text": "hi"})
-    asyncio.run(ping_police.on_typing(_typing()))
-    assert env.client.conversations_replies.await_count == 0
     assert env.client.chat_postEphemeral.await_args.kwargs["thread_ts"] == "1.0"
 
 
