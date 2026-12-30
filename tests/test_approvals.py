@@ -75,6 +75,7 @@ def test_risky_call_creates_card_and_does_not_run(tmp_path):
     db = _db(tmp_path)
     client = AsyncMock()
     client.chat_postMessage.return_value = SimpleNamespace(data={"ts": "9.9"})
+    client.chat_postEphemeral.return_value = {"message_ts": "9.9"}
     box = Toolbox(MagicMock(), db=db)
     ctx = _ctx(db, client=client, conversation="ch:C1:1.0")
     result = json.loads(
@@ -86,16 +87,20 @@ def test_risky_call_creates_card_and_does_not_run(tmp_path):
     assert action["status"] == "pending"
     assert action["tool_name"] == "sandbox"
     assert json.loads(action["args"])["__conversation"] == "ch:C1:1.0"
-    client.chat_postMessage.assert_awaited_once()
-    # Cards carry tool arguments, so they go to the requester's DM, not the
-    # public channel where the turn happened.
-    assert client.chat_postMessage.await_args.kwargs["channel"] == "U1"
+    # Cards carry tool arguments, so they are ephemeral messages in the
+    # request's own thread, visible only to the requester.
+    client.chat_postEphemeral.assert_awaited_once()
+    kwargs = client.chat_postEphemeral.await_args.kwargs
+    assert kwargs["channel"] == "C1"
+    assert kwargs["user"] == "U1"
+    assert kwargs["thread_ts"] == "1.0"
 
 
 def test_approval_context_key_cannot_be_spoofed(tmp_path):
     db = _db(tmp_path)
     client = AsyncMock()
     client.chat_postMessage.return_value = SimpleNamespace(data={"ts": "9.9"})
+    client.chat_postEphemeral.return_value = {"message_ts": "9.9"}
     box = Toolbox(MagicMock(), db=db)
     ctx = _ctx(db, client=client, conversation="ch:C1:1.0")
     result = json.loads(
@@ -128,6 +133,7 @@ def test_nugget_command_forget_cannot_bypass_the_approval_card(tmp_path):
     db = _db(tmp_path)
     client = AsyncMock()
     client.chat_postMessage.return_value = SimpleNamespace(data={"ts": "9.9"})
+    client.chat_postEphemeral.return_value = {"message_ts": "9.9"}
     box = Toolbox(MagicMock(), db=db)
     ctx = _ctx(db, client=client, approval_token="")
     result = json.loads(
