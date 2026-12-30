@@ -578,7 +578,7 @@ nothing is cancelled on restart because there is nothing left to cancel; a stopp
 
 ## approval cards
 
-a tool call that changes something outside the sandbox does not run on the model's word. `bot/features/approvals.py` posts one card with the tool, the action, the redacted arguments, who asked and an expiry (five minutes by default, `config:approval_timeout_minutes`). the card is an ephemeral message in the thread where the request happened, so only the requester sees it (it falls back to their DM when ephemeral posting is unavailable, and DMs get a normal card). Approve runs it exactly once with the original arguments; Deny, expiry or a restart leaves it unrun. only the requester or the owner can click.
+a tool call that changes something outside the sandbox does not run on the model's word. `bot/features/approvals.py` posts one card with the tool, the action, the redacted arguments, who asked and an expiry (five minutes by default, `config:approval_timeout_minutes`). the card is normally sent as a DM to the requester (the requester's own DM requests post there too), so its tool arguments and results stay out of public channels. Approve runs it exactly once with the original arguments; Deny, expiry or a restart leaves it unrun. only the requester or the owner can click.
 
 the gated set is GitHub writes, non-GET/HEAD/OPTIONS `api_request`, `forget`, sandbox deletion, `bot_config` sets/resets, image-access changes and channel leave/create. reads, searches and normal chat tools never ask. the model gets a `pending_approval` tool result and is told to say the card is waiting, not that the action happened. approval rows live in SQLite, so a restart cannot turn a pending action into a surprise.
 
@@ -848,7 +848,7 @@ everything lives under `/nugget`. `/nugget help` starts short, `/nugget help <to
 | `/nugget unmute here` | wake this channel/thread | admin |
 | `/nugget mute list` | list quiet channels and threads | admin |
 | `/nugget report [what happened]` | privately relay a conduct report to the owner and moderators | anyone |
-| `/nugget poll [public|private] "q" "a" "b"` | live button poll (private: tallies only · public: names under each option) | anyone |
+| `/nugget poll [public\|private] "q" "a" "b"` | live button poll (private: tallies only · public: names under each option) | anyone |
 | `/nugget pollclose <id>` | close a poll and post the results | anyone |
 | `/nugget roll [2d6+3]` · `/nugget flip` | roll dice (`d20`, `4d8-1`) · flip a coin | anyone |
 | `/nugget choose a | b | c` | pick one option for you | anyone |

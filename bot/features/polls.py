@@ -50,7 +50,7 @@ def _parse_poll(text: str) -> tuple[str, list[str], bool] | None:
     """
     text = text or ""
     anonymous = True
-    keyword = re.match(r"\s*(public|private|anonymous|anon)\b", text, re.IGNORECASE)
+    keyword = re.match(r"\s*(public|private|anonymous|anon)(?=\s)", text, re.IGNORECASE)
     if keyword:
         anonymous = keyword.group(1).lower() != "public"
         text = text[keyword.end() :]
@@ -76,6 +76,8 @@ def _bar(count: int, total: int, width: int = 10) -> str:
 
 
 MAX_VOTER_MENTIONS = 20
+# slack section text is capped at 3000; leave headroom
+MAX_SECTION_TEXT = 2800
 
 
 def _blocks(
@@ -102,7 +104,20 @@ def _blocks(
             extra = len(voters[idx]) - MAX_VOTER_MENTIONS
             line += f"\n{names}" + (f" +{extra} more" if extra > 0 else "")
         lines.append(line)
-    blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": "\n".join(lines)}})
+    # public polls can outgrow one section; keep each under Slack's text limit
+    section_text = ""
+    for line in lines:
+        candidate = f"{section_text}\n{line}" if section_text else line
+        if section_text and len(candidate) > MAX_SECTION_TEXT:
+            blocks.append(
+                {"type": "section", "text": {"type": "mrkdwn", "text": section_text}}
+            )
+            section_text = line
+        else:
+            section_text = candidate
+    blocks.append(
+        {"type": "section", "text": {"type": "mrkdwn", "text": section_text}}
+    )
 
     if not poll.get("closed"):
         buttons = [

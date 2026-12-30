@@ -8083,7 +8083,8 @@ class Toolbox:
         if runtime.db is None:
             return _error("the database isn't ready")
         poll_id = polls.new_poll(
-            question, options, ctx.user_id, anonymous=not args.get("public")
+            # only a literal true makes the poll public; "false" stays private
+            question, options, ctx.user_id, anonymous=args.get("public") is not True
         )
         payload = polls.poll_message(poll_id)
         if payload is None:

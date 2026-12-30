@@ -65,6 +65,12 @@ def test_parse_poll_visibility_keyword():
         ["pizza", "tacos"],
         True,
     )
+    # punctuation after a keyword means it's part of the question
+    assert polls._parse_poll("public-health policy? | yes | no") == (
+        "public-health policy?",
+        ["yes", "no"],
+        True,
+    )
 
 
 def test_bar_and_blocks_render_counts_and_buttons():
@@ -120,9 +126,57 @@ def test_public_poll_lists_voters(tmp_path):
     db.vote_poll("priv1", "U2", 0)
     poll = db.poll("priv1")
     assert poll["anonymous"] == 1
-    blocks = polls._blocks(poll, *db.poll_counts("priv1"), [])
+    blocks = polls._blocks(poll, *db.poll_counts("priv1"), db.poll_voters("priv1"))
     assert "<@U2>" not in blocks[1]["text"]["text"]
     assert "private poll" in blocks[-1]["elements"][0]["text"]
+
+
+def test_public_poll_refresh_shows_voters(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    db.create_poll(
+        "abc123", "C1", "lunch?", ["pizza", "tacos"], "U1", anonymous=False
+    )
+    db.set_poll_message("abc123", "1.2")
+    old = (runtime.db, runtime.settings)
+    runtime.db, runtime.settings = db, _settings()
+    try:
+        update = AsyncMock()
+        monkeypatch.setattr(polls, "update", update)
+        monkeypatch.setattr(polls, "post_ephemeral", AsyncMock())
+        asyncio.run(
+            polls.on_vote(
+                AsyncMock(),
+                {
+                    "user": {"id": "U2"},
+                    "actions": [{"value": "abc123:1"}],
+                    "channel": {"id": "C1"},
+                },
+                SimpleNamespace(),
+            )
+        )
+        assert update.await_count == 1
+        blocks = update.await_args.kwargs["blocks"]
+        rendered = " ".join(
+            block["text"]["text"] for block in blocks if block["type"] == "section"
+        )
+        assert "<@U2>" in rendered
+    finally:
+        runtime.db, runtime.settings = old
+
+
+def test_public_poll_sections_stay_under_slack_limit(tmp_path):
+    db = _db(tmp_path)
+    options = [f"option {i}" for i in range(10)]
+    db.create_poll("abc123", "C1", "pick one", options, "U1", anonymous=False)
+    for i in range(200):
+        db.vote_poll("abc123", f"U{i:08d}", i % 10)
+    poll = db.poll("abc123")
+    counts, total = db.poll_counts("abc123")
+    blocks = polls._blocks(poll, counts, total, db.poll_voters("abc123"))
+    sections = [block for block in blocks if block["type"] == "section"]
+    assert len(sections) > 2  # question plus more than one results section
+    for block in sections:
+        assert len(block["text"]["text"]) <= 3000
 
 
 def test_cmd_poll_public_flag_stores_public_poll(tmp_path, monkeypatch):
