@@ -379,7 +379,17 @@ def _summary(name: str, args: dict[str, Any]) -> str:
     if name == "freedom":
         return f"{args.get('action') or 'freedom'} {args.get('id') or ''}".strip()
     if name == "sandbox":
-        return f"delete sandbox {args.get('name') or ''}".strip()
+        if args.get("action") == "exec":
+            command = str(args.get("command") or "").strip()
+            if len(command) > 120:
+                command = command[:119] + "…"
+            return (
+                f"run in sandbox {args.get('name') or ''}: {command}"
+            ).strip()
+        return (
+            f"{args.get('action') or 'change'} sandbox "
+            f"{args.get('name') or ''}"
+        ).strip()
     if name == "bot_config":
         return f"{args.get('action') or 'set'} {args.get('key') or ''}".strip()
     if name == "image_access":
@@ -513,7 +523,7 @@ def _card_blocks(
     return [
         {
             "type": "header",
-            "text": {"type": "plain_text", "text": ":lock: Approval needed"},
+            "text": {"type": "plain_text", "text": ":lock: Approval needed", "emoji": True},
         },
         {
             "type": "section",
@@ -897,8 +907,7 @@ async def _decide(ack, body: dict[str, Any], client, approve: bool, respond=None
     from bot.ai.tools import ToolContext
 
     original_channel = str(action.get("channel_id") or "") or channel
-    result_channel = str(action.get("user_id") or "")
-    result_thread = None
+    result_thread = action.get("thread_ts")
     tool_ctx = ToolContext(
         db=db,
         settings=runtime.settings,
@@ -923,21 +932,27 @@ async def _decide(ack, body: dict[str, Any], client, approve: bool, respond=None
         # neutralize mentions before the result is posted to the channel
         text = escape_mrkdwn(disarm_broadcasts(str(result)[:2900]))
         db.finish_pending_action(token, "done", text)
-        await post(
+        # Results can contain tool output and error detail, so they go back
+        # to the requester as an ephemeral message in the same thread —
+        # private like the card, not a surprise DM. post_ephemeral falls back
+        # to the requester's DM when the surface can't take an ephemeral.
+        await post_ephemeral(
             client,
-            result_channel,
+            original_channel,
+            requester_id,
             f"*approved action · {escape_mrkdwn(action['tool_name'])}*\n{text}",
             thread_ts=result_thread,
         )
         await _resolve_card(
-            respond, client, channel, message_ts, "done. the result was sent to your bot-app DM.", token
+            respond, client, channel, message_ts, "done. the result is below — only you can see it.", token
         )
     except Exception as exc:  # noqa: BLE001 - report, don't swallow
         logger.exception("approved action failed")
         db.finish_pending_action(token, "failed", redact_error(str(exc), 300))
-        await post(
+        await post_ephemeral(
             client,
-            result_channel,
+            original_channel,
+            requester_id,
             escape_mrkdwn(disarm_broadcasts(f"the approved action failed: {redact_error(str(exc))}")),
             thread_ts=result_thread,
         )

@@ -405,6 +405,7 @@ async def post_ephemeral(
     text: str,
     *,
     blocks: list[dict[str, Any]] | None = None,
+    thread_ts: str | None = None,
 ) -> bool:
     # Ephemeral text allows more than a normal post, but a long list (e.g. 200
     # snippets) still overflows it, so split oversized plain-text ephemerals too.
@@ -413,10 +414,12 @@ async def post_ephemeral(
         ok = True
         for index, chunk in enumerate(chunks):
             label = chunk if len(chunks) == 1 else f"({index + 1}/{len(chunks)})\n{chunk}"
-            ok = await post_ephemeral(client, channel, user, label) and ok
+            ok = await post_ephemeral(client, channel, user, label, thread_ts=thread_ts) and ok
         return ok
     try:
-        await client.chat_postEphemeral(channel=channel, user=user, text=text, blocks=blocks)
+        await client.chat_postEphemeral(
+            channel=channel, user=user, text=text, blocks=blocks, thread_ts=thread_ts
+        )
         return True
     except Exception as exc:  # noqa: BLE001
         logger.info("chat_postEphemeral failed for %s, falling back to DM: %s", user, error_code(exc))
