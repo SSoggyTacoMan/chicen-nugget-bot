@@ -519,3 +519,51 @@ def test_canvas_create_and_channel_join_get_cards():
     assert approvals.approval_reason("manage_channel", {"action": "join"}) == "channel join"
     assert approvals.approval_reason("manage_channel", {"action": "leave"}) == "channel leave"
     assert approvals.approval_reason("manage_channel", {"action": "topic"}) is None
+
+
+def test_response_url_rejection_falls_back_to_update():
+    for status in (200, 404, 500):
+        client = AsyncMock()
+        respond = AsyncMock(return_value=SimpleNamespace(status_code=status))
+        asyncio.run(approvals._resolve_card(respond, client, "D1", "9.9", "done", "tok"))
+        assert client.chat_update.await_count == (0 if status == 200 else 1)
+        assert respond.await_args.args[0]["replace_original"] is True
+
+
+def test_approved_results_and_failures_stay_private(tmp_path):
+    db = _db(tmp_path)
+    client = AsyncMock()
+    client.chat_postMessage.return_value = SimpleNamespace(data={"ts": "10.0"})
+    settings = MagicMock()
+    settings.owner_user_id = "U1"
+    execute = AsyncMock()
+    old = runtime.db, runtime.settings, runtime.agent, runtime.client
+    runtime.db, runtime.settings = db, settings
+    runtime.agent = SimpleNamespace(toolbox=SimpleNamespace(execute=execute))
+    runtime.client = client
+    try:
+        for fails in (False, True):
+            token = f"private-{fails}"
+            db.create_pending_action(
+                token=token, user_id="U1", channel_id="C1", thread_ts="1.0",
+                tool_name="github_write", args="{}", summary="write",
+                expires_at="2999-01-01T00:00:00+00:00",
+            )
+            execute.side_effect = RuntimeError("private operator detail") if fails else None
+            execute.return_value = "private result"
+            client.reset_mock()
+            respond = AsyncMock(return_value=SimpleNamespace(status_code=200))
+            body = {
+                "actions": [{"value": token}], "user": {"id": "U1"},
+                "channel": {"id": "C1"}, "message": {"ts": "9.9"},
+            }
+            asyncio.run(approvals.on_approve(AsyncMock(), body, client, respond))
+            posted = client.chat_postMessage.await_args.kwargs
+            assert posted["channel"] == "U1"
+            assert posted["thread_ts"] is None
+            assert "private operator detail" not in str(respond.await_args_list)
+            assert "private result" not in str(respond.await_args_list)
+            assert db.pending_action(token)["status"] == ("failed" if fails else "done")
+    finally:
+        runtime.db, runtime.settings, runtime.agent, runtime.client = old
+        db.close()

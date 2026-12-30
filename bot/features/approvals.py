@@ -780,7 +780,7 @@ async def _resolve_card(
     """
     if respond is not None:
         try:
-            await respond(
+            response = await respond(
                 {
                     "replace_original": True,
                     "delete_original": False,
@@ -791,7 +791,9 @@ async def _resolve_card(
                     ],
                 }
             )
-            return
+            if response is not None and 200 <= response.status_code < 300:
+                return
+            logger.info("response_url update rejected, falling back to chat.update")
         except Exception:  # noqa: BLE001 - fall back to chat.update
             logger.info("response_url update failed, falling back to chat.update")
     await _update_card(client, channel, ts, text, token)
@@ -895,7 +897,8 @@ async def _decide(ack, body: dict[str, Any], client, approve: bool, respond=None
     from bot.ai.tools import ToolContext
 
     original_channel = str(action.get("channel_id") or "") or channel
-    result_thread = action.get("thread_ts") if channel == original_channel else None
+    result_channel = str(action.get("user_id") or "")
+    result_thread = None
     tool_ctx = ToolContext(
         db=db,
         settings=runtime.settings,
@@ -922,19 +925,19 @@ async def _decide(ack, body: dict[str, Any], client, approve: bool, respond=None
         db.finish_pending_action(token, "done", text)
         await post(
             client,
-            channel,
-            f"*approved action · {action['tool_name']}*\n{text}",
+            result_channel,
+            f"*approved action · {escape_mrkdwn(action['tool_name'])}*\n{text}",
             thread_ts=result_thread,
         )
         await _resolve_card(
-            respond, client, channel, message_ts, "done. the result is above.", token
+            respond, client, channel, message_ts, "done. the result was sent to your bot-app DM.", token
         )
     except Exception as exc:  # noqa: BLE001 - report, don't swallow
         logger.exception("approved action failed")
         db.finish_pending_action(token, "failed", redact_error(str(exc), 300))
         await post(
             client,
-            channel,
+            result_channel,
             escape_mrkdwn(disarm_broadcasts(f"the approved action failed: {redact_error(str(exc))}")),
             thread_ts=result_thread,
         )
