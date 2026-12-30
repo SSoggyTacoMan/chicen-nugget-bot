@@ -684,7 +684,27 @@ async def maybe_require_approval(
                 redact_error(str(exc), 160),
             )
     if not message_ts and user_id:
-        response = await post(client, user_id, fallback_text, blocks=blocks)
+        # The card lands in the bot app's own DM — the only 1:1 place it can
+        # post (boi is a user account; app cards can't live in user↔user DMs).
+        # Say where the request came from so the DM isn't context-free.
+        dm_blocks = list(blocks)
+        dm_blocks.insert(
+            0,
+            {
+                "type": "context",
+                "elements": [
+                    {
+                        "type": "mrkdwn",
+                        "text": (
+                            f"from your request in <#{channel}>"
+                            if not is_dm
+                            else "cards only live here — the bot can't post in a boi DM"
+                        ),
+                    }
+                ],
+            },
+        )
+        response = await post(client, user_id, fallback_text, blocks=dm_blocks)
         message_ts = response.get("ts") if isinstance(response, dict) else None
     if not message_ts:
         db.finish_pending_action(token, "failed", "could not post the approval card")
