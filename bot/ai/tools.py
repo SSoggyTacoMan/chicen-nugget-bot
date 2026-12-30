@@ -5987,7 +5987,11 @@ class Toolbox:
         """
         if not _need_owner(ctx):
             return _error("only the owner/admin can hand requests off to dms")
-        request = " ".join(str(args.get("request") or "").split()).strip()
+        from bot.config import dm_ai_allowed
+
+        if not dm_ai_allowed(ctx.settings, ctx.user_id):
+            return _error("DM AI access is disabled for this user")
+        request = str(args.get("request") or "").strip()
         if not request:
             return _error("request is required")
         request = request[:3000]
@@ -6021,8 +6025,9 @@ class Toolbox:
             return _error("target must be 'dm' or 'control'")
 
         origin = f"<#{ctx.channel_id}>" if ctx.channel_id else "that chat"
+        quoted = "\n".join(f">{escape_mrkdwn(line)}" for line in request.splitlines())
         header = (
-            f"_handed off from {origin}:_\n>{escape_mrkdwn(request)}\n"
+            f"_handed off from {origin}:_\n{quoted}\n"
             "working on it here - replies in this thread keep going."
         )
         if target == "control":
@@ -6036,7 +6041,11 @@ class Toolbox:
         root_ts = str(response.get("ts") or "")
         if not conversation:
             # Thread replies under the handoff post land in this conversation.
-            conversation = f"dm:{ctx.user_id}:{root_ts}"
+            conversation = (
+                f"dm:{ctx.user_id}:{root_ts}"
+                if getattr(ctx.settings, "dm_chats", True)
+                else f"dm:{ctx.user_id}"
+            )
 
         turn_text = f"[carried over from {origin}] {request}"
 
@@ -6075,7 +6084,7 @@ class Toolbox:
                 except asyncio.CancelledError:
                     logger.info("handoff turn cancelled in %s", conversation)
                     await post(client, channel, "_stopped._", thread_ts=root_ts)
-                    return
+                    raise
                 except Exception:
                     logger.exception("dm handoff turn failed")
                     answer = TURN_FAILED_OPERATOR

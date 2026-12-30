@@ -221,7 +221,7 @@ _STOP_REQUEST_RE = re.compile(r"^(?:(?:can|could)\s+(?:you|u)\b[\s,.!?:;-]*)+", 
 # Words allowed after the stop word, so "stop that", "cancel it please" and
 # "stahp working" all count while "stop the bot" or "stop by later" do not.
 _STOP_TAIL = (
-    r"(?:that|this|it|now|already|please|pls|plz|thanks|thx|thank\s+you|working|"
+    r"(?:that|this|it|now|already|pls|plz|thanks|thx|thank\s+you|working|"
     r"doing|talking|replying|responding|spamming|posting|there|everything|all|lol|"
     r"immediately|asap|rn|please+)"
 )
@@ -252,7 +252,8 @@ def stop_request_kind(
         nonlocal addressed
         if match.group(1) in own_ids:
             addressed = True
-        return " "
+            return " "
+        return match.group(0)
 
     cleaned = re.sub(r"<@([^>\s|]+)(?:\|[^>]*)?>", _strip_mention, cleaned)
     cleaned = " ".join(cleaned.split()).strip(" ,.!?:;-")

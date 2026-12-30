@@ -12,6 +12,20 @@ from bot.slack_api import post_ephemeral
 from bot.utils.text import stop_request_kind
 
 logger = logging.getLogger(__name__)
+_seen_stops: dict[tuple[str, str], None] = {}
+
+
+def claim_stop(event: dict[str, Any]) -> bool:
+    ts = event.get("ts")
+    if not ts:
+        return True
+    key = (event.get("channel") or "", ts)
+    if key in _seen_stops:
+        return False
+    _seen_stops[key] = None
+    if len(_seen_stops) > 2048:
+        _seen_stops.pop(next(iter(_seen_stops)))
+    return True
 
 
 async def maybe_stop_turn(
@@ -36,6 +50,8 @@ async def maybe_stop_turn(
     if not addressed_room and kind == "bare" and not thread_ts:
         # "stop" between people at channel root is not for the bot.
         return False
+    if not claim_stop(event):
+        return True
     settings = runtime.settings
     user_id = event.get("user") or ""
     channel_id = event.get("channel") or user_id

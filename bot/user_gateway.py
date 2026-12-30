@@ -444,6 +444,10 @@ class UserGateway:
             if is_dm or (thread_ts and stop_kind == "bare") or (
                 stop_kind == "addressed" and boi_addressed
             ):
+                from bot.features.stop import claim_stop
+
+                if not claim_stop(event):
+                    return
                 is_admin = (
                     sender_id == settings.owner_user_id or settings.is_admin(sender_id)
                 )

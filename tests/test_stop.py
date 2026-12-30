@@ -9,6 +9,44 @@ from bot.runtime import runtime
 from bot.utils.text import stop_request_kind
 
 
+@pytest.fixture(autouse=True)
+def isolated_stop_claims(monkeypatch):
+    monkeypatch.setattr("bot.features.stop._seen_stops", {})
+
+
+def test_stop_parser_rejects_human_mentions_and_long_tail():
+    import time
+
+    assert stop_request_kind("<@U_HUMAN> stop", bot_user_id="U_BOT") is None
+    started = time.monotonic()
+    assert stop_request_kind("stop " + "please " * 200 + " x") is None
+    assert time.monotonic() - started < 1.0
+
+
+def test_duplicate_stop_delivers_only_one_ack(monkeypatch):
+    monkeypatch.setattr(runtime, "settings", _fake_settings())
+    cancel = MagicMock(return_value=1)
+    monkeypatch.setattr(registry, "cancel_for", cancel)
+    client = AsyncMock()
+    event = {"channel": "C_DUP", "ts": "99.2", "user": "U1", "text": "chicen stop"}
+
+    async def run():
+        assert await maybe_stop_turn(event, client) is True
+        assert await maybe_stop_turn(dict(event), client) is True
+
+    asyncio.run(run())
+    cancel.assert_called_once()
+    client.chat_postEphemeral.assert_awaited_once()
+
+
+def test_stop_event_is_claimed_once_across_listeners():
+    from bot.features.stop import claim_stop
+
+    event = {"channel": "C_DEDUP", "ts": "99.1"}
+    assert claim_stop(event) is True
+    assert claim_stop(dict(event)) is False
+
+
 def test_stop_cancels_the_callers_turn():
     async def main():
         registry.reset()
