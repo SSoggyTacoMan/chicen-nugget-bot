@@ -2058,6 +2058,22 @@ class Toolbox:
                 ["user", "text"],
             ),
             tool(
+                "dm_handoff",
+                "Move the current request into a private place where DM-only tools (sandbox, github_write, browser, api_request, integrations) work. Use this instead of telling someone to re-ask in a DM: it posts the request into their DM (or the owner control channel with target='control') and starts working on it there, so nothing has to be retyped. Replies and follow-ups continue in that thread. Owner/admin only; target 'control' is owner only.",
+                {
+                    "request": {
+                        "type": "string",
+                        "description": "The user's request verbatim, enough to act on without the channel context.",
+                    },
+                    "target": {
+                        "type": "string",
+                        "enum": ["dm", "control"],
+                        "description": "Where to hand off: their DM with the bot app (default) or the private control channel.",
+                    },
+                },
+                ["request"],
+            ),
+            tool(
                 "nugget_fact",
                 "Return a random chicken nugget fact. Use for fun nugget trivia.",
                 {},
@@ -3277,7 +3293,7 @@ class Toolbox:
             ),
             tool(
                 "add_emoji",
-                "Add a new custom emoji (still or animated) to the Slack workspace as Boi. Anyone may use it. The image comes from `image_url`, or else from an image attached to the triggering message or the thread's first message. The image is shrunk to 128px and under 128KB automatically, and gifs stay animated. Every upload is logged with who asked. Actions: `add` (default) needs `name`; `log` lists recent uploads with who added them (optionally filtered by `name` or `user`); `set_log_channel` (owner/admin, approval card) sets or clears the channel that gets a line per upload; `enable`/`disable` (owner/admin, approval card) turn uploads on or off. After a successful add, reply with one short line using the new emoji.",
+                "Add a new custom emoji (still or animated) to the Slack workspace as Boi. Anyone may use it. The image comes from `image_url`, from an image attached to the triggering message or the thread's first message, or from `stack`: a list of 2-8 image references (emoji shortcodes like ':well:', Unicode emoji, image URLs, or Slack file ids) composed into one image - the usual way to make a 'three :well: stacked' emoji. The image is shrunk to 128px and under 128KB automatically, and gifs stay animated. Every upload is logged with who asked. Actions: `add` (default) needs `name`; `log` lists recent uploads with who added them (optionally filtered by `name` or `user`); `set_log_channel` (owner/admin, approval card) sets or clears the channel that gets a line per upload; `enable`/`disable` (owner/admin, approval card) turn uploads on or off. After a successful add, reply with one short line using the new emoji.",
                 {
                     "action": {
                         "type": "string",
@@ -3291,6 +3307,16 @@ class Toolbox:
                     "image_url": {
                         "type": "string",
                         "description": "Optional public image link (png, jpg, gif, webp). Omit to use an image attached to the message.",
+                    },
+                    "stack": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "2-8 image references to tile into one emoji: shortcodes like ':well:', Unicode emoji, image URLs, Slack file ids or 'attached'.",
+                    },
+                    "direction": {
+                        "type": "string",
+                        "enum": ["vertical", "horizontal"],
+                        "description": "How to tile `stack` images. Default vertical (on top of each other).",
                     },
                     "user": {
                         "type": "string",
@@ -5950,6 +5976,120 @@ class Toolbox:
                 )
             return _error("slack rejected the DM")
         return f"sent a DM to <@{user_id}> as {_sender_label(route)}."
+
+    async def _tool_dm_handoff(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        """Move a request into the DM/control channel and run it there.
+
+        DM-only tools refuse to run in channels, so the old flow made the user
+        copy their request into a DM. Instead we open the private room, quote
+        the request there, and start a real agent turn on it in the same
+        conversation their thread replies will land in.
+        """
+        if not _need_owner(ctx):
+            return _error("only the owner/admin can hand requests off to dms")
+        request = " ".join(str(args.get("request") or "").split()).strip()
+        if not request:
+            return _error("request is required")
+        request = request[:3000]
+        if ctx.is_dm:
+            return _error("you're already in a private place; just do it here")
+        if runtime.agent is None or not ctx.settings.ai_enabled:
+            return _error("the agent isn't running, so a handoff would go nowhere")
+
+        target = str(args.get("target") or "dm").strip().lower()
+        client = ctx.bot_client or ctx.client
+        from bot.features import control as control_channel
+        from bot.features import dm_chats
+
+        if target == "control":
+            if not ctx.is_owner:
+                return _error("only the owner can hand off to the control channel")
+            channel = control_channel.control_channel_id(ctx.db, ctx.settings)
+            if not channel:
+                return _error(
+                    "no control channel is set; use target='dm' or `/nugget control create`"
+                )
+            conversation = f"control:{channel}"
+            where = f"<#{channel}>"
+        elif target == "dm":
+            channel = await dm_chats.bot_dm(client, ctx.user_id, "")
+            if not channel:
+                return _error("couldn't open a DM with you")
+            conversation = ""
+            where = "your dm"
+        else:
+            return _error("target must be 'dm' or 'control'")
+
+        origin = f"<#{ctx.channel_id}>" if ctx.channel_id else "that chat"
+        header = (
+            f"_handed off from {origin}:_\n>{escape_mrkdwn(request)}\n"
+            "working on it here - replies in this thread keep going."
+        )
+        if target == "control":
+            from bot.boi_delivery import post_as_boi
+
+            response = await post_as_boi(client, channel, header)
+        else:
+            response = await post(client, channel, header)
+        if response is None:
+            return _error(f"couldn't post the handoff into {where}")
+        root_ts = str(response.get("ts") or "")
+        if not conversation:
+            # Thread replies under the handoff post land in this conversation.
+            conversation = f"dm:{ctx.user_id}:{root_ts}"
+
+        turn_text = f"[carried over from {origin}] {request}"
+
+        async def _run() -> None:
+            from bot.ai.turns import TURN_FAILED_OPERATOR, run_turn
+            from bot.features.agent import _post_chunks
+            from bot.features.progress import ProgressReporter, progress_enabled
+
+            progress = ProgressReporter(
+                client, channel, root_ts, enabled=progress_enabled(ctx.settings, ctx.db, "dm")
+            )
+            progress.start()
+            try:
+                try:
+                    async with runtime.lock(conversation):
+                        answer = await run_turn(
+                            conversation,
+                            runtime.agent.reply(
+                                conversation=conversation,
+                                user_id=ctx.user_id,
+                                text=turn_text,
+                                channel_id=channel,
+                                thread_ts=root_ts,
+                                is_dm=True,
+                                trigger="dm",
+                                public_veto=False,
+                                safety_review=False,
+                                client=client,
+                                message_ts=root_ts,
+                                progress=progress,
+                            ),
+                            user_id=ctx.user_id,
+                            channel_id=channel,
+                            thread_ts=root_ts,
+                        )
+                except asyncio.CancelledError:
+                    logger.info("handoff turn cancelled in %s", conversation)
+                    await post(client, channel, "_stopped._", thread_ts=root_ts)
+                    return
+                except Exception:
+                    logger.exception("dm handoff turn failed")
+                    answer = TURN_FAILED_OPERATOR
+                if answer and answer.strip() not in {"[NO_REPLY]", "NO_REPLY"}:
+                    await _post_chunks(client, channel, answer, thread_ts=root_ts)
+            finally:
+                await progress.finish()
+
+        asyncio.get_running_loop().create_task(_run())
+        return (
+            f"handed off: the request was quoted in {where} and the work started "
+            "there. tell them it's running in the dm (one short line); do not "
+            "repeat the request, and do not claim the task is finished."
+        )
 
     async def _tool_nugget_fact(self, args: dict[str, Any], ctx: ToolContext) -> str:
         return random_fact()
@@ -11043,7 +11183,35 @@ class Toolbox:
         source = ""
         try:
             image_url = str(args.get("image_url") or "").strip()
-            if image_url:
+            stack_refs = args.get("stack")
+            if isinstance(stack_refs, list) and stack_refs:
+                parts: list[bytes] = []
+                labels: list[str] = []
+                for ref in stack_refs[: image_overlay.MAX_STACK_IMAGES + 1]:
+                    try:
+                        content, mime, label = await self._resolve_overlay_source(
+                            str(ref), ctx
+                        )
+                    except ValueError as exc:
+                        raise emoji_upload.EmojiUploadError(str(exc)) from exc
+                    if mime == "image/svg+xml":
+                        try:
+                            content = await image_overlay.rasterize_svg(content)
+                        except image_overlay.OverlayError as exc:
+                            raise emoji_upload.EmojiUploadError(str(exc)) from exc
+                    parts.append(content)
+                    labels.append(label)
+                try:
+                    stacked, _w, _h = await asyncio.to_thread(
+                        image_overlay.stack_images,
+                        parts,
+                        direction=str(args.get("direction") or "vertical"),
+                    )
+                except image_overlay.OverlayError as exc:
+                    raise emoji_upload.EmojiUploadError(str(exc)) from exc
+                source = "stacked " + "+".join(labels[:8])
+                prepared = await asyncio.to_thread(emoji_upload.prepare_image, stacked)
+            elif image_url:
                 source = emoji_upload.source_label(image_url)
                 raw = await emoji_upload.download_url(image_url)
                 prepared = await asyncio.to_thread(emoji_upload.prepare_image, raw)

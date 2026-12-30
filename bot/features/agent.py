@@ -25,6 +25,7 @@ from bot.features.followup import (
 )
 from bot.features.proactive import is_quiet_now, note_proactive, proactive_available
 from bot.features.progress import ProgressReporter, progress_enabled
+from bot.features.stop import maybe_stop_turn
 from bot.identity import assistant_name
 from bot.slack_stream import ReplySurface, stream_enabled
 from bot.runtime import runtime
@@ -274,9 +275,13 @@ async def on_message(event: dict[str, Any], client) -> None:
         await _handle_control_message(event, client)
         return
     if channel_type == "mpim":
+        if await maybe_stop_turn(event, client):
+            return
         await _handle_mpim(event, client)
         return
     if channel_type in {"channel", "group"}:
+        if await maybe_stop_turn(event, client):
+            return
         if await _handle_unsubscribe(event, client):
             return
         if await _handle_named_mention(event, client):
@@ -319,6 +324,8 @@ async def on_app_mention(event: dict[str, Any], client) -> None:
     if channel.startswith("D"):
         return
     if not _ai_allowed(event):
+        return
+    if await maybe_stop_turn(event, client):
         return
     thread_ts = event.get("thread_ts")
     if mutes.is_muted(runtime.db, channel, thread_ts):
@@ -588,6 +595,8 @@ async def _handle_control_message(event: dict[str, Any], client) -> None:
     if not dm_ai_allowed(settings, user_id):
         logger.info("ignored control channel message from non-admin %s", user_id)
         return
+    if await maybe_stop_turn(event, client, addressed_room=True):
+        return
     if runtime.agent is None or not settings.ai_enabled:
         return
 
@@ -722,6 +731,8 @@ async def _handle_dm(event: dict[str, Any], client) -> None:
         logger.info("ignored AI dm from non-admin %s", user_id)
         if not asks_for_silence(event.get("text") or ""):
             await _explain_closed_dm(event["channel"], user_id, client)
+        return
+    if await maybe_stop_turn(event, client, addressed_room=True):
         return
     if runtime.agent is None or not settings.ai_enabled:
         await post(

@@ -859,3 +859,64 @@ def test_log_line_escapes_name_and_error():
     assert "<!channel>" not in out
     assert "`" not in out.split("<@U1>")[0].replace("`:", "").replace(":`", "") or True
     assert "xʼ" in out  # backtick defused
+
+
+def test_tool_stacks_emoji_refs_into_one_upload(tmp_path, monkeypatch):
+    from types import SimpleNamespace as NS
+
+    db = Database(str(tmp_path / "bot.db"))
+    db.init()
+    client = AsyncMock()
+    seen = {}
+
+    async def fake_export(entry, clients, size=0, team_id=None):
+        return NS(png=_png(size=(64, 64), color=(255, 80, 40, 255)), name="well")
+
+    async def fake_add(name, image, creds, api_base, **kwargs):
+        seen["name"] = name
+        seen["data"] = image.data
+        seen["size"] = (image.width, image.height)
+
+    async def fake_base(user_client):
+        return "https://hackclub.slack.com/api/"
+
+    monkeypatch.setattr("bot.ai.tools.emoji_export.export_emoji", fake_export)
+    monkeypatch.setattr(emoji_upload, "add_emoji", fake_add)
+    monkeypatch.setattr(emoji_upload, "workspace_api_base", fake_base)
+    box = Toolbox(_settings())
+    out = asyncio.run(
+        box.execute(
+            "add_emoji",
+            {"name": "well-well-well", "stack": [":well:", ":well:", ":well:"]},
+            _ctx(db, client),
+        )
+    )
+    assert "error" not in out.lower()
+    assert seen["name"] == "well-well-well"
+    width, height = seen["size"]
+    assert height > width  # three tiles stacked, shrunk to the 128px box
+    with Image.open(io.BytesIO(seen["data"])) as image:
+        assert image.height == pytest.approx(image.width * 3, rel=0.05)
+    row = db.emoji_uploads()[0]
+    assert row["status"] == "added" and "stacked" in row["source"]
+    assert ":well:" in row["source"]
+
+
+def test_tool_stack_needs_two_images(tmp_path, monkeypatch):
+    db = Database(str(tmp_path / "bot.db"))
+    db.init()
+
+    async def fake_export(entry, clients, size=0, team_id=None):
+        return SimpleNamespace(png=_png(), name="well")
+
+    monkeypatch.setattr("bot.ai.tools.emoji_export.export_emoji", fake_export)
+    box = Toolbox(_settings())
+    out = asyncio.run(
+        box.execute(
+            "add_emoji",
+            {"name": "well", "stack": [":well:"]},
+            _ctx(db, AsyncMock()),
+        )
+    )
+    assert "between 2" in out
+    assert db.emoji_uploads()[0]["status"] == "failed"
