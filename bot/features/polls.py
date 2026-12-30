@@ -42,8 +42,19 @@ def _new_id() -> str:
     return secrets.token_hex(5)
 
 
-def _parse_poll(text: str) -> tuple[str, list[str]] | None:
-    quoted = [item.strip() for item in re.findall(r'"([^"]+)"', text or "") if item.strip()]
+def _parse_poll(text: str) -> tuple[str, list[str], bool] | None:
+    """Parse `/nugget poll` text into (question, options, anonymous).
+
+    A leading `public`/`private`/`anonymous`/`anon` keyword picks the
+    visibility; polls are private (voters hidden) unless `public` is given.
+    """
+    text = text or ""
+    anonymous = True
+    keyword = re.match(r"\s*(public|private|anonymous|anon)(?=\s)", text, re.IGNORECASE)
+    if keyword:
+        anonymous = keyword.group(1).lower() != "public"
+        text = text[keyword.end() :]
+    quoted = [item.strip() for item in re.findall(r'"([^"]+)"', text) if item.strip()]
     if len(quoted) >= 3:
         question, options = quoted[0], quoted[1:]
     else:
@@ -54,7 +65,7 @@ def _parse_poll(text: str) -> tuple[str, list[str]] | None:
     options = options[:MAX_OPTIONS]
     if len(options) < 2:
         return None
-    return question[:200], [option[:120] for option in options]
+    return question[:200], [option[:120] for option in options], anonymous
 
 
 def _bar(count: int, total: int, width: int = 10) -> str:
@@ -64,7 +75,18 @@ def _bar(count: int, total: int, width: int = 10) -> str:
     return "█" * filled + "░" * (width - filled)
 
 
-def _blocks(poll: dict[str, Any], counts: list[int], total: int) -> list[dict[str, Any]]:
+MAX_VOTER_MENTIONS = 20
+# slack section text is capped at 3000; leave headroom
+MAX_SECTION_TEXT = 2800
+
+
+def _blocks(
+    poll: dict[str, Any],
+    counts: list[int],
+    total: int,
+    voters: list[list[str]] | None = None,
+) -> list[dict[str, Any]]:
+    anonymous = bool(poll.get("anonymous", 1))
     blocks: list[dict[str, Any]] = [
         {
             "type": "section",
@@ -76,8 +98,26 @@ def _blocks(poll: dict[str, Any], counts: list[int], total: int) -> list[dict[st
     for idx, option in enumerate(poll["options"]):
         count = counts[idx] if idx < len(counts) else 0
         pct = round(100 * count / total) if total else 0
-        lines.append(f"`{_bar(count, total)}` {option}: *{count}* ({pct}%)")
-    blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": "\n".join(lines)}})
+        line = f"`{_bar(count, total)}` {option}: *{count}* ({pct}%)"
+        if not anonymous and voters and idx < len(voters) and voters[idx]:
+            names = ", ".join(f"<@{user}>" for user in voters[idx][:MAX_VOTER_MENTIONS])
+            extra = len(voters[idx]) - MAX_VOTER_MENTIONS
+            line += f"\n{names}" + (f" +{extra} more" if extra > 0 else "")
+        lines.append(line)
+    # public polls can outgrow one section; keep each under Slack's text limit
+    section_text = ""
+    for line in lines:
+        candidate = f"{section_text}\n{line}" if section_text else line
+        if section_text and len(candidate) > MAX_SECTION_TEXT:
+            blocks.append(
+                {"type": "section", "text": {"type": "mrkdwn", "text": section_text}}
+            )
+            section_text = line
+        else:
+            section_text = candidate
+    blocks.append(
+        {"type": "section", "text": {"type": "mrkdwn", "text": section_text}}
+    )
 
     if not poll.get("closed"):
         buttons = [
@@ -111,7 +151,10 @@ def _blocks(poll: dict[str, Any], counts: list[int], total: int) -> list[dict[st
         )
         blocks.append({"type": "actions", "elements": close_and_clear})
 
-    footer = f"`#{poll['id']}` · {total} vote{'s' if total != 1 else ''}"
+    footer = f"`#{poll['id']}` · {'private' if anonymous else 'public'} poll"
+    if poll.get("creator"):
+        footer += f" by <@{poll['creator']}>"
+    footer += f" · {total} vote{'s' if total != 1 else ''}"
     if poll.get("closed"):
         footer += " · poll closed"
     else:
@@ -128,24 +171,27 @@ async def _refresh(client, poll_id: str) -> bool:
     if not poll or not poll.get("message_ts"):
         return False
     counts, total = runtime.db.poll_counts(poll_id)
+    voters = None if poll.get("anonymous", 1) else runtime.db.poll_voters(poll_id)
     return bool(
         await update(
             client,
             poll["channel_id"],
             poll["message_ts"],
             f"poll: {poll['question']}",
-            blocks=_blocks(poll, counts, total),
+            blocks=_blocks(poll, counts, total, voters),
         )
     )
 
 
-def new_poll(question: str, options: list[str], creator: str) -> str:
+def new_poll(
+    question: str, options: list[str], creator: str, anonymous: bool = True
+) -> str:
     """Store a new poll with escaped text and return its id."""
     safe_question = escape_mrkdwn(question.strip()[:200])
     safe_options = [escape_mrkdwn(option.strip()[:120]) for option in options][:10]
     poll_id = _new_id()
     runtime.db.create_poll(
-        poll_id, "", safe_question, safe_options, creator
+        poll_id, "", safe_question, safe_options, creator, anonymous=anonymous
     )
     return poll_id
 
@@ -174,12 +220,13 @@ async def cmd_poll(ack, command, client) -> None:
             client,
             channel_id,
             user_id,
-            'usage: `/nugget poll "question" "option one" "option two"` (2-10 options). '
-            'you can also separate options with `|`.',
+            'usage: `/nugget poll [public|private] "question" "option one" "option two"` '
+            '(2-10 options). you can also separate options with `|`. '
+            'polls are private by default; `public` shows who voted for what.',
         )
         return
-    question, options = parsed
-    poll_id = new_poll(question, options, user_id)
+    question, options, anonymous = parsed
+    poll_id = new_poll(question, options, user_id, anonymous=anonymous)
     payload = poll_message(poll_id)
     if payload is None:
         return

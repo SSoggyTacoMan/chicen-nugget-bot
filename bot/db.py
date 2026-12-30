@@ -122,7 +122,8 @@ CREATE TABLE IF NOT EXISTS polls (
     options TEXT NOT NULL,
     creator TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    closed INTEGER NOT NULL DEFAULT 0
+    closed INTEGER NOT NULL DEFAULT 0,
+    anonymous INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_polls_closed ON polls (closed, created_at);
 
@@ -806,6 +807,13 @@ class Database:
                 )
             if "closes_at" not in signup_columns:
                 conn.execute("ALTER TABLE spawn_signups ADD COLUMN closes_at REAL")
+            poll_columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(polls)").fetchall()
+            }
+            if "anonymous" not in poll_columns:
+                conn.execute(
+                    "ALTER TABLE polls ADD COLUMN anonymous INTEGER NOT NULL DEFAULT 1"
+                )
             form_submission_columns = {
                 row["name"]
                 for row in conn.execute(
@@ -1834,11 +1842,17 @@ class Database:
 
     # ------------------------------------------------------------------ polls
     def create_poll(
-        self, poll_id: str, channel_id: str, question: str, options: list[str], creator: str
+        self,
+        poll_id: str,
+        channel_id: str,
+        question: str,
+        options: list[str],
+        creator: str,
+        anonymous: bool = True,
     ) -> None:
         self._write(
-            "INSERT INTO polls (id, channel_id, question, options, creator, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO polls (id, channel_id, question, options, creator, created_at, anonymous) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
                 poll_id,
                 channel_id,
@@ -1847,6 +1861,7 @@ class Database:
                 json.dumps([str(option)[:200] for option in list(options)[:10]]),
                 creator[:100],
                 iso(),
+                1 if anonymous else 0,
             ),
         )
 
@@ -1894,6 +1909,23 @@ class Database:
             if 0 <= idx < len(counts):
                 counts[idx] = row["n"]
         return counts, sum(counts)
+
+    def poll_voters(self, poll_id: str) -> list[list[str]]:
+        """Voter ids per option index, for public polls that show who picked what."""
+        poll = self.poll(poll_id)
+        if not poll:
+            return []
+        voters: list[list[str]] = [[] for _ in poll["options"]]
+        rows = self._all(
+            "SELECT option_index, user_id FROM poll_votes WHERE poll_id = ? "
+            "ORDER BY voted_at",
+            (poll_id,),
+        )
+        for row in rows:
+            idx = row["option_index"]
+            if 0 <= idx < len(voters):
+                voters[idx].append(row["user_id"])
+        return voters
 
     # ---------------------------------------------------------- spawned signups
     def create_signup(
