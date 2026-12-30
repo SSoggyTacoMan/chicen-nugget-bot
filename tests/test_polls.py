@@ -31,22 +31,53 @@ def test_parse_poll_supports_quotes_pipes_and_newlines():
     assert polls._parse_poll('"lunch?" "pizza" "tacos"') == (
         "lunch?",
         ["pizza", "tacos"],
+        True,
     )
-    assert polls._parse_poll("lunch? | pizza | tacos") == ("lunch?", ["pizza", "tacos"])
-    assert polls._parse_poll("lunch?\npizza\ntacos") == ("lunch?", ["pizza", "tacos"])
+    assert polls._parse_poll("lunch? | pizza | tacos") == ("lunch?", ["pizza", "tacos"], True)
+    assert polls._parse_poll("lunch?\npizza\ntacos") == ("lunch?", ["pizza", "tacos"], True)
     assert polls._parse_poll("too few") is None
     assert polls._parse_poll("") is None
 
-    question, options = polls._parse_poll("q | 1 | 2 | 3 | 4 | 5 | 6")
+    question, options, anonymous = polls._parse_poll("q | 1 | 2 | 3 | 4 | 5 | 6")
     assert question == "q"
     assert options == ["1", "2", "3", "4", "5", "6"]
+    assert anonymous is True
+
+
+def test_parse_poll_visibility_keyword():
+    assert polls._parse_poll('public "lunch?" "pizza" "tacos"') == (
+        "lunch?",
+        ["pizza", "tacos"],
+        False,
+    )
+    assert polls._parse_poll("public lunch? | pizza | tacos") == (
+        "lunch?",
+        ["pizza", "tacos"],
+        False,
+    )
+    assert polls._parse_poll("private lunch? | pizza | tacos") == (
+        "lunch?",
+        ["pizza", "tacos"],
+        True,
+    )
+    assert polls._parse_poll("anonymous lunch? | pizza | tacos") == (
+        "lunch?",
+        ["pizza", "tacos"],
+        True,
+    )
+    # punctuation after a keyword means it's part of the question
+    assert polls._parse_poll("public-health policy? | yes | no") == (
+        "public-health policy?",
+        ["yes", "no"],
+        True,
+    )
 
 
 def test_bar_and_blocks_render_counts_and_buttons():
     assert polls._bar(0, 0) == "░" * 10
     assert polls._bar(1, 2) == "█" * 5 + "░" * 5
 
-    poll = {"id": "abc", "question": "lunch?", "options": ["pizza", "tacos"]}
+    poll = {"id": "abc", "question": "lunch?", "options": ["pizza", "tacos"], "creator": "U1"}
     blocks = polls._blocks(poll, [1, 2], 3)
     assert blocks[0]["text"]["text"] == "*lunch?*"
     assert "pizza: *1* (33%)" in blocks[1]["text"]["text"]
@@ -58,8 +89,8 @@ def test_bar_and_blocks_render_counts_and_buttons():
         "poll_close",
     ]
     assert blocks[-1]["elements"][0]["text"] == (
-        "`#abc` · 3 votes · click an option to vote, click another to change it · "
-        "creator/admin can press Close poll"
+        "`#abc` · private poll by <@U1> · 3 votes · click an option to vote, "
+        "click another to change it · creator/admin can press Close poll"
     )
 
     no_votes = polls._blocks(poll, [], 0)
@@ -70,6 +101,104 @@ def test_bar_and_blocks_render_counts_and_buttons():
     closed = polls._blocks({**poll, "closed": 1}, [1, 2], 3)
     assert "poll closed" in closed[-1]["elements"][0]["text"]
     assert not any(block["type"] == "actions" for block in closed)
+
+
+def test_public_poll_lists_voters(tmp_path):
+    db = _db(tmp_path)
+    db.create_poll(
+        "abc123", "C1", "lunch?", ["pizza", "tacos"], "U1", anonymous=False
+    )
+    db.vote_poll("abc123", "U1", 0)
+    db.vote_poll("abc123", "U2", 1)
+    db.vote_poll("abc123", "U3", 1)
+    assert db.poll_voters("abc123") == [["U1"], ["U2", "U3"]]
+    assert db.poll("abc123")["anonymous"] == 0
+
+    poll = db.poll("abc123")
+    counts, total = db.poll_counts("abc123")
+    blocks = polls._blocks(poll, counts, total, db.poll_voters("abc123"))
+    text = blocks[1]["text"]["text"]
+    assert "<@U1>" in text and "<@U2>" in text and "<@U3>" in text
+    assert "public poll" in blocks[-1]["elements"][0]["text"]
+
+    # a private poll never renders names even if voters are passed
+    db.create_poll("priv1", "C1", "secret?", ["a", "b"], "U1")
+    db.vote_poll("priv1", "U2", 0)
+    poll = db.poll("priv1")
+    assert poll["anonymous"] == 1
+    blocks = polls._blocks(poll, *db.poll_counts("priv1"), db.poll_voters("priv1"))
+    assert "<@U2>" not in blocks[1]["text"]["text"]
+    assert "private poll" in blocks[-1]["elements"][0]["text"]
+
+
+def test_public_poll_refresh_shows_voters(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    db.create_poll(
+        "abc123", "C1", "lunch?", ["pizza", "tacos"], "U1", anonymous=False
+    )
+    db.set_poll_message("abc123", "1.2")
+    old = (runtime.db, runtime.settings)
+    runtime.db, runtime.settings = db, _settings()
+    try:
+        update = AsyncMock()
+        monkeypatch.setattr(polls, "update", update)
+        monkeypatch.setattr(polls, "post_ephemeral", AsyncMock())
+        asyncio.run(
+            polls.on_vote(
+                AsyncMock(),
+                {
+                    "user": {"id": "U2"},
+                    "actions": [{"value": "abc123:1"}],
+                    "channel": {"id": "C1"},
+                },
+                SimpleNamespace(),
+            )
+        )
+        assert update.await_count == 1
+        blocks = update.await_args.kwargs["blocks"]
+        rendered = " ".join(
+            block["text"]["text"] for block in blocks if block["type"] == "section"
+        )
+        assert "<@U2>" in rendered
+    finally:
+        runtime.db, runtime.settings = old
+
+
+def test_public_poll_sections_stay_under_slack_limit(tmp_path):
+    db = _db(tmp_path)
+    options = [f"option {i}" for i in range(10)]
+    db.create_poll("abc123", "C1", "pick one", options, "U1", anonymous=False)
+    for i in range(200):
+        db.vote_poll("abc123", f"U{i:08d}", i % 10)
+    poll = db.poll("abc123")
+    counts, total = db.poll_counts("abc123")
+    blocks = polls._blocks(poll, counts, total, db.poll_voters("abc123"))
+    sections = [block for block in blocks if block["type"] == "section"]
+    assert len(sections) > 2  # question plus more than one results section
+    for block in sections:
+        assert len(block["text"]["text"]) <= 3000
+
+
+def test_cmd_poll_public_flag_stores_public_poll(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    old = (runtime.db, runtime.settings)
+    runtime.db, runtime.settings = db, _settings()
+    try:
+        post = AsyncMock(return_value={"ts": "1.2"})
+        monkeypatch.setattr(polls, "post", post)
+        monkeypatch.setattr(polls, "post_ephemeral", AsyncMock())
+        asyncio.run(
+            polls.cmd_poll(
+                AsyncMock(),
+                {"user_id": "U1", "channel_id": "C1", "text": "public lunch? | pizza | tacos"},
+                SimpleNamespace(),
+            )
+        )
+        row = db._one("SELECT * FROM polls")
+        assert row["anonymous"] == 0
+        assert "public poll" in str(post.await_args.kwargs["blocks"])
+    finally:
+        runtime.db, runtime.settings = old
 
 
 def test_cmd_poll_posts_and_records_the_message(tmp_path, monkeypatch):

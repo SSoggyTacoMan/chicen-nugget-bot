@@ -179,7 +179,7 @@ HELP_SECTIONS: tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...] = (
             ("any", "`/nugget roll 2d6+3` - dice (`d20`, `4d8-1`) · `/nugget flip` - coin flip"),
             ("any", "`/nugget choose pizza | tacos | sushi` - i pick one"),
             ("any", "`/nugget 8ball <question>` - magic 8-ball"),
-            ("any", "`/nugget poll \"lunch?\" \"pizza\" \"tacos\"` · `/nugget pollclose <id>`"),
+            ("any", "`/nugget poll [public|private] \"lunch?\" \"pizza\" \"tacos\"` (private by default) · `/nugget pollclose <id>`"),
             ("owner", "`/nugget game [tictactoe|connect4|hangman|wordle|mastermind|move|status|quit]` - games in a DM"),
         ),
     ),
