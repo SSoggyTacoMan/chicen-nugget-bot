@@ -23,7 +23,7 @@ import aiohttp
 from slack_sdk.web.async_client import AsyncWebClient
 
 from bot.ai.limits import user_retry_after
-from bot.ai.turns import TURN_FAILED, TURN_FAILED_OPERATOR, run_turn
+from bot.ai.turns import TURN_FAILED, TURN_FAILED_OPERATOR, registry, run_turn
 from bot.boi_delivery import post_as_boi
 from bot.features import control as control_channel
 from bot.features import mutes
@@ -44,6 +44,7 @@ from bot.utils.text import (
     has_owner_signature,
     incoming_text,
     is_ignored_message,
+    stop_request_kind,
 )
 
 logger = logging.getLogger(__name__)
@@ -428,6 +429,56 @@ class UserGateway:
             return
 
         settings = runtime.settings
+        # "boi stop" / "@boi cancel" / a bare "stop" in a DM or busy thread
+        # cancels the running turn, like `/nugget stop` does for the bot app.
+        stop_kind = stop_request_kind(
+            text,
+            bot_user_id=runtime.bot_user_id or "",
+            assistant_user_id=self.user_id or "",
+        )
+        if stop_kind is not None:
+            # Stops addressed to the bot app ("chicen stop", "@bot stop") are
+            # handled by the app's own message listener; boi only claims the
+            # ones aimed at it, plus bare stops in DMs and threads.
+            boi_addressed = is_mention or bool(BOI_RE.search(text))
+            if is_dm or (thread_ts and stop_kind == "bare") or (
+                stop_kind == "addressed" and boi_addressed
+            ):
+                from bot.features.stop import claim_stop
+
+                if not claim_stop(event):
+                    return
+                is_admin = (
+                    sender_id == settings.owner_user_id or settings.is_admin(sender_id)
+                )
+                cancelled = registry.cancel_for(
+                    channel_id=channel,
+                    thread_ts=thread_ts,
+                    user_id=sender_id,
+                    is_admin=is_admin,
+                )
+                if cancelled:
+                    noun = "turn" if cancelled == 1 else "turns"
+                    logger.info(
+                        "stop message cancelled %s %s in %s", cancelled, noun, channel
+                    )
+                    if is_dm and self.user_client:
+                        with suppress(Exception):
+                            await self.user_client.chat_postMessage(
+                                channel=channel,
+                                text=f"_stopped {cancelled} {noun}._",
+                                unfurl_links=False,
+                                unfurl_media=False,
+                            )
+                    elif runtime.client is not None:
+                        with suppress(Exception):
+                            await runtime.client.chat_postEphemeral(
+                                channel=channel,
+                                user=sender_id,
+                                text=f"stopped {cancelled} {noun}.",
+                            )
+                if cancelled or is_dm or stop_kind == "addressed":
+                    return
         # If bot account was explicitly tagged, let the bot account handle it
         if runtime.bot_user_id and f"<@{runtime.bot_user_id}>" in text:
             return

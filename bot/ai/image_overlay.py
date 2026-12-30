@@ -240,6 +240,53 @@ def composite_images(
     return data, base.width, base.height
 
 
+MAX_STACK_IMAGES = 8
+# Each tile is fitted into a square cell before tiling so mixed sizes still
+# line up; emoji exports arrive at 512px and shrink to this.
+_STACK_CELL = 256
+
+
+def stack_images(
+    parts: list[bytes], *, direction: str = "vertical"
+) -> tuple[bytes, int, int]:
+    """Tile decoded images into one transparent PNG, top-down or left-to-right."""
+    from PIL import Image
+
+    if not isinstance(parts, list) or not (2 <= len(parts) <= MAX_STACK_IMAGES):
+        raise OverlayError(f"stack needs between 2 and {MAX_STACK_IMAGES} images")
+    direction = str(direction or "vertical").strip().lower()
+    if direction not in {"vertical", "horizontal"}:
+        raise OverlayError("direction must be vertical or horizontal")
+    tiles = []
+    for index, raw in enumerate(parts):
+        tile = _load_rgba(raw, f"image {index + 1}")
+        tile.thumbnail((_STACK_CELL, _STACK_CELL), Image.Resampling.LANCZOS)
+        tiles.append(tile)
+    if direction == "vertical":
+        width = max(tile.width for tile in tiles)
+        height = sum(tile.height for tile in tiles)
+    else:
+        width = sum(tile.width for tile in tiles)
+        height = max(tile.height for tile in tiles)
+    if width * height > MAX_IMAGE_PIXELS:
+        raise OverlayError("the stacked image is too large")
+    canvas = Image.new("RGBA", (width, height))
+    offset = 0
+    for tile in tiles:
+        if direction == "vertical":
+            canvas.alpha_composite(tile, ((width - tile.width) // 2, offset))
+            offset += tile.height
+        else:
+            canvas.alpha_composite(tile, (offset, (height - tile.height) // 2))
+            offset += tile.width
+    output = io.BytesIO()
+    canvas.save(output, format="PNG", optimize=True)
+    data = output.getvalue()
+    if len(data) > MAX_OUTPUT_BYTES:
+        raise OverlayError("the stacked image is too large to upload")
+    return data, width, height
+
+
 async def rasterize_svg(
     raw: bytes, *, max_size: int = MAX_SVG_RENDER_SIZE
 ) -> bytes:

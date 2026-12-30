@@ -207,6 +207,73 @@ def is_ignored_message(text: str) -> bool:
     return (text or "").lstrip().startswith("# ")
 
 
+# Names a message can use to address either identity without an @mention.
+_STOP_NAME_RE = re.compile(
+    r"^(?:chicen\s+nugget|chicen|nugget|boi)\b[\s,.!?:;-]*",
+    re.IGNORECASE,
+)
+# Filler before the stop word: "hey", "please", "can you", "just" and friends.
+_STOP_LEAD_RE = re.compile(
+    r"^(?:(?:hey|yo|hi|ok|okay|so|alright|pls|plz|please|just|wait|actually|nah|bruh|bro|dude|lol)\b[\s,.!?:;-]*)+",
+    re.IGNORECASE,
+)
+_STOP_REQUEST_RE = re.compile(r"^(?:(?:can|could)\s+(?:you|u)\b[\s,.!?:;-]*)+", re.IGNORECASE)
+# Words allowed after the stop word, so "stop that", "cancel it please" and
+# "stahp working" all count while "stop the bot" or "stop by later" do not.
+_STOP_TAIL = (
+    r"(?:that|this|it|now|already|pls|plz|thanks|thx|thank\s+you|working|"
+    r"doing|talking|replying|responding|spamming|posting|there|everything|all|lol|"
+    r"immediately|asap|rn|please+)"
+)
+_STOP_RE = re.compile(
+    rf"^(?:stop+|stahp|cancel|halt|abort|enough|nvm|never\s*mind|nevermind|"
+    rf"shut\s*up|shush|forget\s+(?:it|that|about\s+it)|leave\s+it|"
+    rf"that'?s\s+enough|cut\s+it\s+out)"
+    rf"(?:[\s,]+{_STOP_TAIL})*\s*[.!?,~]*$",
+    re.IGNORECASE,
+)
+
+
+def stop_request_kind(
+    text: str, *, bot_user_id: str = "", assistant_user_id: str = ""
+) -> str | None:
+    """Classify "chicen stop" / "@bot cancel" / a bare "stop" as a turn-stop ask.
+
+    Returns ``"addressed"`` when the message names one of the bot identities,
+    ``"bare"`` when it is nothing but a stop word, and ``None`` when it is not
+    a stop request at all. Callers decide whether a bare stop counts in their
+    context (yes in DMs and busy threads, no for channel chatter).
+    """
+    cleaned = text or ""
+    addressed = False
+    own_ids = {uid for uid in (bot_user_id, assistant_user_id) if uid}
+
+    def _strip_mention(match: re.Match[str]) -> str:
+        nonlocal addressed
+        if match.group(1) in own_ids:
+            addressed = True
+            return " "
+        return match.group(0)
+
+    cleaned = re.sub(r"<@([^>\s|]+)(?:\|[^>]*)?>", _strip_mention, cleaned)
+    cleaned = " ".join(cleaned.split()).strip(" ,.!?:;-")
+    if not cleaned:
+        return None
+    for _ in range(4):
+        before = cleaned
+        match = _STOP_NAME_RE.match(cleaned)
+        if match:
+            addressed = True
+            cleaned = cleaned[match.end() :].strip(" ,.!?:;-")
+        cleaned = _STOP_LEAD_RE.sub("", cleaned).strip(" ,.!?:;-")
+        cleaned = _STOP_REQUEST_RE.sub("", cleaned).strip(" ,.!?:;-")
+        if cleaned == before:
+            break
+    if not cleaned or not _STOP_RE.match(cleaned):
+        return None
+    return "addressed" if addressed else "bare"
+
+
 def chunk_options(settings: object) -> tuple[int, float]:
     """Read chunk settings safely, including mocked settings in tests."""
     max_fragments = getattr(settings, "chat_chunk_max", 2)

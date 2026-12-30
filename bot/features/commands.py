@@ -144,7 +144,7 @@ HELP_SECTIONS: tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...] = (
             ("any", "`/nugget help [topic|all]` - the short version, one topic, or everything"),
             ("any", "`/nugget status` - am i up, will i answer here, what you have open"),
             ("any", "`/nugget home` - refresh your App Home tab"),
-            ("any", "`/nugget stop` - cancel the reply i'm working on here"),
+            ("any", "`/nugget stop` or just say `chicen stop` - cancel the reply i'm working on here"),
             ("any", "`/nugget ping` - check i'm alive"),
             ("any", "`/nugget accounts` - the bot, Boi, your profile and Jev, explained"),
             ("any", "`/nugget whois @someone` · `/nugget id` - profile card · channel and user ids"),

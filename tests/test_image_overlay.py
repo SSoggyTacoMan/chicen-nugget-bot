@@ -282,3 +282,45 @@ def test_overlay_image_tool_is_owner_only_and_validates_options():
         )
     assert "position must be one of" in out
     assert not ctx.client.files_upload_v2.called
+
+
+def test_stack_images_tiles_vertically_and_horizontally():
+    red = _png(size=(20, 20), color=(255, 0, 0, 255))
+    blue = _png(size=(20, 20), color=(0, 0, 255, 255))
+    green = _png(size=(20, 20), color=(0, 255, 0, 255))
+
+    out, width, height = image_overlay.stack_images([red, blue, green])
+    assert (width, height) == (20, 60)
+    assert _pixel(out, (10, 10))[0] > 200
+    assert _pixel(out, (10, 30))[2] > 200
+    assert _pixel(out, (10, 50))[1] > 200
+
+    out, width, height = image_overlay.stack_images(
+        [red, blue], direction="horizontal"
+    )
+    assert (width, height) == (40, 20)
+    assert _pixel(out, (10, 10))[0] > 200
+    assert _pixel(out, (30, 10))[2] > 200
+
+
+def test_stack_images_centers_mixed_sizes():
+    wide = _png(size=(40, 20), color=(255, 0, 0, 255))
+    tall = _png(size=(20, 40), color=(0, 0, 255, 255))
+    out, width, height = image_overlay.stack_images([wide, tall])
+    assert (width, height) == (40, 60)
+    # the narrower tile is centered: its first column stays transparent
+    assert _pixel(out, (0, 50))[3] == 0
+    assert _pixel(out, (19, 50))[2] > 200
+
+
+def test_stack_images_validates_input():
+    with pytest.raises(image_overlay.OverlayError, match="between 2"):
+        image_overlay.stack_images([_png()])
+    with pytest.raises(image_overlay.OverlayError, match="between 2"):
+        image_overlay.stack_images(
+            [_png() for _ in range(image_overlay.MAX_STACK_IMAGES + 1)]
+        )
+    with pytest.raises(image_overlay.OverlayError, match="direction"):
+        image_overlay.stack_images([_png(), _png()], direction="diagonal")
+    with pytest.raises(image_overlay.OverlayError, match="couldn't read"):
+        image_overlay.stack_images([_png(), b"not an image"])
