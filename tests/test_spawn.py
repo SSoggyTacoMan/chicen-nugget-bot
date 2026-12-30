@@ -721,6 +721,7 @@ def test_spawn_form_button_open_submit_validation_and_storage(tmp_path):
     try:
         async def run():
             ctx.client.chat_postMessage.return_value = SimpleNamespace(data={"ts": "1.1"})
+            ctx.client.chat_postEphemeral.return_value = {"message_ts": "1.1"}
             with patch(
                 "bot.ai.tools.post", AsyncMock(return_value={"ts": "15.1"})
             ) as send:
@@ -2137,6 +2138,7 @@ def test_new_spawn_tools_return_pending_approval_without_token(tmp_path):
     runtime.client = ctx.client
     try:
         ctx.client.chat_postMessage.return_value = SimpleNamespace(data={"ts": "1.1"})
+        ctx.client.chat_postEphemeral.return_value = {"message_ts": "1.1"}
         with patch(
             "bot.features.approvals.post",
             AsyncMock(return_value={"ts": "1.1"}),

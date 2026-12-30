@@ -507,20 +507,24 @@ def _card_blocks(
         detail = detail[:2899] + "…"
     safe_reason = escape_mrkdwn(disarm_broadcasts(reason))
     safe_summary = escape_mrkdwn(disarm_broadcasts(summary))
+    title = f"*`{tool_name}`* wants to {safe_reason}"
+    if safe_summary and safe_summary != tool_name:
+        title += f"\n{safe_summary}"
     return [
         {
             "type": "header",
-            "text": {"type": "plain_text", "text": "Approval needed"},
+            "text": {"type": "plain_text", "text": ":lock: Approval needed"},
         },
         {
             "type": "section",
             "text": {
                 "type": "mrkdwn",
-                "text": (
-                    f"*{tool_name}* · {safe_reason}\n"
-                    f"{safe_summary}\n"
-                    f"requested by <@{user_id}>"
-                ),
+                "text": title,
+            },
+            "accessory": {
+                "type": "image",
+                "image_url": "https://api.slack.com/img/blocks/bkb_template_images/approvalsNewRequest.png",
+                "alt_text": "approval request",
             },
         },
         {
@@ -535,8 +539,9 @@ def _card_blocks(
                 {
                     "type": "mrkdwn",
                     "text": (
-                        f"only the requester or owner can approve · expires in {minutes}m"
-                        + (f" · args sha256:{fingerprint}" if fingerprint else "")
+                        f"requested by <@{user_id}> · only they or the owner can approve "
+                        f"· expires in {minutes}m · only you can see this card"
+                        + (f" · args sha256:`{fingerprint}`" if fingerprint else "")
                     ),
                 }
             ],
@@ -547,14 +552,14 @@ def _card_blocks(
                 {
                     "type": "button",
                     "action_id": "nugget_approve",
-                    "text": {"type": "plain_text", "text": "Approve"},
+                    "text": {"type": "plain_text", "text": ":white_check_mark: Approve"},
                     "style": "primary",
                     "value": "",
                 },
                 {
                     "type": "button",
                     "action_id": "nugget_deny",
-                    "text": {"type": "plain_text", "text": "Deny"},
+                    "text": {"type": "plain_text", "text": ":x: Deny"},
                     "style": "danger",
                     "value": "",
                 },
@@ -588,14 +593,11 @@ async def maybe_require_approval(
         return None
     db = getattr(ctx, "db", None)
     channel = getattr(ctx, "channel_id", None)
+    user_id = str(getattr(ctx, "user_id", "") or "")
     client = runtime.client or getattr(ctx, "client", None)
-    # The card can contain tool arguments and results. Keep it in a DM with the
-    # requester instead of broadcasting that detail into a public channel.
-    card_channel = str(getattr(ctx, "user_id", "") or "") or channel
-    card_thread = (
-        getattr(ctx, "thread_ts", None) if card_channel == channel else None
-    )
-    if db is None or not card_channel or client is None:
+    thread_ts = getattr(ctx, "thread_ts", None)
+    is_dm = bool(getattr(ctx, "is_dm", False))
+    if db is None or not channel or client is None:
         return json.dumps(
             {"error": "approval requires a channel and a database; the action was not run"}
         )
@@ -616,7 +618,7 @@ async def maybe_require_approval(
     try:
         db.create_pending_action(
             token=token,
-            user_id=str(getattr(ctx, "user_id", "") or ""),
+            user_id=user_id,
             channel_id=channel,
             thread_ts=getattr(ctx, "thread_ts", None),
             tool_name=name,
@@ -636,26 +638,74 @@ async def maybe_require_approval(
             reason=reason,
             summary=summary,
             args=visible_args,
-            user_id=str(getattr(ctx, "user_id", "") or ""),
+            user_id=user_id,
             minutes=minutes,
             fingerprint=_args_fingerprint(stored_args),
         ),
         token,
     )
-    try:
+    # The card can contain tool arguments, so it must not be readable by the
+    # whole room. In channels it is an ephemeral message in the request's own
+    # thread, visible only to the requester; in DMs a normal message works.
+    # If ephemeral posting is unavailable (not_in_channel et al.), fall back
+    # to the requester's DM.
+    # The fallback text is parsed as mrkdwn in notifications, so keep it
+    # generic; the blocks carry the (disarmed) details.
+    fallback_text = "approval needed — open the card to review and approve"
+    card_in_thread = False
+    message_ts = None
+    if is_dm:
         response = await post(
-            client,
-            card_channel,
-            # fallback text is parsed as mrkdwn in notifications, so keep it
-            # generic; the blocks carry the (disarmed) details
-            "approval needed — open the card to review and approve",
-            blocks=blocks,
-            thread_ts=card_thread,
+            client, channel, fallback_text, blocks=blocks, thread_ts=thread_ts
         )
-    except Exception:  # noqa: BLE001 - fail closed
-        logger.exception("could not post approval card")
-        response = None
-    message_ts = response.get("ts") if isinstance(response, dict) else None
+        message_ts = response.get("ts") if isinstance(response, dict) else None
+        card_in_thread = bool(message_ts)
+    elif user_id:
+        try:
+            response = await client.chat_postEphemeral(
+                channel=channel,
+                user=user_id,
+                text=fallback_text,
+                blocks=blocks,
+                thread_ts=thread_ts,
+            )
+            message_ts = (
+                (response.get("message_ts") or response.get("ts"))
+                if response
+                else None
+            )
+            if not isinstance(message_ts, str):
+                message_ts = None
+            card_in_thread = bool(message_ts)
+        except Exception as exc:  # noqa: BLE001 - DM fallback below
+            logger.info(
+                "chat_postEphemeral failed for %s, falling back to DM: %s",
+                channel,
+                redact_error(str(exc), 160),
+            )
+    if not message_ts and user_id:
+        # The card lands in the bot app's own DM — the only 1:1 place it can
+        # post (boi is a user account; app cards can't live in user↔user DMs).
+        # Say where the request came from so the DM isn't context-free.
+        dm_blocks = list(blocks)
+        dm_blocks.insert(
+            0,
+            {
+                "type": "context",
+                "elements": [
+                    {
+                        "type": "mrkdwn",
+                        "text": (
+                            f"from your request in <#{channel}>"
+                            if not is_dm
+                            else "cards only live here — the bot can't post in a boi DM"
+                        ),
+                    }
+                ],
+            },
+        )
+        response = await post(client, user_id, fallback_text, blocks=dm_blocks)
+        message_ts = response.get("ts") if isinstance(response, dict) else None
     if not message_ts:
         db.finish_pending_action(token, "failed", "could not post the approval card")
         if _is_forget_command(name, visible_args):
@@ -671,7 +721,11 @@ async def maybe_require_approval(
             "summary": summary,
             "note": (
                 "an approval card was posted"
-                + (" in the requester's DM" if card_channel != channel else "")
+                + (
+                    " as a private message only the requester can see in this thread"
+                    if card_in_thread
+                    else " in the requester's DM"
+                )
                 + ". tell the user it is waiting for a click; do not claim the action ran."
             ),
         }
@@ -710,7 +764,42 @@ async def _update_card(
     await update(client, channel, ts, text, blocks=blocks)
 
 
-async def _decide(ack, body: dict[str, Any], client, approve: bool) -> None:
+async def _resolve_card(
+    respond: Any,
+    client: Any,
+    channel: str,
+    ts: str,
+    text: str,
+    token: str | None = None,
+) -> None:
+    """Swap the card for its outcome.
+
+    Cards are usually ephemeral messages, which ``chat.update`` cannot touch;
+    the click's response_url (Bolt's ``respond``) rewrites them in place. The
+    DM fallback card is a normal message, where chat.update still works.
+    """
+    if respond is not None:
+        try:
+            response = await respond(
+                {
+                    "replace_original": True,
+                    "delete_original": False,
+                    "response_type": "ephemeral",
+                    "text": text,
+                    "blocks": [
+                        {"type": "section", "text": {"type": "mrkdwn", "text": text}}
+                    ],
+                }
+            )
+            if response is not None and 200 <= response.status_code < 300:
+                return
+            logger.info("response_url update rejected, falling back to chat.update")
+        except Exception:  # noqa: BLE001 - fall back to chat.update
+            logger.info("response_url update failed, falling back to chat.update")
+    await _update_card(client, channel, ts, text, token)
+
+
+async def _decide(ack, body: dict[str, Any], client, approve: bool, respond=None) -> None:
     await ack()
     actions = body.get("actions") or []
     token = str(actions[0].get("value") or "") if actions else ""
@@ -736,8 +825,8 @@ async def _decide(ack, body: dict[str, Any], client, approve: bool) -> None:
         db.finish_pending_action(token, "expired", "expired before a decision")
         if _action_is_forget(action):
             db.clear_pending_action_args(token)
-        await _update_card(
-            client, channel, message_ts, "this approval expired and was not run.", token
+        await _resolve_card(
+            respond, client, channel, message_ts, "this approval expired and was not run.", token
         )
         await post_ephemeral(client, channel or user_id, user_id, "that approval expired.")
         return
@@ -755,8 +844,8 @@ async def _decide(ack, body: dict[str, Any], client, approve: bool) -> None:
         db.decide_pending_action(token, "denied", user_id)
         if _action_is_forget(action):
             db.clear_pending_action_args(token)
-        await _update_card(
-            client, channel, message_ts, f"denied by <@{user_id}>. nothing ran.", token
+        await _resolve_card(
+            respond, client, channel, message_ts, f"denied by <@{user_id}>. nothing ran.", token
         )
         await post_ephemeral(client, channel or user_id, user_id, "denied. nothing ran.")
         return
@@ -776,8 +865,8 @@ async def _decide(ack, body: dict[str, Any], client, approve: bool) -> None:
         db.finish_pending_action(token, "denied", "requester is banned")
         if _action_is_forget(action):
             db.clear_pending_action_args(token)
-        await _update_card(
-            client, channel, message_ts, "the requester is banned; nothing ran.", token
+        await _resolve_card(
+            respond, client, channel, message_ts, "the requester is banned; nothing ran.", token
         )
         await post_ephemeral(
             client, channel or user_id, user_id, "the requester is banned; nothing ran."
@@ -787,8 +876,8 @@ async def _decide(ack, body: dict[str, Any], client, approve: bool) -> None:
     if not db.decide_pending_action(token, "approved", user_id):
         await post_ephemeral(client, channel or user_id, user_id, "that request was already handled.")
         return
-    await _update_card(
-        client, channel, message_ts, f"approved by <@{user_id}>. running now…", token
+    await _resolve_card(
+        respond, client, channel, message_ts, f"approved by <@{user_id}>. running now…", token
     )
     try:
         args = json.loads(action.get("args") or "{}")
@@ -808,7 +897,8 @@ async def _decide(ack, body: dict[str, Any], client, approve: bool) -> None:
     from bot.ai.tools import ToolContext
 
     original_channel = str(action.get("channel_id") or "") or channel
-    result_thread = action.get("thread_ts") if channel == original_channel else None
+    result_channel = str(action.get("user_id") or "")
+    result_thread = None
     tool_ctx = ToolContext(
         db=db,
         settings=runtime.settings,
@@ -835,31 +925,31 @@ async def _decide(ack, body: dict[str, Any], client, approve: bool) -> None:
         db.finish_pending_action(token, "done", text)
         await post(
             client,
-            channel,
-            f"*approved action · {action['tool_name']}*\n{text}",
+            result_channel,
+            f"*approved action · {escape_mrkdwn(action['tool_name'])}*\n{text}",
             thread_ts=result_thread,
         )
-        await _update_card(
-            client, channel, message_ts, "done. the result is above.", token
+        await _resolve_card(
+            respond, client, channel, message_ts, "done. the result was sent to your bot-app DM.", token
         )
     except Exception as exc:  # noqa: BLE001 - report, don't swallow
         logger.exception("approved action failed")
         db.finish_pending_action(token, "failed", redact_error(str(exc), 300))
         await post(
             client,
-            channel,
+            result_channel,
             escape_mrkdwn(disarm_broadcasts(f"the approved action failed: {redact_error(str(exc))}")),
             thread_ts=result_thread,
         )
-        await _update_card(client, channel, message_ts, "failed. nothing else ran.", token)
+        await _resolve_card(respond, client, channel, message_ts, "failed. nothing else ran.", token)
 
 
-async def on_approve(ack, body, client) -> None:
-    await _decide(ack, body, client, True)
+async def on_approve(ack, body, client, respond=None) -> None:
+    await _decide(ack, body, client, True, respond=respond)
 
 
-async def on_deny(ack, body, client) -> None:
-    await _decide(ack, body, client, False)
+async def on_deny(ack, body, client, respond=None) -> None:
+    await _decide(ack, body, client, False, respond=respond)
 
 
 def register(app) -> None:
