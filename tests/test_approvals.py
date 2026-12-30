@@ -558,9 +558,10 @@ def test_approved_results_and_failures_stay_private(tmp_path):
                 "channel": {"id": "C1"}, "message": {"ts": "9.9"},
             }
             asyncio.run(approvals.on_approve(AsyncMock(), body, client, respond))
-            posted = client.chat_postMessage.await_args.kwargs
-            assert posted["channel"] == "U1"
-            assert posted["thread_ts"] is None
+            posted = client.chat_postEphemeral.await_args.kwargs
+            assert posted["channel"] == "C1"
+            assert posted["user"] == "U1"
+            assert posted["thread_ts"] == "1.0"
             assert "private operator detail" not in str(respond.await_args_list)
             assert "private result" not in str(respond.await_args_list)
             assert db.pending_action(token)["status"] == ("failed" if fails else "done")
