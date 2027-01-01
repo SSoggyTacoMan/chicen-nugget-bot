@@ -14,3 +14,7 @@ logs/
 .wakatime-project
 *,cover
 .coverage
+.coverage.*
+coverage.log
+coverage.xml
+htmlcov/

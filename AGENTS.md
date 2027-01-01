@@ -8,6 +8,7 @@ chicen nugget is a single-process Python Slack bot (Slack Bolt, socket mode) wit
   `python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt -r requirements-dev.in`
   `requirements.txt` is runtime-only; pytest and ruff are in `requirements-dev.in`. CI, Docker, and deploy install the hash-pinned `requirements.lock` / `requirements-dev.lock` instead.
 - `pytest` runs the suite and needs no Slack or AI credentials. `pyproject.toml` already adds `-q`; run plain `pytest` to keep the pass/fail summary. Single target: `pytest tests/test_features.py::test_shift_hhmm`.
+- Measure coverage with `coverage run -m pytest`, then `coverage report` and `coverage xml -o coverage.xml`. CI publishes terminal and XML reports without a minimum threshold.
 - `python -m compileall -q bot main.py` is CI's syntax gate.
 - `ruff check bot tests --select E9,F63,F7,F82` is the only lint CI enforces. Full `ruff check bot tests` currently reports many pre-existing style findings; do not treat it as a gate or mass-fix unrelated files.
 - `python main.py` needs real `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `OWNER_USER_ID`, and `AI_API_KEY`. Importing `bot.config` does not validate them, so startup cannot be smoke-tested without credentials.
