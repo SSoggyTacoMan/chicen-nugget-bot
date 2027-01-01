@@ -37,7 +37,7 @@ jobs:
       - name: tests
         run: |
           set +e
-          pytest -q --tb=short --durations=10 2>&1 | tee pytest.log
+          coverage run -m pytest -q --tb=short --durations=10 2>&1 | tee pytest.log
           code=${PIPESTATUS[0]}
           if [ "$code" -ne 0 ]; then
             # Put the failing tests in the check-run annotations. Workflow logs
@@ -46,3 +46,14 @@ jobs:
             echo "::error title=pytest failed (Python ${{ matrix.python-version }})::$summary"
           fi
           exit "$code"
+      - name: coverage
+        if: always()
+        run: |
+          coverage report | tee coverage.log
+          coverage xml -o coverage.xml
+          {
+            echo "### Coverage (Python ${{ matrix.python-version }})"
+            echo '```text'
+            cat coverage.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
