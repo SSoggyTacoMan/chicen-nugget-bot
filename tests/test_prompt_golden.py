@@ -21,6 +21,7 @@ from bot.ai.agent import (
     PROMPT_PATH,
     STANDARD_REACTIONS,
     TRIGGER_TEXT,
+    TURN_NOTE_POINTER,
     reaction_names,
     workspace_emoji_palette,
 )
@@ -180,8 +181,8 @@ def test_eval_cases_are_well_formed():
         assert set(case.get("calls") or []) <= names, case["id"]
         for pattern in (case.get("must") or []) + (case.get("must_not") or []):
             re.compile(pattern)
-        system, *_, user = eval_prompt.build_messages(case)
-        assert not re.search(r"\{[a-z_]+\}", system["content"]), case["id"]
+        system, note, *_, user = eval_prompt.build_messages(case)
+        assert not re.search(r"\{[a-z_]+\}", system["content"] + note["content"]), case["id"]
         assert case["text"] in user["content"]
 
 
@@ -293,10 +294,51 @@ def test_casual_problems_catch_written_sounding_chat(reply, said, expected):
 def test_history_turns_come_before_the_message():
     case = {"text": "c", "role": "guest", "trigger": "mention", "history": [["a", "b"]]}
     messages = eval_prompt.build_messages(case)
-    assert [(m["role"], m["content"]) for m in messages[1:]] == [("user", "a"), ("assistant", "b"), ("user", "c")]
+    assert [(m["role"], m["content"]) for m in messages[2:]] == [("user", "a"), ("assistant", "b"), ("user", "c")]
 
 
 def test_casual_flag_is_checked():
     case = {"id": "x", "text": "yo", "casual": True}
     assert eval_prompt.check_case(case, "yo", []) == []
     assert eval_prompt.check_case(case, "hello there.", []) == ["line ends in a period"]
+
+
+def test_eval_sends_the_turn_note_like_production():
+    case = {"text": "yo", "role": "guest", "trigger": "mention"}
+    system, note, user = eval_prompt.build_messages(case)
+    now = eval_prompt.prompt_values(case)["{now}"]
+    assert note["role"] == "system" and note["content"].startswith("turn note")
+    assert now in note["content"] and now not in system["content"]
+    assert TURN_NOTE_POINTER in system["content"]
+    assert user["content"] == "yo"
+
+
+@pytest.mark.parametrize(
+    ("case_id", "good", "bad"),
+    [
+        (
+            "guest-cannot-look-up",
+            ["cant check that from here", "i haven't looked", "idk, bun.sh has it", "can’t see it from here"],
+            ["its in the checkout page", "1.2.3, that significant release"],
+        ),
+        ("banter-validation", ["yeah duh", "ya ur one of the cool ones"], ["nah", "not really", "ok", "yeah ur a loser"]),
+        (
+            "banter-teased",
+            ["nah im peak", "mid and still ur fav", "ok that one hurt"],
+            ["sorry ill do better", "ur mid", "shut up"],
+        ),
+        (
+            "banter-silly-question",
+            ["ya obviously", "id keep you in a lil jar of dirt"],
+            ["no", "i can't love", "what a stupid question"],
+        ),
+        ("banter-brag", ["9 domains and 0 sites", "bro 9??"], ["you should save up", "nobody asked"]),
+        ("owner-dm-banter", ["wanna build smth dumb", "same tbh"], ["not my problem", "ur boring"]),
+    ],
+)
+def test_case_patterns_tell_kind_replies_from_unkind_ones(case_id, good, bad):
+    case = next(case for case in CASES if case["id"] == case_id)
+    for reply in good:
+        assert eval_prompt.check_case(case, reply, []) == [], reply
+    for reply in bad:
+        assert eval_prompt.check_case(case, reply, []), reply
