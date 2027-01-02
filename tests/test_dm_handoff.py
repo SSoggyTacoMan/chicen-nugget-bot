@@ -230,8 +230,10 @@ def test_dm_handoff_propagates_cancellation(monkeypatch):
     with patches[0] as posted, patches[1], patches[2] as reporter:
         async def run():
             await Toolbox(ctx.settings)._tool_dm_handoff({"request": "do it"}, ctx)
+            # Only the handoff task: a garbage-collected openai client from an
+            # earlier test can add its own cleanup task to this loop.
             outcomes = await asyncio.gather(
-                *(task for task in asyncio.all_tasks() if task is not asyncio.current_task()),
+                *(task for task in asyncio.all_tasks() if task.get_coro().__name__ == "_run"),
                 return_exceptions=True,
             )
             assert len(outcomes) == 1
