@@ -235,7 +235,8 @@ options:
 
 - auto-add new members to the ping group
 - put a join/leave ping-group button in the public welcome or a thread reply
-- send a welcome DM with a leave button when they were auto-added, or join/skip when they weren't
+- send a welcome DM with the tier 2 access button, plus a leave button when they were auto-added (off by default: `welcome_dm_enabled`)
+- ask them in a DM to join the ping group (off by default: `usergroup_prompt`)
 - per-channel welcome and DM overrides
 
 per-channel overrides are optional: pick a channel and set a custom public message or DM. the channel also has to be in the watched list.

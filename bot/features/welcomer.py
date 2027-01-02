@@ -46,13 +46,15 @@ class WelcomeConfig:
     prompt_once: bool
 
 
-LEGACY_WELCOME_DM = (
+# old defaults that may still be stored in the database or env
+LEGACY_WELCOME_DMS = (
     "hey {user}! welcome to {channel} :wave: i'm {bot}, the resident bot. "
-    "glad you're here!"
+    "glad you're here!",
+    "hey {user} :wave: i'm {bot}. if you need anything in {channel}, just ping me. "
+    "want ping-group updates or access? use the buttons below.",
 )
 NEW_WELCOME_DM = (
-    "hey {user} :wave: i'm {bot}. if you need anything in {channel}, just ping me. "
-    "want ping-group updates or access? use the buttons below."
+    "hey {user} :wave: i'm {bot}. if you need anything in {channel}, just ping me."
 )
 LEGACY_PROMPT = (
     "want me to add you to the *ping group*? you'll get pinged when something "
@@ -86,7 +88,7 @@ def _kv_csv(key: str, default: tuple[str, ...]) -> tuple[str, ...]:
 def welcome_config() -> WelcomeConfig:
     settings = runtime.settings
     dm_template = _kv("welcome_dm") or settings.welcome_dm
-    if dm_template.strip() == LEGACY_WELCOME_DM:
+    if dm_template.strip() in LEGACY_WELCOME_DMS:
         dm_template = NEW_WELCOME_DM
     prompt_text = _kv("usergroup_prompt_text") or settings.usergroup_prompt_text
     if prompt_text.strip() == LEGACY_PROMPT:
@@ -95,7 +97,7 @@ def welcome_config() -> WelcomeConfig:
         public=_kv_bool("welcome_public", settings.welcome_public),
         message=_kv("welcome_message") or settings.welcome_message,
         dm=dm_template,
-        dm_enabled=_kv_bool("welcome_dm_enabled", bool(dm_template.strip())),
+        dm_enabled=_kv_bool("welcome_dm_enabled", settings.welcome_dm_enabled),
         dm_once=_kv_bool("welcome_dm_once", settings.welcome_dm_once),
         thread_reply=_kv_bool("welcome_thread_reply", settings.welcome_thread_reply),
         thread_text=_kv("welcome_thread_text") or settings.welcome_thread_text,
@@ -279,11 +281,7 @@ async def on_member_left(event: dict[str, Any], client) -> None:
     runtime.db.record_leave(user_id, channel)
 
     group_note = ""
-    if (
-        cfg.usergroup_id
-        and runtime.user_client is not None
-        and (cfg.auto_add or not cfg.prompt)
-    ):
+    if cfg.usergroup_id and runtime.user_client is not None and cfg.auto_add:
         result = await ensure_usergroup_not_member(runtime.user_client, cfg.usergroup_id, user_id)
         if result == "removed":
             group_note = " and removed from the ping group"
