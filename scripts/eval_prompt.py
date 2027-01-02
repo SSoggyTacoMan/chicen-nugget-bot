@@ -86,6 +86,8 @@ def casual_problems(text: str, said: str = "") -> list[str]:
         problems.append("row of full-stop sentences")
     if re.search(r",\s+(?:so |but |and )?(?:what|whats|what's|whatd|who|whos|which|where|how|hows|when)\b", prose, re.I):
         problems.append("question tacked onto a reaction")
+    if len([line for line in prose.splitlines() if line.strip()]) > 1:
+        problems.append("more than one line")
     for word in DATED_SLANG:
         pattern = rf"\b{re.escape(word)}\b"
         if re.search(pattern, prose, re.I) and not re.search(pattern, said, re.I):
@@ -194,8 +196,16 @@ def build_messages(case: dict[str, Any]) -> list[dict[str, str]]:
             "[recent channel context, for reference]\n"
             f"{case['context']}\n[end context]\n\n[latest message]\n{text}"
         )
+    # Earlier [said, replied] turns. A voice that holds for one message can still
+    # drift into paragraphs once it is a few replies into a conversation.
+    history = [
+        {"role": role, "content": content}
+        for turn in case.get("history") or []
+        for role, content in zip(("user", "assistant"), turn, strict=True)
+    ]
     return [
         {"role": "system", "content": render_prompt(template, prompt_values(case))},
+        *history,
         {"role": "user", "content": text},
     ]
 

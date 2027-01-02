@@ -172,7 +172,7 @@ def test_eval_cases_are_well_formed():
         assert set(case.get("calls") or []) <= names, case["id"]
         for pattern in (case.get("must") or []) + (case.get("must_not") or []):
             re.compile(pattern)
-        system, user = eval_prompt.build_messages(case)
+        system, *_, user = eval_prompt.build_messages(case)
         assert not re.search(r"\{[a-z_]+\}", system["content"]), case["id"]
         assert case["text"] in user["content"]
 
@@ -217,7 +217,8 @@ def test_eval_checker_needs_an_answer_when_the_case_needs_words():
         ("nah. trust me", "", []),
         ("run `make test.` or see https://example.com/a.", "", []),
         ("that hurt.", "", ["line ends in a period"]),
-        ("nope.\ntry again", "", ["line ends in a period"]),
+        ("nope.\ntry again", "", ["line ends in a period", "more than one line"]),
+        ("its a lamp\n\na big one", "", ["more than one line"]),
         ("nah. ship it. trust me", "", ["row of full-stop sentences"]),
         ("wait thats sick, whats it called", "", ["question tacked onto a reaction"]),
         ("whats it called", "", []),
@@ -227,6 +228,12 @@ def test_eval_checker_needs_an_answer_when_the_case_needs_words():
 )
 def test_casual_problems_catch_written_sounding_chat(reply, said, expected):
     assert eval_prompt.casual_problems(reply, said) == expected
+
+
+def test_history_turns_come_before_the_message():
+    case = {"text": "c", "role": "guest", "trigger": "mention", "history": [["a", "b"]]}
+    messages = eval_prompt.build_messages(case)
+    assert [(m["role"], m["content"]) for m in messages[1:]] == [("user", "a"), ("assistant", "b"), ("user", "c")]
 
 
 def test_casual_flag_is_checked():
