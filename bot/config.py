@@ -563,7 +563,7 @@ def load_settings() -> Settings:
         welcome_dm=_str(
             "WELCOME_DM",
             "hey {user} :wave: i'm {bot}. if you need anything in {channel}, "
-            "just ping me. want ping-group updates or access? use the buttons below.",
+            "just ping me.",
         ),
         welcome_dm_once=_bool("WELCOME_DM_ONCE", True),
         welcome_thread_reply=_bool("WELCOME_THREAD_REPLY", False),

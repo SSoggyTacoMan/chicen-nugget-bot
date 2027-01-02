@@ -46,13 +46,15 @@ class WelcomeConfig:
     prompt_once: bool
 
 
-LEGACY_WELCOME_DM = (
+# old defaults that may still be stored in the database or env
+LEGACY_WELCOME_DMS = (
     "hey {user}! welcome to {channel} :wave: i'm {bot}, the resident bot. "
-    "glad you're here!"
+    "glad you're here!",
+    "hey {user} :wave: i'm {bot}. if you need anything in {channel}, just ping me. "
+    "want ping-group updates or access? use the buttons below.",
 )
 NEW_WELCOME_DM = (
-    "hey {user} :wave: i'm {bot}. if you need anything in {channel}, just ping me. "
-    "want ping-group updates or access? use the buttons below."
+    "hey {user} :wave: i'm {bot}. if you need anything in {channel}, just ping me."
 )
 LEGACY_PROMPT = (
     "want me to add you to the *ping group*? you'll get pinged when something "
@@ -86,7 +88,7 @@ def _kv_csv(key: str, default: tuple[str, ...]) -> tuple[str, ...]:
 def welcome_config() -> WelcomeConfig:
     settings = runtime.settings
     dm_template = _kv("welcome_dm") or settings.welcome_dm
-    if dm_template.strip() == LEGACY_WELCOME_DM:
+    if dm_template.strip() in LEGACY_WELCOME_DMS:
         dm_template = NEW_WELCOME_DM
     prompt_text = _kv("usergroup_prompt_text") or settings.usergroup_prompt_text
     if prompt_text.strip() == LEGACY_PROMPT:
@@ -212,6 +214,7 @@ async def on_member_joined(event: dict[str, Any], client) -> None:
         client,
     )
 
+    channel_button = False
     message = message_for(channel, cfg)
     if cfg.public and message.strip():
         text = render(
@@ -233,6 +236,7 @@ async def on_member_joined(event: dict[str, Any], client) -> None:
                 button,
             ]
         result = await post(client, channel, text, blocks=blocks)
+        channel_button = blocks is not None and bool(result)
         if cfg.thread_reply and result and result.get("ts"):
             thread_text = render(
                 cfg.thread_text,
@@ -242,15 +246,21 @@ async def on_member_joined(event: dict[str, Any], client) -> None:
                 name=escape_mrkdwn(name),
             ).strip()
             if thread_text or button is not None:
-                await post(
+                reply = await post(
                     client,
                     channel,
                     thread_text or " ",
                     blocks=[button] if button is not None else None,
                     thread_ts=str(result["ts"]),
                 )
+                channel_button = button is not None and bool(reply)
 
-    should_prompt = _should_prompt(user_id, cfg) and member_status is not True
+    # the DM only asks about the ping group when the channel has no button for it
+    should_prompt = (
+        not channel_button
+        and member_status is not True
+        and _should_prompt(user_id, cfg)
+    )
     await _send_welcome_dm(
         client,
         user_id,

@@ -1,6 +1,8 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
 from bot.features.welcomer import join_text, leave_text, render
 
 
@@ -143,13 +145,14 @@ def test_welcome_auto_adds_and_dms_leave_button(monkeypatch):
     )
 
 
-def test_welcome_without_auto_add_offers_join(monkeypatch):
+@pytest.mark.parametrize("ping_button", [True, False])
+def test_welcome_offers_join_in_one_place(monkeypatch, ping_button):
     import asyncio
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, MagicMock
 
     from bot.features import welcomer
-    from bot.features.welcomer import JOIN_ACTION
+    from bot.features.welcomer import JOIN_ACTION, PANEL_JOIN_ACTION, SKIP_ACTION
 
     db = MagicMock()
     db.kv_get.return_value = None
@@ -161,8 +164,8 @@ def test_welcome_without_auto_add_offers_join(monkeypatch):
         user_client=object(),
         bot_user_id="UBOT",
     )
-    cfg = _cfg(auto_add=False)
-    post = AsyncMock(side_effect=[{"ts": "123.45"}, {"ok": True}])
+    cfg = _cfg(auto_add=False, ping_button=ping_button)
+    post = AsyncMock(return_value={"ts": "123.45"})
 
     monkeypatch.setattr(welcomer, "runtime", runtime)
     monkeypatch.setattr(welcomer, "welcome_config", lambda: cfg)
@@ -177,11 +180,17 @@ def test_welcome_without_auto_add_offers_join(monkeypatch):
         )
     )
 
-    dm_call = post.await_args_list[1]
-    assert any(
-        element.get("action_id") == JOIN_ACTION
-        for block in dm_call.kwargs["blocks"]
+    offers = [
+        (call.args[1], element["action_id"])
+        for call in post.await_args_list
+        for block in call.kwargs.get("blocks") or []
         for element in block.get("elements") or []
+    ]
+    # the DM asks only when the channel welcome carries no button
+    assert offers == (
+        [("C1", PANEL_JOIN_ACTION)]
+        if ping_button
+        else [("U1", JOIN_ACTION), ("U1", SKIP_ACTION)]
     )
 
 
