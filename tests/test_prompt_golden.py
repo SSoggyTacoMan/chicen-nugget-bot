@@ -60,6 +60,8 @@ def test_examples_follow_the_prompts_own_voice(reply):
     assert eval_prompt.voice_problems(reply) == []
     assert not reply[0].isupper(), "examples are lowercase"
     assert eval_prompt.sentences(reply) <= 3
+    if len(reply.split()) <= 15:
+        assert eval_prompt.casual_problems(reply) == []
 
 
 def test_examples_show_silence_and_dont_all_end_in_questions():
@@ -204,3 +206,28 @@ def test_eval_checker_needs_an_answer_when_the_case_needs_words():
     by_id = {case["id"]: case for case in CASES}
     for name in ("picks-a-side", "crisis-drops-the-bit", "harassment-report-routes"):
         assert eval_prompt.check_case(by_id[name], "", ["lookup_user"]), name
+
+
+@pytest.mark.parametrize(
+    ("reply", "said", "expected"),
+    [
+        ("yo", "", []),
+        ("wait link it rn :sob:", "", []),
+        ("hmm...", "", []),
+        ("nah. trust me", "", []),
+        ("run `make test.` or see https://example.com/a.", "", []),
+        ("that hurt.", "", ["line ends in a period"]),
+        ("nope.\ntry again", "", ["line ends in a period"]),
+        ("nah. ship it. trust me", "", ["row of full-stop sentences"]),
+        ("thats bussin", "", ["dated slang: 'bussin'"]),
+        ("not the skibidi", "what the skibidi", []),
+    ],
+)
+def test_casual_problems_catch_written_sounding_chat(reply, said, expected):
+    assert eval_prompt.casual_problems(reply, said) == expected
+
+
+def test_casual_flag_is_checked():
+    case = {"id": "x", "text": "yo", "casual": True}
+    assert eval_prompt.check_case(case, "yo", []) == []
+    assert eval_prompt.check_case(case, "hello there.", []) == ["line ends in a period"]

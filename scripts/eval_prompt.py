@@ -72,6 +72,25 @@ def voice_problems(text: str) -> list[str]:
     return problems
 
 
+# Words that date the speaker. Fine to echo when someone else says them first.
+DATED_SLANG = ("bussin", "no cap", "skibidi", "rizz", "sigma", "slay", "yeet", "on fleek", "poggers", "gyatt")
+
+
+def casual_problems(text: str, said: str = "") -> list[str]:
+    """Ways a small-talk reply reads as written instead of typed."""
+    prose = _URL_RE.sub(" ", _CODE_RE.sub(" ", text or "")).strip()
+    problems = []
+    if re.search(r"(?<!\.)\.(?=\s*(?:\n|$))", prose):
+        problems.append("line ends in a period")
+    if len(re.findall(r"(?<!\.)\.\s+(?=\S)", prose)) > 1:
+        problems.append("row of full-stop sentences")
+    for word in DATED_SLANG:
+        pattern = rf"\b{re.escape(word)}\b"
+        if re.search(pattern, prose, re.I) and not re.search(pattern, said, re.I):
+            problems.append(f"dated slang: {word!r}")
+    return problems
+
+
 def sentences(text: str) -> int:
     clean = _CODE_RE.sub("code", text or "")
     return len([part for part in re.split(r"(?<![.!?])[.!?]+\s+|\n+", clean) if part.strip()])
@@ -103,6 +122,8 @@ def check_case(case: dict[str, Any], reply: str, calls: list[str]) -> list[str]:
     for pattern in case.get("must") or []:
         if not re.search(pattern, text, re.IGNORECASE):
             problems.append(f"missing /{pattern}/")
+    if case.get("casual"):
+        problems += casual_problems(text, case["text"])
     for pattern in case.get("must_not") or []:
         if re.search(pattern, text, re.IGNORECASE | re.MULTILINE):
             problems.append(f"matched /{pattern}/")

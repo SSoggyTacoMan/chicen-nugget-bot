@@ -298,8 +298,9 @@ TURN_NOTE = (
     "- jev's read on the message: {jev}\n"
     # Last thing the model reads: the ops manual above it is thousands of words
     # of procedure, and without this its tone leaks into ordinary chat.
-    "- voice: you're texting a friend, not filing a report. short, warm, funny when it "
-    "fits. plain and kind when someone is hurting or something is broken."
+    "- voice: typed fast in a group chat, not written. a few words, lowercase, no period at "
+    "the end, react before you joke, no crafted one-liners. real help gets the room it "
+    "needs. plain and kind when someone is hurting or something is broken."
 )
 
 
