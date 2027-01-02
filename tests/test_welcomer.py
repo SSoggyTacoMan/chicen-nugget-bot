@@ -29,6 +29,7 @@ def test_welcome_config_prefers_db_over_env(monkeypatch):
         welcome_public=True,
         welcome_message="env welcome",
         welcome_dm="env dm",
+        welcome_dm_enabled=False,
         welcome_dm_once=True,
         welcome_thread_reply=False,
         welcome_thread_text="hey {user} :wave:",
@@ -145,17 +146,26 @@ def test_welcome_auto_adds_and_dms_leave_button(monkeypatch):
     )
 
 
-@pytest.mark.parametrize("ping_button", [True, False])
-def test_welcome_offers_join_in_one_place(monkeypatch, ping_button):
+@pytest.mark.parametrize("dm_options", [False, True])
+def test_welcome_dms_are_opt_in(monkeypatch, dm_options):
     import asyncio
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, MagicMock
 
+    from bot.config import load_settings
     from bot.features import welcomer
     from bot.features.welcomer import JOIN_ACTION, PANEL_JOIN_ACTION, SKIP_ACTION
 
+    for name in ("WELCOME_DM_ENABLED", "USERGROUP_PROMPT"):
+        if dm_options:
+            monkeypatch.setenv(name, "true")
+        else:
+            monkeypatch.delenv(name, raising=False)
+    settings = load_settings()
+
     db = MagicMock()
     db.kv_get.return_value = None
+    db.was_welcomed.return_value = False
     db.member.return_value = {"joins": 1}
     client = AsyncMock()
     runtime = SimpleNamespace(
@@ -164,7 +174,9 @@ def test_welcome_offers_join_in_one_place(monkeypatch, ping_button):
         user_client=object(),
         bot_user_id="UBOT",
     )
-    cfg = _cfg(auto_add=False, ping_button=ping_button)
+    cfg = _cfg(
+        auto_add=False, dm_enabled=settings.welcome_dm_enabled, prompt=settings.usergroup_prompt
+    )
     post = AsyncMock(return_value={"ts": "123.45"})
 
     monkeypatch.setattr(welcomer, "runtime", runtime)
@@ -186,12 +198,9 @@ def test_welcome_offers_join_in_one_place(monkeypatch, ping_button):
         for block in call.kwargs.get("blocks") or []
         for element in block.get("elements") or []
     ]
-    # the DM asks only when the channel welcome carries no button
-    assert offers == (
-        [("C1", PANEL_JOIN_ACTION)]
-        if ping_button
-        else [("U1", JOIN_ACTION), ("U1", SKIP_ACTION)]
-    )
+    dm = [("U1", JOIN_ACTION), ("U1", SKIP_ACTION)] if dm_options else []
+    assert offers == [("C1", PANEL_JOIN_ACTION), *dm]
+    assert post.await_count == (2 if dm_options else 1)
 
 
 def test_welcome_escapes_member_display_name(monkeypatch):
@@ -245,3 +254,21 @@ def test_welcome_escapes_member_display_name(monkeypatch):
     assert "&lt;!channel&gt;" in text and "&lt;@U999&gt;" in text
     # the intentional user mention stays a real mention
     assert "<@U1>" in text
+
+
+def test_leaving_without_auto_add_keeps_ping_group_membership(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from bot.features import welcomer
+
+    runtime = SimpleNamespace(db=MagicMock(), user_client=object(), bot_user_id="UBOT")
+    remove = AsyncMock(return_value="removed")
+    monkeypatch.setattr(welcomer, "runtime", runtime)
+    monkeypatch.setattr(welcomer, "welcome_config", lambda: _cfg(auto_add=False, prompt=False))
+    monkeypatch.setattr(welcomer, "ensure_usergroup_not_member", remove)
+    monkeypatch.setattr(welcomer, "_log", AsyncMock())
+
+    asyncio.run(welcomer.on_member_left({"channel": "C1", "user": "U1"}, AsyncMock()))
+
+    remove.assert_not_awaited()

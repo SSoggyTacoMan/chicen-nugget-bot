@@ -97,7 +97,7 @@ def welcome_config() -> WelcomeConfig:
         public=_kv_bool("welcome_public", settings.welcome_public),
         message=_kv("welcome_message") or settings.welcome_message,
         dm=dm_template,
-        dm_enabled=_kv_bool("welcome_dm_enabled", bool(dm_template.strip())),
+        dm_enabled=_kv_bool("welcome_dm_enabled", settings.welcome_dm_enabled),
         dm_once=_kv_bool("welcome_dm_once", settings.welcome_dm_once),
         thread_reply=_kv_bool("welcome_thread_reply", settings.welcome_thread_reply),
         thread_text=_kv("welcome_thread_text") or settings.welcome_thread_text,
@@ -214,7 +214,6 @@ async def on_member_joined(event: dict[str, Any], client) -> None:
         client,
     )
 
-    channel_button = False
     message = message_for(channel, cfg)
     if cfg.public and message.strip():
         text = render(
@@ -236,7 +235,6 @@ async def on_member_joined(event: dict[str, Any], client) -> None:
                 button,
             ]
         result = await post(client, channel, text, blocks=blocks)
-        channel_button = blocks is not None and bool(result)
         if cfg.thread_reply and result and result.get("ts"):
             thread_text = render(
                 cfg.thread_text,
@@ -246,21 +244,15 @@ async def on_member_joined(event: dict[str, Any], client) -> None:
                 name=escape_mrkdwn(name),
             ).strip()
             if thread_text or button is not None:
-                reply = await post(
+                await post(
                     client,
                     channel,
                     thread_text or " ",
                     blocks=[button] if button is not None else None,
                     thread_ts=str(result["ts"]),
                 )
-                channel_button = button is not None and bool(reply)
 
-    # the DM only asks about the ping group when the channel has no button for it
-    should_prompt = (
-        not channel_button
-        and member_status is not True
-        and _should_prompt(user_id, cfg)
-    )
+    should_prompt = _should_prompt(user_id, cfg) and member_status is not True
     await _send_welcome_dm(
         client,
         user_id,
@@ -285,11 +277,7 @@ async def on_member_left(event: dict[str, Any], client) -> None:
     runtime.db.record_leave(user_id, channel)
 
     group_note = ""
-    if (
-        cfg.usergroup_id
-        and runtime.user_client is not None
-        and (cfg.auto_add or not cfg.prompt)
-    ):
+    if cfg.usergroup_id and runtime.user_client is not None and cfg.auto_add:
         result = await ensure_usergroup_not_member(runtime.user_client, cfg.usergroup_id, user_id)
         if result == "removed":
             group_note = " and removed from the ping group"

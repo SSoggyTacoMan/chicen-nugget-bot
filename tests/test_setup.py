@@ -605,6 +605,7 @@ def _setup_settings(**overrides):
         welcome_public=True,
         welcome_message="welcome {user} to {channel}",
         welcome_dm="hey {user}",
+        welcome_dm_enabled=False,
         welcome_dm_once=True,
         welcome_thread_reply=False,
         welcome_thread_text="hey {user} :wave:",

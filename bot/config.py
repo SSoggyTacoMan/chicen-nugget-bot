@@ -209,6 +209,7 @@ class Settings:
     welcome_public: bool
     welcome_message: str
     welcome_dm: str
+    welcome_dm_enabled: bool
     welcome_dm_once: bool
     welcome_thread_reply: bool
     welcome_thread_text: str
@@ -565,6 +566,7 @@ def load_settings() -> Settings:
             "hey {user} :wave: i'm {bot}. if you need anything in {channel}, "
             "just ping me.",
         ),
+        welcome_dm_enabled=_bool("WELCOME_DM_ENABLED", False),
         welcome_dm_once=_bool("WELCOME_DM_ONCE", True),
         welcome_thread_reply=_bool("WELCOME_THREAD_REPLY", False),
         welcome_thread_text=_str(
@@ -575,7 +577,7 @@ def load_settings() -> Settings:
         welcome_ping_button=_bool("WELCOME_PING_BUTTON", True),
         logs_channel_id=_str("LOGS_CHANNEL_ID") or None,
         usergroup_id=_str("USERGROUP_ID") or None,
-        usergroup_prompt=_bool("USERGROUP_PROMPT", True),
+        usergroup_prompt=_bool("USERGROUP_PROMPT", False),
         usergroup_prompt_text=_str(
             "USERGROUP_PROMPT_TEXT",
             "want in on the ping group? it's low-volume: event pings and good stuff, and you can leave any time.",
