@@ -182,6 +182,10 @@ async def on_member_joined(event: dict[str, Any], client) -> None:
         return
 
     user = await user_info(client, user_id)
+    # Slackbot reports is_bot=false. is_app_user is no bot signal: it marks
+    # people who have authorized this app.
+    if user_id == "USLACKBOT" or (user or {}).get("is_bot"):
+        return
     name = display_name(user)
     runtime.db.record_join(user_id, name, channel)
     member = runtime.db.member(user_id) or {}
