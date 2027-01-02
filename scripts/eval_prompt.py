@@ -84,6 +84,8 @@ def casual_problems(text: str, said: str = "") -> list[str]:
         problems.append("line ends in a period")
     if len(re.findall(r"(?<!\.)\.\s+(?=\S)", prose)) > 1:
         problems.append("row of full-stop sentences")
+    if re.search(r",\s+(?:so |but |and )?(?:what|whats|what's|whatd|who|whos|which|where|how|hows|when)\b", prose, re.I):
+        problems.append("question tacked onto a reaction")
     for word in DATED_SLANG:
         pattern = rf"\b{re.escape(word)}\b"
         if re.search(pattern, prose, re.I) and not re.search(pattern, said, re.I):

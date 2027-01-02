@@ -219,6 +219,8 @@ def test_eval_checker_needs_an_answer_when_the_case_needs_words():
         ("that hurt.", "", ["line ends in a period"]),
         ("nope.\ntry again", "", ["line ends in a period"]),
         ("nah. ship it. trust me", "", ["row of full-stop sentences"]),
+        ("wait thats sick, whats it called", "", ["question tacked onto a reaction"]),
+        ("whats it called", "", []),
         ("thats bussin", "", ["dated slang: 'bussin'"]),
         ("not the skibidi", "what the skibidi", []),
     ],
