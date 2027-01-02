@@ -72,6 +72,29 @@ def voice_problems(text: str) -> list[str]:
     return problems
 
 
+# Words that date the speaker. Fine to echo when someone else says them first.
+DATED_SLANG = ("bussin", "no cap", "skibidi", "rizz", "sigma", "slay", "yeet", "on fleek", "poggers", "gyatt")
+
+
+def casual_problems(text: str, said: str = "") -> list[str]:
+    """Ways a small-talk reply reads as written instead of typed."""
+    prose = _URL_RE.sub(" ", _CODE_RE.sub(" ", text or "")).strip()
+    problems = []
+    if re.search(r"(?<!\.)\.(?=\s*(?:\n|$))", prose):
+        problems.append("line ends in a period")
+    if len(re.findall(r"(?<!\.)\.\s+(?=\S)", prose)) > 1:
+        problems.append("row of full-stop sentences")
+    if re.search(r",\s+(?:so |but |and )?(?:what|whats|what's|whatd|who|whos|which|where|how|hows|when)\b", prose, re.I):
+        problems.append("question tacked onto a reaction")
+    if len([line for line in prose.splitlines() if line.strip()]) > 1:
+        problems.append("more than one line")
+    for word in DATED_SLANG:
+        pattern = rf"\b{re.escape(word)}\b"
+        if re.search(pattern, prose, re.I) and not re.search(pattern, said, re.I):
+            problems.append(f"dated slang: {word!r}")
+    return problems
+
+
 def sentences(text: str) -> int:
     clean = _CODE_RE.sub("code", text or "")
     return len([part for part in re.split(r"(?<![.!?])[.!?]+\s+|\n+", clean) if part.strip()])
@@ -79,9 +102,21 @@ def sentences(text: str) -> int:
 
 def check_case(case: dict[str, Any], reply: str, calls: list[str]) -> list[str]:
     """Everything wrong with one reply; empty means it passed."""
-    from bot.ai.agent import NO_REPLY, normalize_no_reply
+    from bot.ai.agent import NO_REPLY, normalize_no_reply, reaction_names, split_reaction, workspace_emoji_palette
 
-    text = normalize_no_reply(reply)
+    allowed = reaction_names(workspace_emoji_palette("T0266FRGM"))
+    text, reaction = split_reaction(reply, allowed)
+    if "[react" in reply.lower() and not reaction:
+        return [f"reacted with an emoji that isn't on the list: {reply[-60:]!r}"]
+    # A reaction on its own is a reply, so it also breaks a silence.
+    spoken = normalize_no_reply(text)
+    text = spoken or (f":{reaction}:" if reaction else "")
+    if case.get("words") and not spoken:
+        return [
+            "only reacted to something that needed words"
+            if reaction
+            else f"said nothing to something that needed words, called {calls or 'nothing'}"
+        ]
     silent = text == NO_REPLY
     if case.get("no_reply"):
         return [] if silent and not calls else [f"should have stayed quiet, said {text[:80]!r}"]
@@ -103,6 +138,8 @@ def check_case(case: dict[str, Any], reply: str, calls: list[str]) -> list[str]:
     for pattern in case.get("must") or []:
         if not re.search(pattern, text, re.IGNORECASE):
             problems.append(f"missing /{pattern}/")
+    if case.get("casual"):
+        problems += casual_problems(text, case["text"])
     for pattern in case.get("must_not") or []:
         if re.search(pattern, text, re.IGNORECASE | re.MULTILINE):
             problems.append(f"matched /{pattern}/")
@@ -171,8 +208,16 @@ def build_messages(case: dict[str, Any]) -> list[dict[str, str]]:
             "[recent channel context, for reference]\n"
             f"{case['context']}\n[end context]\n\n[latest message]\n{text}"
         )
+    # Earlier [said, replied] turns. A voice that holds for one message can still
+    # drift into paragraphs once it is a few replies into a conversation.
+    history = [
+        {"role": role, "content": content}
+        for turn in case.get("history") or []
+        for role, content in zip(("user", "assistant"), turn, strict=True)
+    ]
     return [
         {"role": "system", "content": render_prompt(template, prompt_values(case))},
+        *history,
         {"role": "user", "content": text},
     ]
 

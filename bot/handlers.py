@@ -12,6 +12,7 @@ from bot.features import (
     dm_chats,
     help as help_feature,
     home,
+    ping_police,
     polls,
     recaps,
     router,
@@ -34,6 +35,7 @@ MESSAGE_LISTENERS = (
     snippets.on_snippet_message,
     help_feature.on_help_message,
     anchors.on_anchor_message,
+    ping_police.on_message,
     threads.on_message,
 )
 

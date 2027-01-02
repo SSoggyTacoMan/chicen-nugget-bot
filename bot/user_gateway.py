@@ -587,6 +587,7 @@ class UserGateway:
             )
             context_lines = read
         context = "\n".join((context_lines or [])[-4:])
+        turn_meta: dict[str, Any] = {}
         try:
             async with (
                 runtime.lock(conv_key),
@@ -610,6 +611,7 @@ class UserGateway:
                         safety_review=not is_dm,
                         client=self.user_client,
                         message_ts=event.get("ts"),
+                        meta=turn_meta,
                     ),
                     user_id=sender_id,
                     channel_id=channel,
@@ -628,14 +630,16 @@ class UserGateway:
             # A follow-up nobody tagged us in just stays quiet.
             answer = "" if followup else TURN_FAILED_OPERATOR if is_dm else TURN_FAILED
 
-        if not answer or answer.strip() in {"[NO_REPLY]", "NO_REPLY"}:
+        reaction = turn_meta.get("reaction")
+        silent = not answer or answer.strip() in {"[NO_REPLY]", "NO_REPLY"}
+        if silent and not reaction:
             await self._release(channel, msg_ts)
             return
 
         if not is_dm and runtime.db and root_ts:
             runtime.db.mark_thread(channel, root_ts, owner="user")
 
-        if self.user_client:
+        if self.user_client and not silent:
             max_fragments, delay = chunk_options(runtime.settings)
             chunks = chat_chunks(
                 disarm_broadcasts(format_mrkdwn(answer)),
@@ -668,7 +672,8 @@ class UserGateway:
                         )
                 if delivered is not None and index + 1 < len(chunks) and delay > 0:
                     await asyncio.sleep(delay)
-        await self._release(channel, msg_ts)
+        if reaction != CLAIM_EMOJI:  # otherwise the claim is the reply
+            await self._release(channel, msg_ts)
         if followup and thread_ts:
             _last_thread[(channel, thread_ts)] = time.monotonic()
             _prune_tracking()

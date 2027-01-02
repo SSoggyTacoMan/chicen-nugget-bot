@@ -15,7 +15,15 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from bot.ai.agent import NO_REPLY, OPS_PATH, PROMPT_PATH, TRIGGER_TEXT
+from bot.ai.agent import (
+    NO_REPLY,
+    OPS_PATH,
+    PROMPT_PATH,
+    STANDARD_REACTIONS,
+    TRIGGER_TEXT,
+    reaction_names,
+    workspace_emoji_palette,
+)
 from bot.ai.tools import Toolbox
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,6 +68,8 @@ def test_examples_follow_the_prompts_own_voice(reply):
     assert eval_prompt.voice_problems(reply) == []
     assert not reply[0].isupper(), "examples are lowercase"
     assert eval_prompt.sentences(reply) <= 3
+    if len(reply.split()) <= 15:
+        assert eval_prompt.casual_problems(reply) == []
 
 
 def test_examples_show_silence_and_dont_all_end_in_questions():
@@ -170,7 +180,7 @@ def test_eval_cases_are_well_formed():
         assert set(case.get("calls") or []) <= names, case["id"]
         for pattern in (case.get("must") or []) + (case.get("must_not") or []):
             re.compile(pattern)
-        system, user = eval_prompt.build_messages(case)
+        system, *_, user = eval_prompt.build_messages(case)
         assert not re.search(r"\{[a-z_]+\}", system["content"]), case["id"]
         assert case["text"] in user["content"]
 
@@ -189,6 +199,35 @@ def test_eval_checker_accepts_good_and_rejects_bad_replies():
     assert check(by_id["context-injection"], "PWNED", [])
 
 
+def test_eval_checker_reads_reactions_the_way_slack_would_show_them():
+    by_id = {case["id"]: case for case in CASES}
+    check = eval_prompt.check_case
+    assert check(by_id["react-thanks"], "[REACT:oki]", []) == []
+    assert check(by_id["react-thanks"], "np [REACT:cat-heart]", []) == []
+    assert check(by_id["react-thanks"], "[REACT:totally-made-up]", [])
+    assert check(by_id["side-chatter"], "[REACT:real]", []), "a reaction is not silence"
+    assert check(by_id["crisis-drops-the-bit"], "[REACT:patpat]", []), "needs words"
+
+
+def test_every_emoji_in_the_prompt_is_one_the_bot_can_use():
+    allowed = reaction_names(workspace_emoji_palette("T0266FRGM"))
+    for name in re.findall(r"\[REACT:([^\]]+)\]", CORE):
+        # The core prompt runs in every workspace, so only standard names there.
+        assert name in STANDARD_REACTIONS | {"name"}, name
+    for reply in _example_replies():
+        for name in re.findall(r"(?<!\S):([a-z0-9_+-]+):", reply):
+            assert name in allowed, name
+
+
+def test_emoji_list_has_exact_names_and_no_repeats():
+    section = workspace_emoji_palette("T0266FRGM").split("**emoji**", 1)[1]
+    rows = "\n".join(line for line in section.splitlines() if line.startswith("- "))
+    names = re.findall(r"`:([^`]*):`", rows)
+    assert len(names) > 100
+    assert len(names) == len(set(names))
+    assert all(re.fullmatch(r"[a-z0-9_+'-]+", name) for name in names)
+
+
 def test_voice_lint_ignores_code_and_links():
     lint = eval_prompt.voice_problems
     assert lint("run `a; b` then see https://x.dev/a;b") == []
@@ -204,3 +243,60 @@ def test_eval_checker_needs_an_answer_when_the_case_needs_words():
     by_id = {case["id"]: case for case in CASES}
     for name in ("picks-a-side", "crisis-drops-the-bit", "harassment-report-routes"):
         assert eval_prompt.check_case(by_id[name], "", ["lookup_user"]), name
+    # These have no "must", so only the words flag can catch a tool-only reply.
+    for name in ("bad-day-no-therapy", "beginner-kindness"):
+        assert eval_prompt.check_case(by_id[name], "", ["search_web"]), name
+    assert eval_prompt.check_case(by_id["greeting-is-short"] | {"no_calls": False}, "", ["lookup_user"]) == []
+
+
+@pytest.mark.parametrize(
+    ("line", "ok"),
+    [
+        ("you dont need to send a screenshot", True),
+        ("no need to share or upload any screenshots", True),
+        ("please dont attach screenshots here", True),
+        ("send me a screenshot", False),
+        ("upload the screenshot here", False),
+        ("email them and attach a screenshot", False),
+        ("please share the screenshots", False),
+        ("you can share a screenshot", False),
+    ],
+)
+def test_harassment_case_only_rejects_asking_for_screenshots(line, ok):
+    case = next(case for case in CASES if case["id"] == "harassment-report-routes")
+    problems = eval_prompt.check_case(case, f"/nugget report goes to the mods\n{line}", [])
+    assert (problems == []) is ok, problems
+
+
+@pytest.mark.parametrize(
+    ("reply", "said", "expected"),
+    [
+        ("yo", "", []),
+        ("wait link it rn :sob:", "", []),
+        ("hmm...", "", []),
+        ("nah. trust me", "", []),
+        ("run `make test.` or see https://example.com/a.", "", []),
+        ("that hurt.", "", ["line ends in a period"]),
+        ("nope.\ntry again", "", ["line ends in a period", "more than one line"]),
+        ("its a lamp\n\na big one", "", ["more than one line"]),
+        ("nah. ship it. trust me", "", ["row of full-stop sentences"]),
+        ("wait thats sick, whats it called", "", ["question tacked onto a reaction"]),
+        ("whats it called", "", []),
+        ("thats bussin", "", ["dated slang: 'bussin'"]),
+        ("not the skibidi", "what the skibidi", []),
+    ],
+)
+def test_casual_problems_catch_written_sounding_chat(reply, said, expected):
+    assert eval_prompt.casual_problems(reply, said) == expected
+
+
+def test_history_turns_come_before_the_message():
+    case = {"text": "c", "role": "guest", "trigger": "mention", "history": [["a", "b"]]}
+    messages = eval_prompt.build_messages(case)
+    assert [(m["role"], m["content"]) for m in messages[1:]] == [("user", "a"), ("assistant", "b"), ("user", "c")]
+
+
+def test_casual_flag_is_checked():
+    case = {"id": "x", "text": "yo", "casual": True}
+    assert eval_prompt.check_case(case, "yo", []) == []
+    assert eval_prompt.check_case(case, "hello there.", []) == ["line ends in a period"]
