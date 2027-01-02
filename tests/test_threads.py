@@ -119,7 +119,7 @@ def test_usergroup_reply_guard_warns_only_when_the_parent_mentions_a_group(monke
             )
         )
         assert post.await_count == 1
-        assert "don't thread" in post.await_args.args[2]
+        assert "pings the whole group" in post.await_args.args[2]
 
         post.reset_mock()
         client.conversations_history.return_value = {"messages": [{"text": "hi"}]}

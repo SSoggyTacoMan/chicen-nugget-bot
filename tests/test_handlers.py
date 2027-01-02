@@ -192,13 +192,14 @@ def test_on_message_ambient_still_runs_when_thread_continuation_raises(monkeypat
 
 
 def test_message_listeners_cover_every_feature():
-    from bot.features import agent, anchors, help as help_feature, snippets, threads
+    from bot.features import agent, anchors, help as help_feature, ping_police, snippets, threads
 
     assert set(handlers.MESSAGE_LISTENERS) == {
         agent.on_message,
         snippets.on_snippet_message,
         help_feature.on_help_message,
         anchors.on_anchor_message,
+        ping_police.on_message,
         threads.on_message,
     }
 

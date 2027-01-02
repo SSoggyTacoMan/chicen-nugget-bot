@@ -47,7 +47,7 @@ from bot.config import Settings
 from bot.db import Database
 from bot.identity import assistant_name
 from bot.runtime import runtime
-from bot.slack_api import channel_info, post, user_info
+from bot.slack_api import channel_info, error_code, post, user_info
 from bot.utils.text import display_name, format_mrkdwn, inline_code, redact_error
 from bot.utils.tz import tzinfo
 
@@ -180,6 +180,43 @@ def normalize_no_reply(answer: str) -> str:
     return _NO_REPLY_LINE_RE.sub("", text).strip()
 
 
+# Standard emoji nugget may react with in any workspace. Custom names come from
+# the workspace pack, so a reaction can only be one somebody checked.
+STANDARD_REACTIONS = frozenset(
+    "+1 thumbsup heart sparkling_heart sob joy skull fire eyes tada star pray wave "
+    "rocket raised_hands clap 100 salute saluting_face thinking_face broken_heart birthday".split()
+)
+# Turns where a reaction lands on the message being answered. Shortcut, emoji
+# and scheduled turns are jobs, so they always answer in words.
+UNPROMPTED_TRIGGERS = frozenset({"ambient", "thread_followup"})
+REACTION_TRIGGERS = UNPROMPTED_TRIGGERS | {"mention", "dm", "mpim_mention", "named"}
+_REACT_RE = re.compile(r"`*\[REACT\b([^\]\n]*)\]`*", re.IGNORECASE)
+_EMOJI_NAME_RE = re.compile(r"`:([a-z0-9_+'-]+):`")
+
+
+def reaction_names(palette: str) -> frozenset[str]:
+    """Every emoji the bot may react with: the checked pack plus standard ones."""
+    return STANDARD_REACTIONS | frozenset(_EMOJI_NAME_RE.findall(palette or ""))
+
+
+def split_reaction(answer: str, allowed: frozenset[str]) -> tuple[str, str]:
+    """Take the ``[REACT:name]`` marker off an answer: ``(text, emoji name)``.
+
+    The marker never reaches Slack, even when the name is not one we know. Only
+    the first allowed name counts.
+    """
+    text = answer or ""
+    found = [
+        name.lower()
+        for body in _REACT_RE.findall(text)
+        for name in re.findall(r"[A-Za-z0-9_+'-]+", body)
+    ]
+    if not _REACT_RE.search(text):
+        return text, ""
+    text = re.sub(r"[ \t]+\n", "\n", _REACT_RE.sub("", text)).strip()
+    return text, next((name for name in found if name in allowed), "")
+
+
 _PSEUDO_TOOL_RE = re.compile(
     r"(?:^|[\s(\[])"
     r"(?:calls?|calling|invokes?|invoking|runs?|running|uses?|using|reruns?|rerunning)"
@@ -295,7 +332,14 @@ TURN_NOTE_POINTER = "see the turn note right after these instructions"
 TURN_NOTE = (
     "turn note (values that change every message):\n"
     "- current time: {now}\n"
-    "- jev's read on the message: {jev}"
+    "- jev's read on the message: {jev}\n"
+    # Last thing the model reads: the ops manual above it is thousands of words
+    # of procedure, and without this its tone leaks into ordinary chat.
+    "- voice: typed fast in a group chat, not written. a few words on one line, lowercase, no "
+    "period at the end. one thought with no comma in it, no second line, no question tacked on, "
+    "no crafted one-liners. real help gets the room it needs, one step at a time. plain and kind "
+    "when someone is hurting or something is broken. `[REACT:name]` reacts to their message, with "
+    "your words or instead of them."
 )
 
 
@@ -564,6 +608,7 @@ class Agent:
         self.system_template = PROMPT_PATH.read_text(encoding="utf-8")
         self.ops_template = OPS_PATH.read_text(encoding="utf-8")
         self.workspace_emoji = workspace_emoji_palette(team_id)
+        self.reactions = reaction_names(self.workspace_emoji)
         sync_prompt_digest(
             self.db,
             f"{self.system_template}\n\n{self.ops_template}\n\n{self.workspace_emoji}",
@@ -1042,7 +1087,12 @@ class Agent:
         # Public backstop, first pass: an answer that describes the bot's own
         # setup gets one rewrite without it, so the question still gets answered
         # here instead of a bare "dm me".
+        answer, reaction = split_reaction(answer, self.reactions)
         answer = normalize_no_reply(answer)
+        if failed or trigger not in REACTION_TRIGGERS:
+            reaction = ""
+        if answer == NO_REPLY:
+            reaction = ""  # staying out means staying out, even when asked
         vetoed_original = ""
         first_hit = (
             PRIVATE_DETAIL_RE.search(answer)
@@ -1061,7 +1111,9 @@ class Agent:
                 is_owner=ctx.is_owner or ctx.is_admin,
                 fallback_system=core_system,
             )
+            answer, _ = split_reaction(answer, self.reactions)
             answer = normalize_no_reply(answer)
+            reaction = ""
 
         if meta is not None:
             spent_after = (
@@ -1088,6 +1140,23 @@ class Agent:
             # provider that is down, and nothing worth learning from later. An
             # unprompted turn that broke stays quiet.
             return "" if trigger in {"ambient", "thread_followup"} else answer
+        if reaction and not answer.strip():
+            # The reaction is the whole reply. Callers see "" and post nothing;
+            # meta["reaction"] is how they tell it apart from silence.
+            if secret is None and await self._add_reaction(
+                active_client, channel_id, message_ts, reaction
+            ):
+                # Kept in history so the next turn knows this one was answered.
+                self.db.add_message(
+                    conversation, "assistant", self.bot_user_id, f"[REACT:{reaction}]"
+                )
+                if meta is not None:
+                    meta["reaction"] = reaction
+                return ""
+            if trigger in UNPROMPTED_TRIGGERS:
+                return ""
+            # Couldn't react, but they were talking to us: send the emoji instead.
+            answer, reaction = f":{reaction}:", ""
         if safety_review and answer and answer.strip() not in {"[NO_REPLY]", "NO_REPLY"}:
             gate = getattr(runtime, "gate", None)
             if gate is None:
@@ -1140,6 +1209,14 @@ class Agent:
                     user_id=None,
                     text=answer,
                 )
+                if (
+                    reaction
+                    and await self._add_reaction(
+                        active_client, channel_id, message_ts, reaction
+                    )
+                    and meta is not None
+                ):
+                    meta["reaction"] = reaction
             return answer
         if not answer and trigger in {
             "mention",
@@ -1151,6 +1228,22 @@ class Agent:
         }:
             return "hmm, i blanked. try again?"
         return ""
+
+    @staticmethod
+    async def _add_reaction(
+        client: Any, channel_id: str | None, message_ts: str | None, name: str
+    ) -> bool:
+        """React to the message being answered. True when the reaction is there."""
+        if client is None or not channel_id or not message_ts:
+            return False
+        try:
+            await client.reactions_add(channel=channel_id, timestamp=message_ts, name=name)
+        except Exception as exc:  # noqa: BLE001 - a reaction is never worth failing a turn
+            code = error_code(exc)
+            if code != "already_reacted":
+                logger.info("could not react with %s: %s", name, code)
+                return False
+        return True
 
     async def _progress_step(self, progress: Any | None, tool_name: str) -> None:
         """Best-effort status update; never let presentation break a turn."""

@@ -19,6 +19,7 @@ if something feels off, `/nugget doctor` is the first stop. it checks scopes, to
 - secret chats: `/nugget secret` keeps a conversation in memory only, read-only tools, discreet notification previews and an opt-in `--burn`
 - search across slack messages and files, plus channel join, leave, create, topic, invite and pin tools
 - reaction shortcuts and message shortcuts for research, explain, thread tldr and question answering
+- reacts to the message it is answering with workspace emoji, with its reply or instead of one. it can only use names from the checked list in `prompts/workspaces/` and a few standard ones
 - persistent code sandboxes with file edits, background jobs, uploads and branch push
 - github reads and writes: prs, issues, comments, reviews, close/reopen, merge and push
 - optional watchers: GitHub Actions failures, GitHub notifications, new email and URL uptime
@@ -696,7 +697,7 @@ when a task matches one, the model calls `skill_search("open a pull request")` a
 
 ## ping police
 
-a reply in a thread that pinged a user group notifies the whole group again, and it's almost always an accident. ping police warns the person privately while they're still typing, before they send. the idea comes from Ingo Wolf's [Ping Police](https://github.com/ingoau/ping-police); this is a fresh implementation, not a copy of its code.
+a reply in a thread that pinged a user group notifies the whole group again, and it's almost always an accident. ping police warns the person privately while they're still typing, before they send, and reacts with `:typing-here-pings-everyone:` to replies that went out anyway. the idea comes from Ingo Wolf's [Ping Police](https://github.com/ingoau/ping-police); this is a fresh implementation, not a copy of its code.
 
 - `/nugget pingpolice add @group [message]` warns anyone typing in a thread where the parent or any reply pinged that group.
 - `/nugget pingpolice add channel [message]` warns anyone starting a new top-level message in a busy channel.
@@ -704,7 +705,7 @@ a reply in a thread that pinged a user group notifies the whole group again, and
 - `off`/`on`/`remove` change a rule, `list` shows this channel, `all` shows every channel, and `stats` shows warnings and "posted anyway" counts for the last 30 days.
 - `pause`/`resume` (owner/admin) turn it off or on everywhere (`config:ping_police`).
 
-only the owner, admins and moderators can set rules, and nothing happens in a channel without one. slack only sends typing events to user sessions, so boi has to be connected and in the channel; the bot app sends the ephemeral warning, so it has to be there too. warnings respect opt-outs, bans and muted places, have a 1 minute cooldown per thread (5 minutes for channel rules), and the old after-reply dm from `USERGROUP_GUARD` stays quiet for anyone who was just warned. warnings and tracked threads are pruned after 90 days. slack sends no typing event for a message that starts with `/`.
+only the owner, admins and moderators can set rules, and nothing happens in a channel without one. slack only sends typing events to user sessions, so the early warning needs boi connected and in the channel; the bot app sends the ephemeral and the reaction, so it has to be there too. slack drops some typing events and hides thread ephemerals until a thread has its first reply, so anyone who replies without having seen a warning gets it right after, in the thread (or by dm if slack refuses the ephemeral). replies that ping the group on purpose are left alone. warnings respect opt-outs, bans and muted places, have a 1 minute cooldown per thread (5 minutes for channel rules), and the old after-reply dm from `USERGROUP_GUARD` stays quiet in any thread a ping police rule covers. warnings and tracked threads are pruned after 90 days. slack sends no typing event for a message that starts with `/`.
 
 ## snippets
 
