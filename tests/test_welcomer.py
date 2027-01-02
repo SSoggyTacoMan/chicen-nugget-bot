@@ -1,6 +1,8 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
 from bot.features.welcomer import join_text, leave_text, render
 
 
@@ -236,3 +238,44 @@ def test_welcome_escapes_member_display_name(monkeypatch):
     assert "&lt;!channel&gt;" in text and "&lt;@U999&gt;" in text
     # the intentional user mention stays a real mention
     assert "<@U1>" in text
+
+
+@pytest.mark.parametrize(
+    ("user_id", "user", "welcomed"),
+    [
+        ("U1", {"is_bot": True}, False),
+        ("USLACKBOT", {"is_bot": False}, False),
+        # is_app_user means a person authorized this app, not that they are a bot
+        ("U1", {"is_bot": False, "is_app_user": True}, True),
+    ],
+)
+def test_welcome_skips_bots(monkeypatch, user_id, user, welcomed):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from bot.features import welcomer
+
+    db = MagicMock()
+    db.kv_get.return_value = None
+    db.member.return_value = {"joins": 1}
+    runtime = SimpleNamespace(
+        db=db,
+        settings=SimpleNamespace(bot_name="nugget", access_enabled=False),
+        user_client=None,
+        bot_user_id="UBOT",
+    )
+    post = AsyncMock(return_value={"ts": "1.0"})
+    send_dm = AsyncMock()
+
+    monkeypatch.setattr(welcomer, "runtime", runtime)
+    monkeypatch.setattr(welcomer, "welcome_config", lambda: _cfg(ping_button=False))
+    monkeypatch.setattr(welcomer, "user_info", AsyncMock(return_value=user))
+    monkeypatch.setattr(welcomer, "post", post)
+    monkeypatch.setattr(welcomer, "_log", AsyncMock())
+    monkeypatch.setattr(welcomer, "_send_welcome_dm", send_dm)
+
+    asyncio.run(welcomer.on_member_joined({"channel": "C1", "user": user_id}, AsyncMock()))
+
+    assert bool(post.await_count) is welcomed
+    assert bool(send_dm.await_count) is welcomed
