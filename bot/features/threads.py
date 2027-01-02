@@ -96,8 +96,8 @@ async def on_message(event: dict[str, Any], client) -> None:
 
     if is_reply:
         if guard_here:
-            if ping_police.recently_warned(channel, thread_ts, user_id):
-                # They already saw a warning while typing and chose to post.
+            if ping_police.covers(channel, thread_ts):
+                # Ping police reacts and warns in the thread itself.
                 return
             parent = await _parent_message(client, channel, thread_ts)
             if parent and _mentions_guarded_group(
@@ -106,8 +106,8 @@ async def on_message(event: dict[str, Any], client) -> None:
                 await post(
                     client,
                     user_id,
-                    "hey! please don't thread on user group mentions: "
-                    "replying in the thread pings the whole group again. :3",
+                    "psst, that thread started with a group ping, so every reply in it "
+                    "pings the whole group again. the channel is safer :3",
                 )
         return
 

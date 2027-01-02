@@ -295,7 +295,11 @@ TURN_NOTE_POINTER = "see the turn note right after these instructions"
 TURN_NOTE = (
     "turn note (values that change every message):\n"
     "- current time: {now}\n"
-    "- jev's read on the message: {jev}"
+    "- jev's read on the message: {jev}\n"
+    # Last thing the model reads: the ops manual above it is thousands of words
+    # of procedure, and without this its tone leaks into ordinary chat.
+    "- voice: you're texting a friend, not filing a report. short, warm, funny when it "
+    "fits. plain and kind when someone is hurting or something is broken."
 )
 
 

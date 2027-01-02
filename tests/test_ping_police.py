@@ -28,6 +28,7 @@ def env(tmp_path, monkeypatch):
     db.init()
     client = SimpleNamespace(
         chat_postEphemeral=AsyncMock(return_value={"ok": True}),
+        reactions_add=AsyncMock(return_value={"ok": True}),
         conversations_info=AsyncMock(
             return_value={"channel": {"is_member": True, "num_members": 1234}}
         ),
@@ -103,7 +104,6 @@ def test_typing_in_a_group_pinged_thread_warns_once(env):
     kwargs = env.client.chat_postEphemeral.await_args.kwargs
     assert kwargs["channel"] == "C1" and kwargs["user"] == "U1" and kwargs["thread_ts"] == "1.0"
     assert "3 people" in kwargs["text"]
-    assert ping_police.recently_warned("C1", "1.0", "U1")
     stats = env.db.ping_warning_stats("C1")
     assert stats[0]["warned"] == 1 and stats[0]["ignored"] == 0
 
@@ -168,21 +168,83 @@ def test_failed_ephemeral_releases_the_cooldown(env):
     assert env.db.ping_warning_stats("C1")[0]["warned"] == 1
 
 
-def test_old_after_reply_dm_stays_quiet_after_a_warning(env, monkeypatch):
+def test_old_after_reply_dm_stays_quiet_where_a_rule_covers_the_thread(env, monkeypatch):
     post = AsyncMock()
     monkeypatch.setattr(threads, "post", post)
     monkeypatch.setattr(threads.channel_rules, "allowed", lambda *_args: True)
     env.db.set_ping_rule("C1", "S0GROUP01", None)
     env.db.add_ping_thread_groups("C1", "1.0", ["S0GROUP01"])
-    asyncio.run(ping_police.on_typing(_typing()))
     client = SimpleNamespace(
         conversations_history=AsyncMock(return_value={"messages": [{"text": "<!subteam^S0GROUP01>"}]})
     )
     reply = {"user": "U1", "channel": "C1", "channel_type": "channel", "ts": "2.0", "thread_ts": "1.0"}
     asyncio.run(threads.on_message(reply, client))
     assert post.await_count == 0
-    asyncio.run(threads.on_message({**reply, "user": "U2"}, client))
+    env.db.kv_set(ping_police.ENABLED_KEY, "false")
+    asyncio.run(threads.on_message(reply, client))
     assert post.await_count == 1
+
+
+def _reply(**overrides):
+    return {"user": "U1", "channel": "C1", "ts": "2.0", "thread_ts": "1.0", "text": "ohh", **overrides}
+
+
+def test_reply_without_a_typing_event_gets_the_reaction_and_one_warning(env):
+    _rule_for_group(env)
+    asyncio.run(ping_police.on_message(_reply(), env.client))
+    asyncio.run(ping_police.on_message(_reply(ts="3.0"), env.client))
+    assert [call.kwargs for call in env.client.reactions_add.await_args_list] == [
+        {"channel": "C1", "timestamp": ts, "name": "typing-here-pings-everyone"} for ts in ("2.0", "3.0")
+    ]
+    assert env.client.chat_postEphemeral.await_count == 1
+    kwargs = env.client.chat_postEphemeral.await_args.kwargs
+    assert kwargs["user"] == "U1" and kwargs["thread_ts"] == "1.0"
+
+
+def test_hidden_first_reply_warning_is_repeated_after_the_reply(env):
+    _rule_for_group(env)
+    asyncio.run(ping_police.on_typing(_typing()))
+    asyncio.run(ping_police.on_message(_reply(), env.client))
+    assert env.client.chat_postEphemeral.await_count == 2
+
+
+def test_warning_seen_while_typing_is_not_repeated_after_the_reply(env):
+    _rule_for_group(env)
+    ping_police.note_message(_reply(user="U9", ts="1.5"))
+    asyncio.run(ping_police.on_typing(_typing()))
+    asyncio.run(ping_police.on_message(_reply(), env.client))
+    assert env.client.chat_postEphemeral.await_count == 1
+    assert env.client.reactions_add.await_count == 1
+
+
+def test_failed_reaction_still_warns(env):
+    _rule_for_group(env)
+    env.client.reactions_add.side_effect = RuntimeError("invalid_name")
+    asyncio.run(ping_police.on_message(_reply(), env.client))
+    assert env.client.chat_postEphemeral.await_count == 1
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"thread_ts": None},
+        {"thread_ts": "2.0"},
+        {"thread_ts": "9.0"},
+        {"bot_id": "B1"},
+        {"subtype": "message_changed"},
+        {"user": "U_BOI"},
+        {"user": "U_BANNED"},
+        {"user": "U_OUT"},
+        {"text": "# not for you"},
+        {"text": "pinging <!subteam^S0GROUP01> on purpose"},
+    ],
+)
+def test_reply_police_leaves_these_alone(env, event):
+    _rule_for_group(env)
+    env.db.opt_out("U_OUT")
+    asyncio.run(ping_police.on_message(_reply(**event), env.client))
+    assert env.client.reactions_add.await_count == 0
+    assert env.client.chat_postEphemeral.await_count == 0
 
 
 def test_command_add_list_toggle_remove(env, monkeypatch):
@@ -438,8 +500,8 @@ def test_first_reply_warning_stays_in_thread(env):
     assert env.client.conversations_replies.await_count == 0
     kwargs = env.client.chat_postEphemeral.await_args.kwargs
     assert kwargs["thread_ts"] == "1.0"
-    # Still counts for this thread, so the after-reply DM stays quiet.
-    assert ping_police.recently_warned("C1", "1.0", "U1")
+    # Slack hides it until the first reply, so it doesn't count as seen.
+    assert not ping_police.recently_warned("C1", "1.0", "U1")
 
 
 def test_warning_stays_in_thread_with_replies(env):

@@ -13,6 +13,11 @@ them (``/nugget pingpolice``):
 - a channel rule warns anyone starting a new top-level message in a busy
   channel.
 
+Typing events are only a best effort: Slack drops some, and it hides an
+ephemeral in a thread that has no replies yet. So ``on_message`` also acts on
+the reply itself. It reacts with ``REPLY_EMOJI``, and if the person hasn't seen
+a warning it sends one then, when the thread is certain to have a reply.
+
 ``{count}`` in a rule's message becomes the group's (or channel's) member
 count. Warnings are ephemeral, so only the person typing sees them. The bot
 app sends them, so the bot app and boi both have to be in the channel.
@@ -34,7 +39,13 @@ from bot.features import mutes
 from bot.features.bans import is_banned
 from bot.runtime import runtime
 from bot.slack_api import error_code, post_ephemeral, usergroup_members
-from bot.utils.text import disarm_broadcasts, disarm_mentions, inline_code, redact_error
+from bot.utils.text import (
+    disarm_broadcasts,
+    disarm_mentions,
+    inline_code,
+    is_ignored_message,
+    redact_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -47,15 +58,16 @@ TOP_LEVEL = "top"
 COUNT = "{count}"
 
 DEFAULT_GROUP_MESSAGE = (
-    "heads up: replying in this thread notifies everyone in this group "
-    f"({COUNT} people). please only reply here if they all need to see it."
+    f"psst, every reply in here pings this whole group again ({COUNT} people). "
+    "if they don't all need it, take it to the channel or a dm."
 )
 DEFAULT_CHANNEL_MESSAGE = (
-    f"heads up: this channel has {COUNT} members, and lots of them get notified "
-    "about every new message. please only post here if everyone needs to see it, "
-    "and keep replies in threads."
+    f"psst, this channel has {COUNT} members and a lot of them get notified for every "
+    "new message. post if it's for everyone, and keep replies in threads."
 )
 MAX_MESSAGE = 1000
+# Added to replies that just pinged the group again.
+REPLY_EMOJI = "typing-here-pings-everyone"
 
 THREAD_COOLDOWN = 60.0
 # People chatting in a busy channel would otherwise be warned about nearly
@@ -65,6 +77,7 @@ CHANNEL_COOLDOWN = 300.0
 RECENT_WARNING = 600.0
 COUNT_TTL = 600.0
 GROUP_LIST_TTL = 600.0
+ACTIVE_THREAD_TTL = 86400.0
 
 SUBTEAM_RE = re.compile(r"<!subteam\^([A-Z0-9]+)(?:\|[^>]*)?>")
 _GROUP_ID_RE = re.compile(r"^S[A-Z0-9]{6,}$")
@@ -75,6 +88,9 @@ _cooldowns: dict[str, float] = {}
 _pending: dict[str, object] = {}
 _warned: dict[tuple[str, str, str], float] = {}
 _counts: dict[str, tuple[float, int]] = {}
+# Threads seen with a reply. A typing warning only counts as seen in one of
+# these, because Slack hides thread ephemerals until the first reply.
+_active_threads: dict[tuple[str, str], float] = {}
 _groups: tuple[float, list[dict[str, Any]]] | None = None
 _rules: dict[str, list[dict[str, Any]]] | None = None
 
@@ -86,6 +102,7 @@ def reset() -> None:
     _pending.clear()
     _warned.clear()
     _counts.clear()
+    _active_threads.clear()
     _groups = None
     _rules = None
 
@@ -156,7 +173,7 @@ def warning_blocks(lines: list[str]) -> list[dict[str, Any]]:
             "elements": [
                 {
                     "type": "mrkdwn",
-                    "text": "ping police · set up by this channel's staff · only you can see this",
+                    "text": "ping police · only you can see this",
                 }
             ],
         }
@@ -185,6 +202,21 @@ def _still_wanted(db: Any, channel: str, user: str, thread_ts: str | None) -> bo
     )
 
 
+def _thread_rules(db: Any, channel: str, thread_ts: str) -> list[dict[str, Any]]:
+    """Enabled rules for the groups this thread has pinged."""
+    rules = [rule for rule in _rules_for(channel) if rule.get("enabled")]
+    if not rules:
+        return []
+    pinged = set(db.ping_thread_groups(channel, thread_ts))
+    return [rule for rule in rules if rule["target"] in pinged]
+
+
+def covers(channel: str, thread_ts: str) -> bool:
+    """Whether ping police handles replies here, so the older DM guard shouldn't."""
+    db = runtime.db
+    return enabled(db) and bool(_thread_rules(db, channel, thread_ts))
+
+
 def _prune(now: float) -> None:
     for key in [k for k, expiry in _cooldowns.items() if expiry <= now]:
         _cooldowns.pop(key, None)
@@ -192,6 +224,8 @@ def _prune(now: float) -> None:
         _warned.pop(key, None)
     for key in [k for k, (at, _) in _counts.items() if now - at >= COUNT_TTL]:
         _counts.pop(key, None)
+    for key in [k for k, at in _active_threads.items() if now - at >= ACTIVE_THREAD_TTL]:
+        _active_threads.pop(key, None)
 
 
 async def _member_count(channel: str, target: str) -> int | None:
@@ -232,9 +266,9 @@ async def _member_count(channel: str, target: str) -> int | None:
 def note_message(event: dict[str, Any]) -> None:
     """Remember group pings, and mark warnings the author posted through.
 
-    Called for every channel message boi's gateway sees (boi has to be in the
-    channel to see typing anyway). Slack can deliver a message twice, so every
-    write here is idempotent.
+    Called for every channel message that boi's gateway or the bot app sees.
+    The same message usually arrives through both, so every write here is
+    idempotent.
     """
     db = runtime.db
     if db is None:
@@ -264,6 +298,8 @@ def note_message(event: dict[str, Any]) -> None:
         if not user or event.get("bot_id"):
             return
         is_reply = bool(thread_ts and thread_ts != ts)
+        if is_reply:
+            _active_threads[(channel, thread_ts)] = time.monotonic()
         places: list[str] = []
         if is_reply:
             places.append(thread_ts)
@@ -290,17 +326,16 @@ async def on_typing(event: dict[str, Any]) -> None:
         return
     if user in {runtime.user_id, runtime.bot_user_id}:
         return
-    rules = [rule for rule in _rules_for(channel) if rule.get("enabled")]
-    if not rules:
-        return
-
     thread_ts = str(event.get("thread_ts") or "") or None
     if thread_ts:
-        pinged = set(db.ping_thread_groups(channel, thread_ts))
-        applied = [rule for rule in rules if rule["target"] in pinged]
+        applied = _thread_rules(db, channel, thread_ts)
         key, ttl = f"{channel}:{thread_ts}:{user}", THREAD_COOLDOWN
     else:
-        applied = [rule for rule in rules if rule["target"] == CHANNEL_TARGET]
+        applied = [
+            rule
+            for rule in _rules_for(channel)
+            if rule.get("enabled") and rule["target"] == CHANNEL_TARGET
+        ]
         key, ttl = f"{channel}:{user}", CHANNEL_COOLDOWN
     if not applied:
         return
@@ -316,25 +351,76 @@ async def on_typing(event: dict[str, Any]) -> None:
     _prune(now)
     claim = object()
     _pending[key] = claim
+    visible = (channel, thread_ts) in _active_threads
     try:
         if await _send_warning(db, client, channel, user, thread_ts, applied):
             sent_at = time.monotonic()
             _cooldowns[key] = sent_at + ttl
-            if thread_ts:
+            if thread_ts and visible:
                 _warned[(channel, thread_ts, user)] = sent_at
     finally:
         if _pending.get(key) is claim:
             _pending.pop(key, None)
 
 
-async def _send_warning(
+async def on_message(event: dict[str, Any], client: Any) -> None:
+    """React to a reply that re-pinged a group, and warn its author if needed."""
+    note_message(event)  # boi may be offline or not in this channel
+    db = runtime.db
+    if db is None or event.get("bot_id"):
+        return
+    if event.get("subtype") not in {None, "file_share", "thread_broadcast"}:
+        return
+    channel = str(event.get("channel") or "")
+    user = str(event.get("user") or "")
+    ts = str(event.get("ts") or "")
+    thread_ts = str(event.get("thread_ts") or "")
+    if not _is_channel(channel) or not user or not ts or not thread_ts or thread_ts == ts:
+        return
+    text = event.get("text") or ""
+    if user in {runtime.user_id, runtime.bot_user_id} or is_ignored_message(text):
+        return
+    applied = _thread_rules(db, channel, thread_ts)
+    if not applied or not _still_wanted(db, channel, user, thread_ts):
+        return
+    # Whoever writes the group ping out themselves meant to do it.
+    if {str(rule["target"]) for rule in applied} & set(mentioned_groups(text)):
+        return
+
+    try:
+        await client.reactions_add(channel=channel, timestamp=ts, name=REPLY_EMOJI)
+    except Exception as exc:  # noqa: BLE001 - the warning below still matters
+        if error_code(exc) != "already_reacted":
+            logger.info("ping police: reaction failed in %s: %s", channel, error_code(exc))
+
+    key = f"reply:{channel}:{thread_ts}:{user}"
+    if recently_warned(channel, thread_ts, user) or key in _pending:
+        return
+    _prune(time.monotonic())
+    claim = object()
+    _pending[key] = claim
+    try:
+        applied, lines = await _prepare_warning(db, channel, user, thread_ts, applied)
+        # post_ephemeral falls back to a DM, so this one always lands somewhere.
+        if applied and await post_ephemeral(
+            client, channel, user, lines[0], blocks=warning_blocks(lines), thread_ts=thread_ts
+        ):
+            sent_at = time.monotonic()
+            _warned[(channel, thread_ts, user)] = sent_at
+            _cooldowns[f"{channel}:{thread_ts}:{user}"] = sent_at + THREAD_COOLDOWN
+    finally:
+        if _pending.get(key) is claim:
+            _pending.pop(key, None)
+
+
+async def _prepare_warning(
     db: Any,
-    client: Any,
     channel: str,
     user: str,
     thread_ts: str | None,
     applied: list[dict[str, Any]],
-) -> bool:
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """The rules to warn for and their text. Empty if the warning is off now."""
     lines: list[str] = []
     for rule in applied:
         target = str(rule["target"])
@@ -348,15 +434,25 @@ async def _send_warning(
     # The count lookups awaited: the switch, a mute or an opt-out may have
     # changed meanwhile.
     if not _still_wanted(db, channel, user, thread_ts):
-        return False
+        return [], []
     # Staff may also have disabled or removed a rule meanwhile: only warn for
     # the rules that are still on.
     live = {str(rule["target"]) for rule in _rules_for(channel) if rule.get("enabled")}
     kept = [i for i, rule in enumerate(applied) if str(rule["target"]) in live]
-    if not kept:
+    return [applied[i] for i in kept], [lines[i] for i in kept]
+
+
+async def _send_warning(
+    db: Any,
+    client: Any,
+    channel: str,
+    user: str,
+    thread_ts: str | None,
+    applied: list[dict[str, Any]],
+) -> bool:
+    applied, lines = await _prepare_warning(db, channel, user, thread_ts, applied)
+    if not applied:
         return False
-    applied = [applied[i] for i in kept]
-    lines = [lines[i] for i in kept]
 
     # Record first, so a post that lands while the send is in flight still
     # counts as "posted anyway". Undone below if the send fails.
@@ -391,7 +487,7 @@ async def _send_warning(
 
 USAGE = (
     "*ping police* warns people privately while they type in a thread that pinged a "
-    "user group, before they ping everyone again.\n"
+    "user group, and reacts to replies that ping everyone again.\n"
     "• `/nugget pingpolice add @group [message]` - warn in threads that ping this group\n"
     "• `/nugget pingpolice add channel [message]` - warn anyone starting a new message here\n"
     "• `/nugget pingpolice off|on|remove <@group|channel>`\n"
@@ -479,7 +575,7 @@ async def _setup_notes(channel: str) -> list[str]:
     notes: list[str] = []
     if runtime.user_gateway is None:
         notes.append(
-            "boi isn't connected, so i can't see anyone typing. the after-reply dm still works."
+            "boi isn't connected, so i can't see anyone typing. i'll still react and warn people once they reply."
         )
     checks = (("the bot", runtime.client), ("boi", runtime.user_client))
     for name, client in checks:
@@ -630,9 +726,11 @@ async def cmd_pingpolice(ack, command, client) -> None:
 __all__ = [
     "CHANNEL_TARGET",
     "cmd_pingpolice",
+    "covers",
     "enabled",
     "mentioned_groups",
     "note_message",
+    "on_message",
     "on_typing",
     "recently_warned",
     "render_warning",
