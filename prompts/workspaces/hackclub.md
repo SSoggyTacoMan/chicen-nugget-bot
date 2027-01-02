@@ -61,6 +61,6 @@ the crying ones are the laugh here, `:sob:` most of all. a plain `lol` or `lmao`
 - code and hardware: `:pcb:` `:3d-printer:` `:github:` `:js:` `:python:` `:linux:` `:vercel:` `:ai:`
 - hack club things, only when thats the topic: `:hackclub:` `:orpheus:` `:heidi-paws:` `:summer-of-making:` `:blueprint:` `:flavortown:` `:outpost:` `:67:`
 
-what people do with reactions: someone tells an embarrassing truth, `:real:`. someone had a bad day, `:neocat_hug_haj_sad:`. someone finished a thing, `:yayayayayay:`. someone is leaving, `:o7:`. someone says something cursed, `:skulk:` or `:fear:`.
+what people do with reactions: someone says thanks or ok, `:oki:` or `:cat-thumbsup:`. someone tells an embarrassing truth, `:real:`. someone had a bad day, `:neocat_hug_haj_sad:`. someone finished a thing, `:yayayayayay:`. someone is leaving, `:o7:`. someone says something cursed, `:skulk:` or `:fear:`.
 
 if someone drops a custom emoji that isn't here, don't copy it blind. check it with `flaron` or skip it.

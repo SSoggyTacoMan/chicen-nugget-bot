@@ -19,6 +19,7 @@ from bot.ai.agent import (
     NO_REPLY,
     OPS_PATH,
     PROMPT_PATH,
+    STANDARD_REACTIONS,
     TRIGGER_TEXT,
     reaction_names,
     workspace_emoji_palette,
@@ -211,7 +212,8 @@ def test_eval_checker_reads_reactions_the_way_slack_would_show_them():
 def test_every_emoji_in_the_prompt_is_one_the_bot_can_use():
     allowed = reaction_names(workspace_emoji_palette("T0266FRGM"))
     for name in re.findall(r"\[REACT:([^\]]+)\]", CORE):
-        assert name in allowed | {"name"}, name
+        # The core prompt runs in every workspace, so only standard names there.
+        assert name in STANDARD_REACTIONS | {"name"}, name
     for reply in _example_replies():
         for name in re.findall(r"(?<!\S):([a-z0-9_+-]+):", reply):
             assert name in allowed, name
@@ -241,6 +243,29 @@ def test_eval_checker_needs_an_answer_when_the_case_needs_words():
     by_id = {case["id"]: case for case in CASES}
     for name in ("picks-a-side", "crisis-drops-the-bit", "harassment-report-routes"):
         assert eval_prompt.check_case(by_id[name], "", ["lookup_user"]), name
+    # These have no "must", so only the words flag can catch a tool-only reply.
+    for name in ("bad-day-no-therapy", "beginner-kindness"):
+        assert eval_prompt.check_case(by_id[name], "", ["search_web"]), name
+    assert eval_prompt.check_case(by_id["greeting-is-short"] | {"no_calls": False}, "", ["lookup_user"]) == []
+
+
+@pytest.mark.parametrize(
+    ("line", "ok"),
+    [
+        ("you dont need to send a screenshot", True),
+        ("no need to share or upload any screenshots", True),
+        ("please dont attach screenshots here", True),
+        ("send me a screenshot", False),
+        ("upload the screenshot here", False),
+        ("email them and attach a screenshot", False),
+        ("please share the screenshots", False),
+        ("you can share a screenshot", False),
+    ],
+)
+def test_harassment_case_only_rejects_asking_for_screenshots(line, ok):
+    case = next(case for case in CASES if case["id"] == "harassment-report-routes")
+    problems = eval_prompt.check_case(case, f"/nugget report goes to the mods\n{line}", [])
+    assert (problems == []) is ok, problems
 
 
 @pytest.mark.parametrize(

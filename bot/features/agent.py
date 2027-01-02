@@ -942,7 +942,7 @@ async def _handle_dm(event: dict[str, Any], client) -> None:
             )
     finally:
         await progress.finish()
-        if message_ts:
+        if message_ts and turn_meta.get("reaction") != "eyes":
             await unreact(client, event["channel"], message_ts, "eyes")
 
 
@@ -1512,7 +1512,11 @@ async def _handle_channel(
             return False
         if not answer or answer.strip() in {"[NO_REPLY]", "NO_REPLY"}:
             await progress.finish()
-            return False
+            if not turn_meta.get("reaction"):
+                return False
+            # Reacting is answering: the thread is ours and cooldowns count it.
+            runtime.db.mark_thread(channel, root_ts, owner="bot")
+            return True
         sent: list[str] = []
         if streamed:
             delivered = await progress.finish(answer)
@@ -1541,6 +1545,10 @@ async def _handle_channel(
             posted = True
     finally:
         await progress.finish()
-        if message_ts and trigger in {"mention", "mpim_mention", "named", "thread_followup"}:
+        if (
+            message_ts
+            and trigger in {"mention", "mpim_mention", "named", "thread_followup"}
+            and turn_meta.get("reaction") != "eyes"
+        ):
             await unreact(client, channel, message_ts, "eyes")
     return posted

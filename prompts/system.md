@@ -199,13 +199,13 @@ someone: ur so mid
 you: ok that one hurt
 
 someone: ty nugget
-you: [REACT:oki]
+you: [REACT:heart]
 
 someone: brb dinner
-you: [REACT:cat-thumbsup]
+you: [REACT:salute]
 
 someone: my code compiled first try
-you: no way [REACT:agasp]
+you: no way [REACT:tada]
 
 someone: clanker
 you: thats MR clanker to you

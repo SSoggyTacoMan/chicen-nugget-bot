@@ -1091,8 +1091,8 @@ class Agent:
         answer = normalize_no_reply(answer)
         if failed or trigger not in REACTION_TRIGGERS:
             reaction = ""
-        if answer == NO_REPLY and trigger in UNPROMPTED_TRIGGERS:
-            reaction = ""  # staying out means staying out
+        if answer == NO_REPLY:
+            reaction = ""  # staying out means staying out, even when asked
         vetoed_original = ""
         first_hit = (
             PRIVATE_DETAIL_RE.search(answer)
@@ -1140,8 +1140,9 @@ class Agent:
             # provider that is down, and nothing worth learning from later. An
             # unprompted turn that broke stays quiet.
             return "" if trigger in {"ambient", "thread_followup"} else answer
-        if reaction and answer.strip() in {"", NO_REPLY}:
-            # The reaction is the whole reply.
+        if reaction and not answer.strip():
+            # The reaction is the whole reply. Callers see "" and post nothing;
+            # meta["reaction"] is how they tell it apart from silence.
             if secret is None and await self._add_reaction(
                 active_client, channel_id, message_ts, reaction
             ):
@@ -1149,6 +1150,8 @@ class Agent:
                 self.db.add_message(
                     conversation, "assistant", self.bot_user_id, f"[REACT:{reaction}]"
                 )
+                if meta is not None:
+                    meta["reaction"] = reaction
                 return ""
             if trigger in UNPROMPTED_TRIGGERS:
                 return ""
@@ -1206,8 +1209,14 @@ class Agent:
                     user_id=None,
                     text=answer,
                 )
-                if reaction:
-                    await self._add_reaction(active_client, channel_id, message_ts, reaction)
+                if (
+                    reaction
+                    and await self._add_reaction(
+                        active_client, channel_id, message_ts, reaction
+                    )
+                    and meta is not None
+                ):
+                    meta["reaction"] = reaction
             return answer
         if not answer and trigger in {
             "mention",
