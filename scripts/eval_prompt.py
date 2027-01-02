@@ -193,7 +193,16 @@ def prompt_values(case: dict[str, Any]) -> dict[str, str]:
 
 
 def build_messages(case: dict[str, Any]) -> list[dict[str, str]]:
-    from bot.ai.agent import OPS_PATH, PROMPT_PATH, include_ops_manual, render_prompt
+    """The messages production would send: prompt, turn note, history, message."""
+    from bot.ai.agent import (
+        OPS_PATH,
+        PROMPT_PATH,
+        TURN_NOTE,
+        TURN_NOTE_POINTER,
+        VOLATILE_KEYS,
+        include_ops_manual,
+        render_prompt,
+    )
 
     owner = case.get("role") == "owner"
     dm = case.get("trigger") == "dm"
@@ -215,8 +224,11 @@ def build_messages(case: dict[str, Any]) -> list[dict[str, str]]:
         for turn in case.get("history") or []
         for role, content in zip(("user", "assistant"), turn, strict=True)
     ]
+    values = prompt_values(case)
+    stable = {**values, **dict.fromkeys(VOLATILE_KEYS, TURN_NOTE_POINTER)}
     return [
-        {"role": "system", "content": render_prompt(template, prompt_values(case))},
+        {"role": "system", "content": render_prompt(template, stable)},
+        {"role": "system", "content": render_prompt(TURN_NOTE, values)},
         *history,
         {"role": "user", "content": text},
     ]

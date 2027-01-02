@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from bot.db import Database
-from bot.features import ping_police, threads
+from bot.features import mutes, ping_police, threads
 from bot.runtime import runtime
 
 
@@ -215,6 +215,87 @@ def test_warning_seen_while_typing_is_not_repeated_after_the_reply(env):
     asyncio.run(ping_police.on_message(_reply(), env.client))
     assert env.client.chat_postEphemeral.await_count == 1
     assert env.client.reactions_add.await_count == 1
+
+
+def test_reply_warning_is_counted_and_a_later_reply_marks_it_ignored(env):
+    _rule_for_group(env)
+    asyncio.run(ping_police.on_message(_reply(), env.client))
+    stats = env.db.ping_warning_stats("C1")
+    assert [(row["warned"], row["ignored"]) for row in stats] == [(1, 0)]
+    asyncio.run(ping_police.on_message(_reply(ts=_now_ts()), env.client))
+    stats = env.db.ping_warning_stats("C1")
+    assert [(row["warned"], row["ignored"]) for row in stats] == [(1, 1)]
+
+
+def test_reply_warning_falls_back_to_a_dm_and_only_counts_if_it_lands(env):
+    _rule_for_group(env)
+    env.client.chat_postEphemeral.side_effect = RuntimeError("user_not_in_channel")
+    env.client.chat_postMessage = AsyncMock(side_effect=RuntimeError("cannot_dm_user"))
+    asyncio.run(ping_police.on_message(_reply(), env.client))
+    assert env.client.chat_postMessage.await_count >= 1
+    assert env.db.ping_warning_stats("C1") == []
+
+    env.client.chat_postMessage = AsyncMock(return_value=SimpleNamespace(data={"ok": True, "ts": "5.0"}))
+    asyncio.run(ping_police.on_message(_reply(ts="3.0"), env.client))
+    assert env.client.chat_postMessage.await_args.kwargs["channel"] == "U1"
+    assert env.db.ping_warning_stats("C1")[0]["warned"] == 1
+
+
+@pytest.mark.parametrize(
+    ("seen_reply", "fails", "sends"),
+    [(True, False, 1), (False, False, 2), (True, True, 2)],
+    ids=["visible", "hidden-first-reply", "failed"],
+)
+def test_reply_waits_for_a_typing_warning_in_flight(env, seen_reply, fails, sends):
+    _rule_for_group(env)
+    if seen_reply:
+        ping_police.note_message(_reply(user="U9", ts="1.5"))
+
+    async def run():
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_send(**_kwargs):
+            if started.is_set():
+                return {"ok": True}
+            started.set()
+            await release.wait()
+            if fails:
+                raise RuntimeError("ratelimited")
+            return {"ok": True}
+
+        env.client.chat_postEphemeral.side_effect = slow_send
+        typing = asyncio.create_task(ping_police.on_typing(_typing()))
+        await started.wait()
+        reply = asyncio.create_task(ping_police.on_message(_reply(), env.client))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert env.client.reactions_add.await_count == 1
+        assert env.client.chat_postEphemeral.await_count == 1
+        release.set()
+        await asyncio.wait_for(asyncio.gather(typing, reply), 5)
+
+    asyncio.run(run())
+    assert env.client.chat_postEphemeral.await_count == sends
+    assert ping_police._pending == {}
+
+
+def test_muted_channel_is_quiet_inside_threads_too(env):
+    _rule_for_group(env)
+    mutes.mute(env.db, "C1", None)
+    asyncio.run(ping_police.on_typing(_typing()))
+    asyncio.run(ping_police.on_message(_reply(), env.client))
+    assert env.client.reactions_add.await_count == 0
+    assert env.client.chat_postEphemeral.await_count == 0
+
+
+def test_old_threads_are_forgotten_without_any_warning(env, monkeypatch):
+    env.db.set_ping_rule("C1", "S0GROUP01", None)
+    clock = [1000.0]
+    monkeypatch.setattr(ping_police, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    ping_police.note_message(_reply(thread_ts="1.0"))
+    clock[0] += ping_police.ACTIVE_THREAD_TTL + 1
+    ping_police.note_message(_reply(thread_ts="1.5"))
+    assert list(ping_police._active_threads) == [("C1", "1.5")]
 
 
 def test_failed_reaction_still_warns(env):

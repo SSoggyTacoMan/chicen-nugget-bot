@@ -28,6 +28,7 @@ This is a fresh implementation for chicen, not a translation of its code.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -78,14 +79,16 @@ RECENT_WARNING = 600.0
 COUNT_TTL = 600.0
 GROUP_LIST_TTL = 600.0
 ACTIVE_THREAD_TTL = 86400.0
+PRUNE_INTERVAL = 300.0
 
 SUBTEAM_RE = re.compile(r"<!subteam\^([A-Z0-9]+)(?:\|[^>]*)?>")
 _GROUP_ID_RE = re.compile(r"^S[A-Z0-9]{6,}$")
 
 _cooldowns: dict[str, float] = {}
 # Warnings still being prepared (count lookups, send), keyed like _cooldowns.
-# Each claim is an object so an older call can't release a newer claim.
-_pending: dict[str, object] = {}
+# Each claim is its own event, so an older call can't release a newer claim and
+# a reply can wait for the typing warning that is already on its way.
+_pending: dict[str, asyncio.Event] = {}
 _warned: dict[tuple[str, str, str], float] = {}
 _counts: dict[str, tuple[float, int]] = {}
 # Threads seen with a reply. A typing warning only counts as seen in one of
@@ -93,11 +96,12 @@ _counts: dict[str, tuple[float, int]] = {}
 _active_threads: dict[tuple[str, str], float] = {}
 _groups: tuple[float, list[dict[str, Any]]] | None = None
 _rules: dict[str, list[dict[str, Any]]] | None = None
+_last_prune = float("-inf")
 
 
 def reset() -> None:
     """Forget every in-memory cache (tests, and after rule changes)."""
-    global _groups, _rules
+    global _groups, _rules, _last_prune
     _cooldowns.clear()
     _pending.clear()
     _warned.clear()
@@ -105,6 +109,7 @@ def reset() -> None:
     _active_threads.clear()
     _groups = None
     _rules = None
+    _last_prune = float("-inf")
 
 
 def _clear_rules() -> None:
@@ -198,6 +203,8 @@ def _still_wanted(db: Any, channel: str, user: str, thread_ts: str | None) -> bo
         not enabled(db)
         or is_banned(user)
         or db.is_opted_out(user)
+        # A thread has its own mute key, so a muted channel is checked separately.
+        or mutes.is_muted(db, channel)
         or mutes.is_muted(db, channel, thread_ts)
     )
 
@@ -218,6 +225,11 @@ def covers(channel: str, thread_ts: str) -> bool:
 
 
 def _prune(now: float) -> None:
+    """Drop expired entries. Runs on every reply seen, so at most once per interval."""
+    global _last_prune
+    if now - _last_prune < PRUNE_INTERVAL:
+        return
+    _last_prune = now
     for key in [k for k, expiry in _cooldowns.items() if expiry <= now]:
         _cooldowns.pop(key, None)
     for key in [k for k, at in _warned.items() if now - at >= RECENT_WARNING]:
@@ -299,7 +311,9 @@ def note_message(event: dict[str, Any]) -> None:
             return
         is_reply = bool(thread_ts and thread_ts != ts)
         if is_reply:
-            _active_threads[(channel, thread_ts)] = time.monotonic()
+            now = time.monotonic()
+            _active_threads[(channel, thread_ts)] = now
+            _prune(now)
         places: list[str] = []
         if is_reply:
             places.append(thread_ts)
@@ -312,6 +326,12 @@ def note_message(event: dict[str, Any]) -> None:
             db.mark_ping_warnings_ignored(channel, place, str(user), posted_at)
     except Exception as exc:  # noqa: BLE001
         logger.warning("ping police: could not record message: %s", redact_error(str(exc), 160))
+
+
+def _release(key: str, claim: asyncio.Event) -> None:
+    if _pending.get(key) is claim:
+        _pending.pop(key, None)
+    claim.set()
 
 
 async def on_typing(event: dict[str, Any]) -> None:
@@ -349,8 +369,7 @@ async def on_typing(event: dict[str, Any]) -> None:
     # while we look up counts don't send duplicates. The cooldown only starts
     # once a warning is actually sent.
     _prune(now)
-    claim = object()
-    _pending[key] = claim
+    claim = _pending[key] = asyncio.Event()
     visible = (channel, thread_ts) in _active_threads
     try:
         if await _send_warning(db, client, channel, user, thread_ts, applied):
@@ -359,8 +378,7 @@ async def on_typing(event: dict[str, Any]) -> None:
             if thread_ts and visible:
                 _warned[(channel, thread_ts, user)] = sent_at
     finally:
-        if _pending.get(key) is claim:
-            _pending.pop(key, None)
+        _release(key, claim)
 
 
 async def on_message(event: dict[str, Any], client: Any) -> None:
@@ -393,24 +411,22 @@ async def on_message(event: dict[str, Any], client: Any) -> None:
         if error_code(exc) != "already_reacted":
             logger.info("ping police: reaction failed in %s: %s", channel, error_code(exc))
 
-    key = f"reply:{channel}:{thread_ts}:{user}"
-    if recently_warned(channel, thread_ts, user) or key in _pending:
+    key = f"{channel}:{thread_ts}:{user}"
+    # A typing warning may still be on its way. Wait to see whether it landed
+    # where the author could see it, rather than sending a second one.
+    while pending := _pending.get(key):
+        await pending.wait()
+    if recently_warned(channel, thread_ts, user):
         return
     _prune(time.monotonic())
-    claim = object()
-    _pending[key] = claim
+    claim = _pending[key] = asyncio.Event()
     try:
-        applied, lines = await _prepare_warning(db, channel, user, thread_ts, applied)
-        # post_ephemeral falls back to a DM, so this one always lands somewhere.
-        if applied and await post_ephemeral(
-            client, channel, user, lines[0], blocks=warning_blocks(lines), thread_ts=thread_ts
-        ):
+        if await _send_warning(db, client, channel, user, thread_ts, applied, dm_fallback=True):
             sent_at = time.monotonic()
             _warned[(channel, thread_ts, user)] = sent_at
-            _cooldowns[f"{channel}:{thread_ts}:{user}"] = sent_at + THREAD_COOLDOWN
+            _cooldowns[key] = sent_at + THREAD_COOLDOWN
     finally:
-        if _pending.get(key) is claim:
-            _pending.pop(key, None)
+        _release(key, claim)
 
 
 async def _prepare_warning(
@@ -449,7 +465,10 @@ async def _send_warning(
     user: str,
     thread_ts: str | None,
     applied: list[dict[str, Any]],
+    *,
+    dm_fallback: bool = False,
 ) -> bool:
+    """Send and record one warning. ``dm_fallback`` DMs it if Slack refuses the ephemeral."""
     applied, lines = await _prepare_warning(db, channel, user, thread_ts, applied)
     if not applied:
         return False
@@ -466,21 +485,22 @@ async def _send_warning(
         logger.warning("ping police: could not record warning: %s", redact_error(str(exc), 160))
 
     kwargs: dict[str, Any] = {"thread_ts": thread_ts} if thread_ts else {}
+    blocks = warning_blocks(lines)
     try:
-        await client.chat_postEphemeral(
-            channel=channel,
-            user=user,
-            text=lines[0],
-            blocks=warning_blocks(lines),
-            **kwargs,
-        )
+        if dm_fallback:
+            sent = await post_ephemeral(client, channel, user, lines[0], blocks=blocks, **kwargs)
+        else:
+            await client.chat_postEphemeral(
+                channel=channel, user=user, text=lines[0], blocks=blocks, **kwargs
+            )
+            sent = True
     except Exception as exc:  # noqa: BLE001
         logger.info("ping police: ephemeral warning failed in %s: %s", channel, error_code(exc))
-        if recorded:
-            with suppress(Exception):
-                db.forget_ping_warnings(channel, place, user, recorded)
-        return False
-    return True
+        sent = False
+    if not sent and recorded:
+        with suppress(Exception):
+            db.forget_ping_warnings(channel, place, user, recorded)
+    return sent
 
 
 # -------------------------------------------------------------- command
