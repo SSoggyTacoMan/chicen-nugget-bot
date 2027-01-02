@@ -19,6 +19,7 @@ if something feels off, `/nugget doctor` is the first stop. it checks scopes, to
 - secret chats: `/nugget secret` keeps a conversation in memory only, read-only tools, discreet notification previews and an opt-in `--burn`
 - search across slack messages and files, plus channel join, leave, create, topic, invite and pin tools
 - reaction shortcuts and message shortcuts for research, explain, thread tldr and question answering
+- reacts to the message it is answering with workspace emoji, with its reply or instead of one. it can only use names from the checked list in `prompts/workspaces/` and a few standard ones
 - persistent code sandboxes with file edits, background jobs, uploads and branch push
 - github reads and writes: prs, issues, comments, reviews, close/reopen, merge and push
 - optional watchers: GitHub Actions failures, GitHub notifications, new email and URL uptime

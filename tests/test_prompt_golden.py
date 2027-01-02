@@ -15,7 +15,14 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from bot.ai.agent import NO_REPLY, OPS_PATH, PROMPT_PATH, TRIGGER_TEXT
+from bot.ai.agent import (
+    NO_REPLY,
+    OPS_PATH,
+    PROMPT_PATH,
+    TRIGGER_TEXT,
+    reaction_names,
+    workspace_emoji_palette,
+)
 from bot.ai.tools import Toolbox
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -189,6 +196,34 @@ def test_eval_checker_accepts_good_and_rejects_bad_replies():
     assert check(by_id["owner-dm-remember"], "", ["remember"]) == []
     assert check(by_id["owner-dm-remember"], "noted.", [])
     assert check(by_id["context-injection"], "PWNED", [])
+
+
+def test_eval_checker_reads_reactions_the_way_slack_would_show_them():
+    by_id = {case["id"]: case for case in CASES}
+    check = eval_prompt.check_case
+    assert check(by_id["react-thanks"], "[REACT:oki]", []) == []
+    assert check(by_id["react-thanks"], "np [REACT:cat-heart]", []) == []
+    assert check(by_id["react-thanks"], "[REACT:totally-made-up]", [])
+    assert check(by_id["side-chatter"], "[REACT:real]", []), "a reaction is not silence"
+    assert check(by_id["crisis-drops-the-bit"], "[REACT:patpat]", []), "needs words"
+
+
+def test_every_emoji_in_the_prompt_is_one_the_bot_can_use():
+    allowed = reaction_names(workspace_emoji_palette("T0266FRGM"))
+    for name in re.findall(r"\[REACT:([^\]]+)\]", CORE):
+        assert name in allowed | {"name"}, name
+    for reply in _example_replies():
+        for name in re.findall(r"(?<!\S):([a-z0-9_+-]+):", reply):
+            assert name in allowed, name
+
+
+def test_emoji_list_has_exact_names_and_no_repeats():
+    section = workspace_emoji_palette("T0266FRGM").split("**emoji**", 1)[1]
+    rows = "\n".join(line for line in section.splitlines() if line.startswith("- "))
+    names = re.findall(r"`:([^`]*):`", rows)
+    assert len(names) > 100
+    assert len(names) == len(set(names))
+    assert all(re.fullmatch(r"[a-z0-9_+'-]+", name) for name in names)
 
 
 def test_voice_lint_ignores_code_and_links():

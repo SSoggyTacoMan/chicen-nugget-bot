@@ -102,9 +102,16 @@ def sentences(text: str) -> int:
 
 def check_case(case: dict[str, Any], reply: str, calls: list[str]) -> list[str]:
     """Everything wrong with one reply; empty means it passed."""
-    from bot.ai.agent import NO_REPLY, normalize_no_reply
+    from bot.ai.agent import NO_REPLY, normalize_no_reply, reaction_names, split_reaction, workspace_emoji_palette
 
-    text = normalize_no_reply(reply)
+    allowed = reaction_names(workspace_emoji_palette("T0266FRGM"))
+    text, reaction = split_reaction(reply, allowed)
+    if "[react" in reply.lower() and not reaction:
+        return [f"reacted with an emoji that isn't on the list: {reply[-60:]!r}"]
+    # A reaction on its own is a reply, so it also breaks a silence.
+    text = normalize_no_reply(text) or (f":{reaction}:" if reaction else "")
+    if case.get("words") and reaction and text == f":{reaction}:":
+        return ["only reacted to something that needed words"]
     silent = text == NO_REPLY
     if case.get("no_reply"):
         return [] if silent and not calls else [f"should have stayed quiet, said {text[:80]!r}"]
